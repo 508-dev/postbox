@@ -1,3 +1,4 @@
+import { mountHealth } from './health.js';
 import { renderAgenda, renderQueue, scheduleFields, rememberGap, resetPlanner } from './calendar.js';
 import { mountAssistant, mountSettings } from './assistant.js';
 import { mountWorkspaceSettings } from './workspace-settings.js';
@@ -43,6 +44,7 @@ const labels = {
 };
 
 const historyLabels = {
+  access_denied: 'Provider denied access',
   publish: 'Requested public post', published: 'Published', publish_success: 'Published',
   publish_rejected: 'Provider rejected public post', publish_uncertain: 'Public post outcome unconfirmed',
   publish_resolve_found: 'Confirmed public post', publish_resolve_absent: 'Confirmed public post absent',
@@ -478,6 +480,8 @@ function render() {
   get('new-idea').disabled = combined || !canCreate || !state.brands.length;
   get('manage-channels').hidden = !owner;
   get('settings').hidden = !owner;
+  get('system-health').hidden = !owner || state.outstandingAlerts === undefined;
+  if (owner) healthCount(state.outstandingAlerts);
   get('idea-count').textContent = ideas.length;
   renderAgenda(ctx);
   for (const gap of agenda.querySelectorAll('.gap')) {
@@ -1652,6 +1656,14 @@ get('sign-out').addEventListener('click', () => {
   get('token').focus();
 });
 
+function healthCount(count) {
+  if (state && workspaceView === localView) state.outstandingAlerts = count;
+  get('system-health').textContent = count ? 'Health · ' + count : 'Health';
+}
+get('system-health').addEventListener('click', () => {
+  if (workspaceView !== localView || state?.user.role !== 'owner' || !showPanel('health', null, 'System health')) return;
+  mountHealth({ container: get('drawer-object'), node, button, api: localApi, updateCount: healthCount, openDraft, onError: drawerError });
+});
 get('settings').addEventListener('click', () => openSettings());
 get('first-brand').addEventListener('click', () => openBrandForm());
 get('first-connection').addEventListener('click', openFederation);

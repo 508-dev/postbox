@@ -183,7 +183,7 @@ function getResult(result, provider, kind) {
 }
 
 export async function runInference({
-  provider, baseUrl, apiKey, kind, model, prompt, text, image, explicitBase64, fetchImpl = fetch,
+  provider, baseUrl, apiKey, kind, model, prompt, text, image, explicitBase64, onUsage, fetchImpl = fetch,
 }) {
   // The profile service supplies the operator-approved base URL for gateways.
   const url = BUILTIN_URLS.get(provider) ?? (GATEWAY_PROVIDERS.has(provider) ? baseUrl : null);
@@ -202,7 +202,10 @@ export async function runInference({
     const { path, headers, body } = buildRequest({ provider, apiKey, kind, model, prompt, text, image, source, explicitBase64 });
     const response = await fetchImpl(url + path, { method: 'POST', headers, body, redirect: 'manual', signal });
     const limit = kind === 'image' ? MAX_IMAGE_RESPONSE_BYTES : MAX_TEXT_RESPONSE_BYTES;
-    return getResult(await readResponse(response, limit, signal), provider, kind);
+    const data = await readResponse(response, limit, signal);
+    const result = getResult(data, provider, kind);
+    if (data?.usage) onUsage?.(data.usage);
+    return result;
   } catch (error) {
     if (signal.aborted || error?.name === 'TimeoutError') {
       throw new InferenceError('The inference provider request timed out. Try again or select another model.');

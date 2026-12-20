@@ -9,12 +9,14 @@ import { sendBufferDraft } from './buffer.mjs';
 import { measureText } from './public/text-length.js';
 import { createCatalog } from './catalog.mjs';
 import { createInference } from './inference.mjs';
+import { createOperations } from './operations.mjs';
 import { createWorkspaces } from './workspaces.mjs';
 
 const active = new Set(['draft', 'review', 'approved', 'scheduled']);
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/postbox.svg', ['postbox.svg', 'image/svg+xml; charset=utf-8']],
+  ['/health.js', ['health.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/assistant.js', ['assistant.js', 'text/javascript; charset=utf-8']],
   ['/assistant.css', ['assistant.css', 'text/css; charset=utf-8']],
@@ -158,8 +160,8 @@ function viewIdea(row, now) {
 }
 
 export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir,
-  reporter, inferenceFetch, workspaceRequest, clock = () => new Date(), sendBuffer = sendBufferDraft, publish = publishNative, discover }) {
-  const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch });
+  monitoring, reporter, inferenceFetch, workspaceRequest, clock = () => new Date(), sendBuffer = sendBufferDraft, publish = publishNative, discover }) {
+  const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const workspaces = admin && dataDir && createWorkspaces({ dir: dataDir, config, clock, HttpError,
     request: workspaceRequest });
   const db = await openDatabase({ dbPath, databaseUrl, onDisconnect, requireExisting, instanceId: config.instanceId });
@@ -188,6 +190,44 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
 
   const joinedDrafts = 'SELECT d.*, i.brandId, i.expiresAt FROM drafts d JOIN ideas i ON i.id = d.ideaId';
   const getDraft = id => sql(`${joinedDrafts} WHERE d.id = ?`).get(id);
+
+  const operations = admin && dataDir && createOperations({
+    dir: dataDir, clock, HttpError, settings: monitoring?.settings, send: monitoring?.send,
+    collect: () => db.transaction(async () => {
+      const at = now();
+      const drafts = await sql(`SELECT d.id, i.brandId, i.expiresAt, d.status, d.scheduledAt,
+        (SELECT a.action FROM activity a WHERE a.draftId=d.id ORDER BY a.id DESC LIMIT 1) AS action
+        FROM drafts d JOIN ideas i ON i.id=d.ideaId
+        WHERE d.status IN ('scheduled','approved','uncertain','publish_uncertain')
+          OR d.scheduledAt >= ?`).all(new Date(Date.parse(at) - 2 * 86400000).toISOString());
+      const brands = config.brands.map(brand => {
+        const today = localDate(brand, at);
+        const end = new Date(today);
+        end.setUTCDate(end.getUTCDate() + 7);
+        const after = end.toISOString().slice(0, 10);
+        const planned = drafts.some(d => {
+          if (d.brandId !== brand.id || !d.scheduledAt || d.status === 'archived' ||
+              (expired(d, at) && !['buffer_draft', 'published', 'handed_off'].includes(d.status))) return false;
+          const day = localDate(brand, d.scheduledAt);
+          return day >= today && day < after;
+        });
+        return { id: brand.id, name: brand.name, empty: !planned };
+      });
+      return { brands, drafts, accounts: await catalog.accounts() };
+    }),
+    peers: async () => {
+      const user = config.users.find(u => u.role === 'owner');
+      if (!user) return [];
+      const { links } = workspaces.info(user);
+      return Promise.all(links.map(async ({ id, name }) => {
+        try {
+          const { drafts } = await workspaces.handle({ path: '/api/v1/workspaces/' + id + '/state', method: 'GET', user, response: {} });
+          return { id, name, drafts };
+        } catch { return { id, name }; }
+      }));
+    },
+  });
+  if (!monitoring?.manual) operations?.start();
 
   function brandFor(user, id) {
     const brand = user.brands.find(brand => brand.id === id);
@@ -262,6 +302,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       };
     });
     const accounts = user.role === 'owner' ? {
+      ...(operations ? { outstandingAlerts: operations.outstanding() } : {}),
       accounts: await catalog.accounts(), settingsEnabled: !!admin, inference: inference?.info(),
     } : {};
     const identity = { name: user.name, role: user.role };
@@ -428,6 +469,14 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (!delivery) return result;
 
     const native = action === 'publish';
+    let denied = false;
+    if (native ? publish === publishNative : sendBuffer === sendBufferDraft) {
+      delivery.fetchImpl = async (...args) => {
+        const response = await fetch(...args);
+        if ([401, 403].includes(response.status)) denied = true;
+        return response;
+      };
+    }
     let outcome;
     try {
       outcome = await (native ? publish(delivery) : sendBuffer(delivery));
@@ -449,7 +498,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
           return save(row, user, now(), 'published');
         }
         row.status = rejected ? beforeDelivery(row) : 'publish_uncertain';
-        const saved = await save(row, user, now(), rejected ? 'publish_rejected' : 'publish_uncertain');
+        const saved = await save(row, user, now(), rejected ? (denied ? 'access_denied' : 'publish_rejected') : 'publish_uncertain');
         return { ...saved, message: publishMessage(outcome, delivery.token) };
       }
       if (outcome?.status === 'success' && typeof outcome.id === 'string' && outcome.id) {
@@ -458,7 +507,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       } else {
         row.status = rejected ? beforeDelivery(row) : 'uncertain';
       }
-      const auditAction = rejected ? 'buffer_rejected' : row.status === 'uncertain' ? 'buffer_uncertain' : 'buffer_draft';
+      const auditAction = rejected ? (denied ? 'access_denied' : 'buffer_rejected') : row.status === 'uncertain' ? 'buffer_uncertain' : 'buffer_draft';
       const saved = await save(row, user, now(), auditAction);
       if (row.status === 'buffer_draft') return saved;
 
@@ -497,6 +546,12 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
       response.setHeader('Content-Type', mime);
       response.end(contents);
+      return;
+    }
+    if (path === '/metrics' && request.method === 'GET' && operations?.metricsToken) {
+      if (request.headers.authorization !== 'Bearer ' + operations.metricsToken) throw new HttpError(401, 'unauthorized', 'A metrics token is required.');
+      response.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+      response.end(operations.metrics());
       return;
     }
     if (!path.startsWith('/api/v1/')) missing();
@@ -539,7 +594,13 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         throw new HttpError(403, 'forbidden', 'This token cannot access workspaces.');
       }
       const body = method === 'POST' ? await readJson(request) : undefined;
-      return workspaces.handle({ path, method, user, body, response });
+      const result = await workspaces.handle({ path, method, user, body, response });
+      if (path.endsWith('/unlink') || path.endsWith('/connect')) operations?.resetPeers();
+      return result;
+    }
+    if (path === '/api/v1/operations' && operations && ['GET', 'POST'].includes(method)) {
+      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only the owner can manage monitoring.');
+      return operations.handle(method === 'POST' ? await readJson(request, 1024) : undefined);
     }
     if (request.method === 'GET' && path === '/api/v1/federation') {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Federation requires an owner.');
@@ -581,25 +642,40 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
     if (/^\/api\/v1\/(?:accounts|channels)(?:\/|$)/.test(path)) {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Catalog management requires an owner.');
-      return catalog.handle(path, await readJson(request));
+      const discovery = /^\/api\/v1\/accounts\/([^/]+)\/discover$/.exec(path);
+      try {
+        const result = await catalog.handle(path, await readJson(request));
+        if (discovery) operations?.discovery(discovery[1], true);
+        return result;
+      } catch (error) {
+        if (discovery && error.code === 'discovery_failed') operations?.discovery(discovery[1], false, error.denied);
+        throw error;
+      }
     }
     if (path === '/api/v1/ideas') {
       const result = await createIdea(user, await readJson(request));
+      if (!result.duplicate) operations?.milestone('idea_created');
       response.statusCode = result.duplicate ? 200 : 201;
       return result;
     }
     if (path === '/api/v1/drafts') {
       const result = await createDraft(user, await readJson(request));
+      operations?.milestone('draft_created');
       response.statusCode = 201;
       return result;
     }
     const action = /^\/api\/v1\/drafts\/([a-f0-9-]{36})\/([a-z_]+)$/.exec(path);
     if (!action) missing();
-    return changeDraft(user, action[1], action[2], await readJson(request));
+    const result = await changeDraft(user, action[1], action[2], await readJson(request));
+    if (['approve', 'schedule', 'handoff', 'buffer', 'publish'].includes(action[2]) && !result.message) {
+      operations?.milestone(result.draft.status);
+    }
+    return result;
   }
 
   const server = createServer(async (request, response) => {
     try {
+      response.once('finish', () => operations?.request(response.statusCode));
       const result = await route(request, response);
       if (result !== undefined) {
         response.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -618,5 +694,5 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       }));
     }
   });
-  return { server, close: () => db.close() };
+  return { server, close: () => { operations?.stop(); return db.close(); } };
 }

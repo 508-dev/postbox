@@ -222,11 +222,17 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
     if (inFlight.has(id)) conflict('Discovery is already running for this account.');
     inFlight.add(id);
     try {
-      let targets;
+      let targets, denied = false;
       try {
         const native = isNative(account.provider);
         const discoverAccount = discover ?? (native ? discoverNative : discoverTargets);
-        targets = await discoverAccount({ provider: account.provider, remoteId: account.remoteId, token });
+        const input = { provider: account.provider, remoteId: account.remoteId, token };
+        if (!discover) input.fetchImpl = async (...args) => {
+          const response = await fetch(...args);
+          denied = [401, 403].includes(response.status);
+          return response;
+        };
+        targets = await discoverAccount(input);
         if (native) {
           const target = targets?.[0];
           if (targets?.length !== 1 || target?.network !== account.provider ||
@@ -239,7 +245,7 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
           targets = [{ id: target.id, name: target.name, network: target.network }];
         }
       } catch {
-        throw new HttpError(502, 'discovery_failed', 'Discovery failed. Check the account ID, permissions and provider limits.');
+        throw Object.assign(new HttpError(502, 'discovery_failed', 'Discovery failed. Check the account ID, permissions and provider limits.'), { denied });
       }
       await db.transaction(async () => {
         if (credentials(account).token !== token) conflict('Account token changed during discovery.');
