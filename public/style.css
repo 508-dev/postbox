@@ -228,3 +228,24 @@ form .check-row input { width: auto; }
 .publish-identity strong { font-size: 1.08rem; }
 .image-link { display: flex; align-items: baseline; flex-wrap: wrap; gap: .45rem; }
 .image-preview-link, .view-post-link { color: #245778; font-weight: 650; justify-self: start; }
+
+.health-panel, .health-settings { display: grid; gap: .65rem; }
+.health-panel :is(h3, h4, p) { margin: 0; }
+.health-heading { display: flex; justify-content: space-between; align-items: center; }
+.health-heading button, .incident button { font-size: .8rem; padding: .42rem .62rem; }
+.health-stats { display: grid; grid-template-columns: repeat(3, 1fr); background: #e6eee7; border-radius: 10px; padding: .8rem .25rem; color: #274535; }
+.health-stats div { display: grid; padding: 0 .6rem; font-size: .76rem; }
+.health-stats div + div { border-left: 1px solid #c3d4c7; }
+.health-stats strong { font-size: 1.17rem; }
+.incident { padding: .8rem 1rem; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--status); border-radius: 8px; --status: var(--muted); }
+.incident.critical { --status: #ad351e; }
+.incident.warning { --status: #835500; }
+.incident.reminder { --status: #35635f; }
+.incident small { text-transform: uppercase; letter-spacing: .09em; font-weight: 750; font-size: .7rem; color: var(--status); }
+.incident p, .health-settings p { color: var(--muted); font-size: .86rem; }
+.incident .actions { margin: .6rem 0 0; gap: .45rem; }
+.health-settings { margin-top: .65rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+.health-settings label { display: flex; align-items: center; gap: .45rem; margin: 0; }
+.health-settings .health-heading { font-size: .85rem; }
+.health-panel summary { cursor: pointer; font-weight: 600; }
+.health-panel details .incident { margin-top: .5rem; }

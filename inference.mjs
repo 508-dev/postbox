@@ -35,7 +35,7 @@ function trustedGateways() {
   return [...new Set(urls)];
 }
 
-export function createInference({ dir, HttpError, fetchImpl = globalThis.fetch }) {
+export function createInference({ dir, HttpError, observe, fetchImpl = globalThis.fetch }) {
   const path = join(dir, 'inference.json');
   let generating = false;
 
@@ -150,20 +150,28 @@ export function createInference({ dir, HttpError, fetchImpl = globalThis.fetch }
     if (generating) throw new HttpError(409, 'conflict', 'An inference generation is already in progress.');
 
     generating = true;
+    const start = Date.now();
+    let usage, success = false;
     try {
       const explicitBase64 = custom.has(provider) && profile.explicitBase64 === true;
       const result = await runInference({
-        provider, baseUrl, apiKey, kind, model, prompt, text, image, explicitBase64, fetchImpl,
+        provider, baseUrl, apiKey, kind, model, prompt, text, image, explicitBase64, fetchImpl, onUsage: value => {
+          const { input_tokens, output_tokens, prompt_tokens, completion_tokens, cost } = value;
+          usage = { input_tokens, output_tokens, prompt_tokens, completion_tokens, cost };
+        },
       });
-      if (kind === 'image' && validateImage(result?.image)) return { image: result.image };
+      if (kind === 'image' && validateImage(result?.image)) { success = true; return { image: result.image }; }
       if (kind === 'text' && typeof result?.text === 'string' && result.text.trim()
-        && (!apiKey || !result.text.includes(apiKey))) return { text: result.text };
+        && (!apiKey || !result.text.includes(apiKey))) { success = true; return { text: result.text }; }
     } catch (error) {
       if (error instanceof InferenceError && (!apiKey || !error.message.includes(apiKey))) {
         throw new HttpError(502, 'inference_failed', error.message);
       }
     } finally {
       generating = false;
+      observe?.({ start, end: Date.now(), provider, operation: kind === 'image' ? (image ? 'edit_image' : 'generate_image') : 'chat',
+        model: /^[a-zA-Z0-9._:/-]{1,128}$/.test(model) && (!apiKey || !model.includes(apiKey)) ? model : 'custom',
+        usage, success });
     }
     throw new HttpError(502, 'inference_failed', 'Inference generation failed.');
   }

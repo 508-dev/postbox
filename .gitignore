@@ -13,6 +13,9 @@ peers.json
 workspaces.json*
 setup-code*.json
 postgres.enabled
+observability.json*
+alerts.json*
+backup.ok
 service.lock
 sentry.dsn*
 .context/

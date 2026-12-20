@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createOperations } from '../operations.mjs';
+import { analyticsRequest, deliver, notification, traceRequest } from '../telemetry.mjs';
+import { createInference } from '../inference.mjs';
+
+const url = 'https://example.invalid/receive';
+class HttpError extends Error {
+  constructor(status, code, message) { super(message); this.status = status; }
+}
+function setup(t, settings = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'postbox-health-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  let time = Date.parse('2030-01-12T00:00:00Z');
+  const sent = [];
+  const rows = { brands: [{ id: 'a', name: 'Private brand' }], accounts: [], drafts: [] };
+  const options = { dir, HttpError, settings, clock: () => new Date(time), collect: async () => rows,
+    send: async request => { sent.push(request); return true; } };
+  return { dir, rows, options, sent, advance: ms => { time += ms; } };
+}
+
+test('alert lifecycle survives restarts and avoids duplicate or premature recovery messages', async t => {
+  const { dir, rows, options, sent, advance } = setup(t, { notifications: [{ type: 'webhook', url }] });
+  rows.drafts.push({ id: 'd', brandId: 'a', status: 'publish_uncertain', expiresAt: '2028-08-01' });
+  const ops = createOperations(options);
+  const [issue] = (await ops.handle()).incidents;
+  assert.equal(issue.code, 'uncertain');
+  await ops.handle({ ...issue, action: 'acknowledge' });
+  assert.equal(ops.outstanding(), 0);
+  assert.equal(statSync(join(dir, 'alerts.json')).mode & 0o777, 0o600);
+  assert.doesNotMatch(readFileSync(join(dir, 'alerts.json'), 'utf8'), /Private/);
+  const again = createOperations(options);
+  assert.equal((await again.handle()).incidents[0].acknowledged, true);
+  assert.equal(sent.length, 1);
+  await again.handle({ ...issue, action: 'snooze' });
+  advance(3600001);
+  await again.handle();
+  assert.equal(again.outstanding(), 1);
+  assert.equal(sent.length, 2);
+  await assert.rejects(again.handle({ ...issue, action: 'resume' }), { status: 409 });
+  const unavailable = createOperations({ ...options, collect: () => { throw Error(); } });
+  assert.equal((await unavailable.handle()).database, false);
+  assert.equal(sent.length, 3);
+  rows.drafts.length = 0;
+  await createOperations(options).handle();
+  assert.equal(sent.length, 5);
+  assert.match(sent[4].body, /Resolved/);
+  assert.doesNotMatch(JSON.stringify(sent), /Private|draftId/);
+});
+
+test('monitors deadlines, credential readiness, failures, backup age and scoped remote results', async t => {
+  const { rows, options, sent, advance } = setup(t, { monitorLinks: true, backupHours: 24, expires: { f: '2030-01-13' } });
+  rows.accounts.push({ id: 'f', provider: 'buffer', name: 'Desk', plan: 'free', count: 3, ready: true },
+    { id: 'g', ready: false }, { id: 'h', ready: false, archived: true });
+  rows.brands[0].empty = true;
+  rows.drafts.push({ id: 'a', status: 'scheduled', brandId: 'a', scheduledAt: '2030-01-11' },
+    { id: 'b', status: 'approved', brandId: 'a', action: 'access_denied' },
+    { id: 'c', status: 'approved', brandId: 'a', action: 'buffer_rejected' });
+  const ops = createOperations({ ...options, peers: async () => [
+    { id: 'w', name: 'Workspace', drafts: [{ status: 'uncertain', text: 'secret' }] }, { id: 'z', name: 'Offline' },
+  ] });
+  ops.discovery('f', false);
+  for (let i = 0; i < 3; i++) ops.generation({ success: false });
+  const result = await ops.handle();
+  assert.deepEqual(result.incidents.map(i => i.code).sort(), [
+    'overdue','denied','rejected','credentials','expiry','capacity','discovery','backup','empty','assistant','uncertain','workspace',
+  ].sort());
+  assert.doesNotMatch(JSON.stringify(result), /secret/);
+  ops.discovery('f', true);
+  advance(900001);
+  assert.ok(!(await ops.handle()).incidents.some(a => ['assistant','discovery'].includes(a.code)));
+  assert.deepEqual(sent, []);
+});
+
+test('exports metadata-only OTLP for inference and supports multiple destination protocols', async t => {
+  const settings = { trace: 'langfuse', traces: { langfuse: { url, publicKey: 'public', secretKey: 'sensitive' }, otlp: { url } } };
+  const { options, dir, sent } = setup(t, settings);
+  const ops = createOperations(options);
+  const service = createInference({ dir, HttpError, observe: ops.generation, fetchImpl: async () => Response.json({
+    choices: [{ message: { content: 'private output' } }], usage: { prompt_tokens: 5, completion_tokens: 7, private: 'ignored' },
+  }) });
+  const { id } = service.save({ name: 'Team', provider: 'openai', apiKey: 'key-not-for-export', textModel: 'model-1' }).profiles[0];
+  assert.equal((await service.generate({ kind: 'text', id, prompt: 'private prompt' })).text, 'private output');
+  assert.equal(sent.length, 1);
+  const bytes = Buffer.from(sent[0].body).toString('utf8');
+  assert.match(bytes, /gen_ai.usage.input_tokens/);
+  assert.match(bytes, /model-1/);
+  assert.doesNotMatch(bytes, /private|ignored|key-not-for-export|sensitive/);
+  assert.equal(sent[0].headers['Content-Type'], 'application/x-protobuf');
+  assert.equal((await ops.handle()).tokens, 12);
+  assert.doesNotMatch(JSON.stringify(await ops.handle()), /sensitive|example.invalid/);
+  await ops.handle({ action: 'trace', value: 'off' });
+  await ops.test();
+  assert.equal(sent.length, 1);
+  const data = { start: 1, end: 2, provider: 'test', operation: 'chat', model: 'model' };
+  assert.equal(traceRequest('langsmith', { url, apiKey: 'demo' }, data).headers['x-api-key'], 'demo');
+  assert.ok(!traceRequest('otlp', { url }, data).auth);
+  await assert.rejects(deliver({ url: 'http://example.invalid' }));
+});
+
+test('analytics and outbound notifications restrict fields and contain delivery failures', async t => {
+  const target = { token: 'test', url };
+  assert.equal(analyticsRequest(target, 'raw draft text'), undefined);
+  assert.equal(JSON.parse(analyticsRequest(target, 'approved').body).properties.$process_person_profile, false);
+  for (const type of ['slack','discord','webhook','email','gotify','ntfy']) {
+    const result = notification({ ...target, type }, 'check');
+    assert.match(result.body, /check/);
+    assert.doesNotMatch(result.body, /test/);
+  }
+  const { dir, options } = setup(t, { posthog: target });
+  const ops = createOperations({ ...options, send() { throw Error('secret'); } });
+  ops.milestone('approved');
+  assert.equal((await ops.handle()).incidents[0].code, 'outbound');
+  writeFileSync(join(dir, 'alerts.json'), '{');
+  const broken = createOperations(options);
+  assert.equal((await broken.handle()).incidents[0].code, 'storage');
+  await assert.rejects(broken.handle({ action: 'analytics', value: true }), { status: 503 });
+  assert.equal(readFileSync(join(dir, 'alerts.json'), 'utf8'), '{');
+});
+
+test('adding operator settings after bootstrap works and failed checks withhold the heartbeat', async t => {
+  const { options, sent } = setup(t);
+  await createOperations(options).tick();
+  assert.equal(sent.length, 0);
+  options.settings = { heartbeat: url, traces: { otlp: { url } }, trace: 'otlp' };
+  const enabled = createOperations(options);
+  await enabled.tick();
+  assert.deepEqual(sent, [{ url, method: 'GET' }]);
+  assert.equal((await enabled.handle()).preferences.trace, 'otlp');
+  await enabled.handle({ action: 'trace', value: 'off' });
+  const degraded = createOperations({ ...options, collect: async () => { throw Error(); } });
+  await degraded.tick();
+  assert.equal((await degraded.handle()).preferences.trace, 'off');
+  assert.equal(sent.length, 1);
+});

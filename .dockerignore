@@ -20,5 +20,7 @@
 !native-social.mjs
 !server.mjs
 !sentry.mjs
+!operations.mjs
+!telemetry.mjs
 !public/
 !public/**

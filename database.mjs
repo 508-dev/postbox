@@ -38,6 +38,7 @@ function schema(postgres) {
       id ${activityId}, draftId TEXT NOT NULL REFERENCES drafts(id),
       action TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS activity_by_draft ON activity(draftId, id);
     CREATE INDEX IF NOT EXISTS drafts_idea ON drafts(ideaId);
     CREATE TABLE IF NOT EXISTS accounts (
       ${order}

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { createAdmin, isPending, issueSetupCode, writePrivate } from './admin.mjs';
 import { demoBrands, newInstance, provision, validate } from './config.mjs';
+import { createOperations } from './operations.mjs';
 import { createReporter } from './sentry.mjs';
 
 process.umask(0o077);
@@ -237,6 +238,10 @@ async function run() {
     } finally {
       lock.close();
     }
+  } else if (command === 'trace-test' && !args.length) {
+    const id = await createOperations({ dir, clock: () => new Date() }).test();
+    if (!id) throw new Error('Check the trace destination, credentials and connection.');
+    console.log('Trace endpoint accepted synthetic trace %s', id);
   } else if (command === 'sentry-test' && !args.length) {
     const reporter = createReporter(dir);
     if (!reporter) throw new Error('Sentry reporting is disabled.');
@@ -246,7 +251,7 @@ async function run() {
   } else if (command === 'serve' && !args.length) {
     await serve();
   } else {
-    throw new Error('Usage: node cli.mjs init --demo | init <id> "<brand>" <timezone> | add <user> <role> <brandIds> | serve | sentry-test | setup-code | reset-owner | migrate-postgres');
+    throw new Error('Usage: node cli.mjs init --demo | init <id> "<brand>" <timezone> | add <user> <role> <brandIds> | serve | sentry-test | trace-test | setup-code | reset-owner | migrate-postgres');
   }
 }
 

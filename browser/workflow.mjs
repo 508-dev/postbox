@@ -13,7 +13,7 @@ import { discoverNative, publishNative } from '../native.mjs';
 
 let fixtureNumber = 0;
 
-async function desk(t, { reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
+async function desk(t, { monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
   if (separate) config.brands[0].overview = false;
@@ -27,7 +27,7 @@ async function desk(t, { reporter, unclaimed = false, workspaceRequest, sendBuff
   const now = new Date('2030-06-03T17:00:00Z');
   if (!unclaimed) await seedDemo({ config, dbPath, databaseUrl, token, now });
   const admin = createAdmin({ dir, config });
-  const app = await createApp({ config, admin, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
+  const app = await createApp({ config, admin, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -1014,4 +1014,30 @@ test('the signed-in browser sends only local script coordinates and throttles re
   assert.equal(response.status(), 200);
   assert.deepEqual(response.request().postDataJSON(), { kind: 'error', file: 'app.js', line: 12, column: 5 });
   assert.deepEqual(events, [['error', [{ filename: 'app.js', lineno: 12, colno: 5, in_app: true }]]]);
+});
+
+test('owner can triage, snooze and resume alerts and choose a trace destination', async t => {
+  const { page, capture } = await desk(t, { monitoring: {
+    manual: true, settings: { traces: { langfuse: { url: 'https://trace.invalid/' } }, backupHours: 24 },
+    send: async () => assert.fail('No outbound call expected'),
+  } });
+  await page.click('#system-health');
+  await page.waitForSelector('.incident.critical');
+  await capture('system-health');
+  await page.locator('.incident.critical').first().getByText('Acknowledge').click();
+  await page.locator('.health-panel details summary').click();
+  await page.locator('.incident.quiet').getByText('Resume').click();
+  await page.locator('.incident.critical').first().getByText('Snooze 1h').click();
+  await page.locator('.health-panel details summary').click();
+  await page.getByText(/Snoozed until/).waitFor();
+  const saved = page.waitForResponse('**/api/v1/operations');
+  await page.selectOption('#trace-destination', 'langfuse');
+  await saved;
+  await page.click('#close-drawer');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('#system-health');
+  await page.waitForSelector('#trace-destination');
+  assert.equal(await page.inputValue('#trace-destination'), 'langfuse');
+  await page.locator('#trace-destination').scrollIntoViewIfNeeded();
+  await capture('system-health-mobile');
 });

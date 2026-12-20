@@ -73,7 +73,8 @@ async function fixture(t, sendBuffer, discover, appOptions = {}) {
   async function scheduled(item) {
     return act(await approved(item), 'schedule', { scheduledAt: '2026-03-09T06:30:00Z' });
   }
-  return { api, idea, draft, act, approved, scheduled, setTime: value => { at = value; }, start, stop, dbPath };
+  const getMetrics = key => fetch(base + '/metrics', { headers: { authorization: 'Bearer ' + key } });
+  return { api, getMetrics, idea, draft, act, approved, scheduled, setTime: value => { at = value; }, start, stop, dbPath };
 }
 
 test('keeps the API locked until setup and reads new owner and brand settings immediately', async t => {
@@ -703,4 +704,22 @@ test('only local people can report typed browser failures, and 4xx responses sta
   await api('client-errors', { body, role: 'editor' });
   assert.doesNotMatch(JSON.stringify(await api('brands', { body: {}, status: 500 })), /private/);
   assert.deepEqual(events, [['rejection', []], 500]);
+});
+
+test('operations are owner-only and metrics have a separate, explicit scrape token', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'postbox-ops-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const metricsToken = 'test-monitoring-token'.repeat(2);
+  const { api, getMetrics } = await fixture(t, undefined, undefined, {
+    dataDir, admin: { claimed: () => true }, monitoring: { manual: true, settings: { metricsToken } },
+  });
+  for (const role of ['agent', 'editor', 'reader']) {
+    await api('operations', { role, status: 403 });
+    await api('operations', { role, body: { action: 'trace', value: 'off' }, status: 403 });
+  }
+  assert.equal((await api('operations')).metrics, true);
+  assert.equal((await getMetrics('owner')).status, 401);
+  const response = await getMetrics(metricsToken);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /postbox_alerts 2/);
 });

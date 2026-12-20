@@ -31,6 +31,8 @@ Compose creates a private PostgreSQL 17 database and generates its passwords. On
 
 See the [hosting guide](docs/hosting.md) for Coolify, [optional Sentry error reporting](docs/hosting.md#optional-sentry-error-reporting), frequent releases, backups, recovery, migration from SQLite and [read-only federation](docs/images/federation.png).
 
+See [Health and telemetry](docs/monitoring.md) for in-app alerts, optional OpenTelemetry traces, product analytics and uptime checks.
+
 ## Try fictional data from source
 
 Use Node.js 22.23+ or Node 24. The demo uses local SQLite. Run in a fresh checkout without database environment variables.
