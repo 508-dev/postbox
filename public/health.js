@@ -1,6 +1,6 @@
 const names = { off: 'Off', langfuse: 'Langfuse', langsmith: 'LangSmith', otlp: 'Custom OpenTelemetry' };
 
-export function mountHealth({ container, node, button, api, onError, updateCount, openDraft }) {
+export function mountHealth({ container, node, button, api, onError, updateCount, openDraft, openPostHog }) {
   const root = node('div', null, 'health-panel');
   const feedback = node('p', 'Checking…', 'subtle');
   feedback.setAttribute('role', 'status');
@@ -89,7 +89,10 @@ export function mountHealth({ container, node, button, api, onError, updateCount
       label.append(input, title + (configured ? '' : ' · Not configured'));
       settings.append(label);
     }
-    toggle('PostHog milestones', 'analytics', data.analyticsConfigured);
+    const analytics = node('div', null, 'health-heading');
+    analytics.append(node('span', 'PostHog · ' + (data.preferences.analytics ? 'On' : 'Off')),
+      button(data.analyticsConfigured ? 'Manage PostHog' : 'Set up PostHog', () => openPostHog(data)));
+    settings.append(analytics);
     toggle('External alerts', 'alerts', data.notifications);
     settings.append(node('p', 'In-app alerts are always on. Reminders stay here.', 'subtle'));
     for (const [title, key] of [['Prometheus metrics','metrics'],['Heartbeat','heartbeat'],['Backup checks','backup'],['Linked workspaces','federation']]) {

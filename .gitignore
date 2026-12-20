@@ -14,6 +14,7 @@ workspaces.json*
 setup-code*.json
 postgres.enabled
 observability.json*
+posthog.json*
 alerts.json*
 backup.ok
 service.lock

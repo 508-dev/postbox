@@ -1041,3 +1041,43 @@ test('owner can triage, snooze and resume alerts and choose a trace destination'
   await page.locator('#trace-destination').scrollIntoViewIfNeeded();
   await capture('system-health-mobile');
 });
+
+test('owner sets up PostHog separately from enabling analytics', async t => {
+  const sent = [];
+  const { page, capture } = await desk(t, { monitoring: {
+    manual: true, send: async request => { sent.push(request); return true; },
+  } });
+  const select = name => page.getByRole('button', { name, exact: true }).click();
+  const key = 'phc_' + 'fixture'.repeat(5);
+  await page.click('#settings');
+  await select('PostHog');
+  await page.selectOption('#posthog-region', 'eu');
+  await page.fill('#posthog-token', key);
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#posthog-token'), key);
+  await capture('posthog-setup');
+  await select('Save project');
+  await page.getByText('Project saved. Tracking is off.').waitFor();
+  assert.equal(await page.locator('#posthog-token').count(), 0);
+  assert.equal(await page.innerText('#posthog-toggle'), 'Turn on tracking');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture('posthog-saved');
+  await page.click('#close-drawer');
+  await page.click('#system-health');
+  await select('Manage PostHog');
+  await select('Turn on tracking');
+  await page.getByText('Tracking turned on for future events.').waitFor();
+  await select('Replace project');
+  assert.equal(await page.inputValue('#posthog-token'), '');
+  await page.selectOption('#posthog-region', 'us');
+  await page.fill('#posthog-token', key + 'new');
+  await select('Save replacement');
+  await page.getByText('PostHog Cloud · US').waitFor();
+  assert.equal(await page.innerText('#posthog-toggle'), 'Turn on tracking');
+  page.once('dialog', dialog => dialog.accept());
+  await select('Remove project');
+  await page.getByText('Project removed. Tracking is off.').waitFor();
+  assert.equal(await page.inputValue('#posthog-token'), '');
+  assert.deepEqual(sent, []);
+});

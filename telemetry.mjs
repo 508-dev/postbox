@@ -89,8 +89,8 @@ export function analyticsRequest(target, event) {
   if (!['idea_created', 'draft_created', 'approved', 'scheduled', 'handed_off', 'buffer_draft', 'published'].includes(event)) return;
   return {
     url: target.url, headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ api_key: target.token, event, properties: {
-      distinct_id: randomUUID(), $process_person_profile: false, $geoip_disable: true,
+    body: JSON.stringify({ api_key: target.token, event, distinct_id: randomUUID(), properties: {
+      $process_person_profile: false, $geoip_disable: true,
     } }),
   };
 }

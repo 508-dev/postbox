@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createOperations } from '../operations.mjs';
@@ -135,6 +135,72 @@ test('adding operator settings after bootstrap works and failed checks withhold 
   await degraded.tick();
   assert.equal((await degraded.handle()).preferences.trace, 'off');
   assert.equal(sent.length, 1);
+});
+
+test('Cloud setup is write-only, opt-in and bound to the saved project across restarts', async t => {
+  const { options, dir, sent } = setup(t);
+  let ops = createOperations(options);
+  const token = 'phc_' + 'synthetic'.repeat(4);
+  const path = join(dir, 'posthog.json');
+  const save = { action: 'save_posthog', region: 'eu', token, revision: null };
+  for (const invalid of [{ region: 'https://other.invalid' }, { region: ['us'] }, { token: 'phx_' + token }, { token: '' }]) {
+    await assert.rejects(ops.handle({ ...save, ...invalid }), { status: 400 });
+  }
+  const result = await ops.handle({ ...save, value: true });
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal(result.preferences.analytics, false);
+  assert.equal(result.posthog.region, 'eu');
+  assert.ok(!JSON.stringify(result).includes(token));
+  ops.milestone('approved');
+  assert.deepEqual(sent, []);
+  const enable = { action: 'analytics', value: true, revision: result.posthog.revision };
+  const active = await ops.handle(enable);
+  ops = createOperations(options);
+  ops.milestone('approved');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, 'https://eu.i.posthog.com/i/v0/e/');
+  const event = JSON.parse(sent[0].body);
+  assert.equal(event.api_key, token);
+  assert.ok(event.distinct_id);
+  assert.equal(event.event, 'approved');
+  assert.deepEqual(Object.keys(event.properties).sort(), ['$geoip_disable', '$process_person_profile']);
+  const changed = await ops.handle({ ...save, region: 'us', revision: active.posthog.revision });
+  await assert.rejects(ops.handle(enable), { status: 409 });
+  ops.milestone('scheduled');
+  assert.equal(sent.length, 1);
+  const again = await ops.handle({ ...enable, revision: changed.posthog.revision });
+  ops.milestone('approved');
+  assert.equal(sent[1].url, 'https://us.i.posthog.com/i/v0/e/');
+  assert.notEqual(JSON.parse(sent[1].body).distinct_id, event.distinct_id);
+  const disabled = await ops.handle({ ...enable, value: false, revision: again.posthog.revision });
+  assert.equal((await createOperations(options).handle()).preferences.analytics, false);
+  const gone = await ops.handle({ action: 'remove_posthog', revision: disabled.posthog.revision });
+  assert.equal(gone.analyticsConfigured, false);
+  assert.equal(existsSync(path), false);
+  assert.ok(!readFileSync(join(dir, 'alerts.json'), 'utf8').includes(token));
+  ops.milestone('approved');
+  assert.equal(sent.length, 2);
+});
+
+test('operator project takes precedence and a storage failure cannot turn on tracking', async t => {
+  const { options, dir, sent } = setup(t);
+  const save = { action: 'save_posthog', region: 'us', token: 'phc_' + 'sample'.repeat(6), revision: null };
+  const managed = createOperations({ ...options, settings: { posthog: { url, token: 'operator' } } });
+  assert.deepEqual((await managed.handle()).posthog, { managed: true });
+  await assert.rejects(managed.handle(save), { status: 409 });
+  await managed.handle({ action: 'analytics', value: false });
+  managed.milestone('approved');
+  const ops = createOperations(options);
+  const data = await ops.handle(save);
+  const file = join(dir, 'posthog.json');
+  rmSync(file);
+  mkdirSync(file);
+  await assert.rejects(ops.handle({ action: 'analytics', value: true, revision: data.posthog.revision }), { status: 503 });
+  ops.milestone('approved');
+  const broken = createOperations(options);
+  assert.ok((await broken.handle()).incidents.some(i => i.code === 'storage'));
+  await assert.rejects(broken.handle(save), { status: 503 });
+  assert.deepEqual(sent, []);
 });
 
 test('unavailable peers retain prior alerts and acknowledgements until recovery is verified', async t => {

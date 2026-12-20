@@ -99,7 +99,8 @@ function serverConfig() {
   if (lstatSync(file, { throwIfNoEntry: false })) return readConfig({ allowPending: true });
   const remnants = readdirSync(dir).some(name => name.startsWith('config.json') || name.endsWith('.key')
     || /^(?:growth|postbox)\.sqlite(?:$|-)/.test(name) || name === 'provider-tokens' || name.startsWith('inference.json')
-    || name.startsWith('setup-code') || name.startsWith('workspaces.json') || name === 'postgres.enabled');
+    || name.startsWith('setup-code') || name.startsWith('workspaces.json') || name.startsWith('posthog.json')
+    || name === 'postgres.enabled');
   if (remnants) throw new Error('Cannot set up Postbox because existing configuration or database files were found.');
   const config = newInstance([]);
   writePrivate(file, JSON.stringify(config, null, 2) + '\n');

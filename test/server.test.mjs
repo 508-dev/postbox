@@ -716,10 +716,33 @@ test('operations are owner-only and metrics have a separate, explicit scrape tok
   for (const role of ['agent', 'editor', 'reader']) {
     await api('operations', { role, status: 403 });
     await api('operations', { role, body: { action: 'trace', value: 'off' }, status: 403 });
+    await api('operations', { role, body: { action: 'save_posthog', revision: null, region: 'us', token: 'phc_' + 'fake'.repeat(6) }, status: 403 });
   }
   assert.equal((await api('operations')).metrics, true);
   assert.equal((await getMetrics('owner')).status, 401);
   const response = await getMetrics(metricsToken);
   assert.equal(response.status, 200);
   assert.match(await response.text(), /postbox_alerts 2/);
+});
+
+test('only new milestones reach the project after explicit opt-in', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'postbox-milestones-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const requests = [];
+  const { api, idea, draft, stop, start } = await fixture(t, undefined, undefined, {
+    dataDir, admin: { claimed: () => true },
+    monitoring: { manual: true, send: async req => { requests.push(req); return true; } },
+  });
+  const token = 'phc_' + 'synthetic'.repeat(4);
+  const saved = await api('operations', { body: { action: 'save_posthog', revision: null, region: 'us', token } });
+  assert.ok(!JSON.stringify(saved).includes(token));
+  const item = await idea();
+  assert.equal(requests.length, 0);
+  await api('operations', { body: { action: 'analytics', revision: saved.posthog.revision, value: true } });
+  await stop();
+  await start();
+  await draft(item);
+  assert.equal(requests.length, 1);
+  assert.equal(JSON.parse(requests[0].body).event, 'draft_created');
+  assert.doesNotMatch(requests[0].body, /fictional|tide|threads/);
 });

@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { writePrivate } from './admin.mjs';
 import { analyticsRequest, deliver, notification, traceRequest } from './telemetry.mjs';
@@ -23,18 +24,27 @@ const messages = {
   outbound: 'Reporting destination unreachable',
 };
 
-function read(path) {
+function read(path, missing = {}) {
   try {
     const value = JSON.parse(readFileSync(path, 'utf8'));
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   } catch (error) {
-    if (error.code === 'ENOENT') return {};
+    if (error.code === 'ENOENT') return missing;
   }
   return { invalid: true };
 }
 
+const cloudRegion = region => region === 'us' || region === 'eu';
+const projectToken = token => typeof token === 'string' && /^phc_[a-zA-Z0-9_-]{16,200}$/.test(token);
+
 export function createOperations({ dir, clock, collect, peers, send = deliver, settings, HttpError }) {
   const cfg = settings ?? read(join(dir, 'observability.json'));
+  const projectPath = join(dir, 'posthog.json');
+  let project = read(projectPath, null);
+  const projectInvalid = project !== null && !(cloudRegion(project.region) && projectToken(project.token) &&
+    typeof project.enabled === 'boolean' && typeof project.revision === 'string' &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(project.revision));
+  if (projectInvalid) project = null;
   const path = join(dir, 'alerts.json');
   const state = read(path);
   const profiles = ['langfuse', 'langsmith', 'otlp'].filter(name => typeof cfg.traces?.[name]?.url === 'string');
@@ -53,10 +63,11 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
   let peerEpoch = 0;
   let current = [], remote = [], lastCheck, lastRemote = -Infinity, busy, failures = 0;
   let count = 0, errors = 0, generations = 0, tokens = 0;
-  if (state.invalid) Object.assign(prefs, { trace: 'off', analytics: false, alerts: false });
+  if (!cfg.posthog) prefs.analytics = project?.enabled ?? false;
   let lastWritten = JSON.stringify(state);
   if (state.open !== undefined && (!Array.isArray(state.open) || !state.open.every(a =>
     a && typeof a.key === 'string' && Object.hasOwn(messages, a.code) && Number.isFinite(a.since)))) state.invalid = true;
+  if (state.invalid || cfg.invalid) Object.assign(prefs, { trace: 'off', analytics: false, alerts: false });
   let open = state.invalid ? [] : (state.open ?? []);
   function persist() {
     if (state.invalid) return;
@@ -179,7 +190,7 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
       lastRemote = time;
     }
     items.push(...remote);
-    if (cfg.invalid || state.invalid) items.push(alert('files', 'storage', 'critical', 'Check observability.json and alerts.json.'));
+    if (cfg.invalid || state.invalid || projectInvalid) items.push(alert('files', 'storage', 'critical', 'Check observability.json, posthog.json and alerts.json.'));
     if (recent.length >= 3 && recent[0] > time - 15 * minute) items.push(alert('ai', 'assistant', 'warning', 'Three failures in 15 minutes. Check model access.'));
     if (cfg.backupHours > 0) {
       let modified = 0;
@@ -235,7 +246,8 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
       return { ...item, since: entry?.since, until: entry?.until, acknowledged: !!entry?.acknowledged };
     });
     return {
-      incidents, lastCheck, profiles, preferences: { ...prefs }, analyticsConfigured: !!cfg.posthog,
+      incidents, lastCheck, profiles, preferences: { ...prefs }, analyticsConfigured: !!(cfg.posthog || project),
+      posthog: cfg.posthog ? { managed: true } : { region: project?.region ?? null, revision: project?.revision ?? null },
       notifications: destinations.length, metrics: !!metricsToken, heartbeat: !!cfg.heartbeat,
       backup: cfg.backupHours > 0, federation: cfg.monitorLinks === true,
       database: !current.some(item => item.code === 'database'),
@@ -243,10 +255,44 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
     };
   }
 
+  function updateProject({ action, revision, value, region, token }) {
+    if (cfg.invalid || projectInvalid || state.invalid) {
+      throw new HttpError(503, 'health_storage', 'Check monitoring files before changing PostHog.');
+    }
+    if (cfg.posthog || revision !== (project?.revision ?? null)) {
+      throw new HttpError(409, 'project_changed', 'PostHog settings changed. Reopen the panel and try again.');
+    }
+    let next;
+    if (action === 'save_posthog') {
+      if (!cloudRegion(region) || typeof token !== 'string' || !projectToken(token.trim())) {
+        throw new HttpError(400, 'invalid_project', 'Select a PostHog region and enter a project token starting with phc_.');
+      }
+      next = { region, token: token.trim(), enabled: false, revision: randomUUID() };
+    } else if (action === 'analytics' && project && typeof value === 'boolean') {
+      next = { ...project, enabled: value, revision: randomUUID() };
+    } else if (action === 'remove_posthog' && project) {
+      next = null;
+    } else throw new HttpError(409, 'project_changed', 'Check the saved PostHog project.');
+    try {
+      if (next) writePrivate(projectPath, JSON.stringify(next) + '\n');
+      else unlinkSync(projectPath);
+    } catch {
+      throw new HttpError(503, 'health_storage', 'Check PostHog storage permissions.');
+    }
+    project = next;
+    prefs.analytics = next?.enabled ?? false;
+    failed.delete('PostHog');
+    return view();
+  }
+
   async function handle(body) {
     await refresh();
     if (!body) return view();
     const { key, action, value } = body;
+    if (action === 'save_posthog' || action === 'remove_posthog' ||
+        (action === 'analytics' && (!cfg.posthog || body.revision !== undefined))) {
+      return updateProject(body);
+    }
     const item = open.find(item => item.key === key);
     const previous = JSON.stringify({ open, prefs, overrides });
     if (action === 'trace' && (value === 'off' || profiles.includes(value))) prefs.trace = value;
@@ -292,8 +338,12 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
     resetPeers() { peerEpoch++; remote = []; lastRemote = -Infinity; },
     request(status) { count++; if (status >= 500) errors++; },
     milestone(event) {
-      if (!cfg.posthog || !prefs.analytics) return;
-      const request = analyticsRequest(cfg.posthog, event);
+      if (!prefs.analytics) return;
+      const target = cfg.posthog || (project && {
+        url: 'https://' + project.region + '.i.posthog.com/i/v0/e/', token: project.token,
+      });
+      if (!target) return;
+      const request = analyticsRequest(target, event);
       if (request) void push('PostHog', request);
     },
     test: () => trace({ provider: 'postbox', model: 'synthetic', operation: 'test', start: now() - 10, end: now(), success: true }),
