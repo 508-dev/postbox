@@ -52,7 +52,19 @@ Use the full ingestion endpoint for [Langfuse](https://langfuse.com/integrations
 
 ### Product analytics
 
-To opt in, add a `posthog` object with `url` set to your [capture endpoint](https://posthog.com/docs/api/capture) (including `/i/v0/e/`) and `token` set to the project's capture token. Never use a personal management key. This enables server-side milestone counts for new ideas, drafts, approvals, scheduling, handoffs, Buffer drafts and publishing. A random ID per event prevents linking actions into user journeys. Count events instead of unique users. No user profiles, browser tracking or session recording are enabled.
+PostHog is off by default. Each instance has its own project. As the local owner, open **Settings → PostHog** or use the PostHog button in **Health**.
+
+1. Select your PostHog Cloud region (US or EU). Copy the project token starting with `phc_` from your PostHog project settings. Never paste a personal API key.
+2. Select **Save project**. Postbox checks the format locally and keeps tracking off. Saving makes no request to PostHog.
+3. Choose **Turn on tracking** when ready. Only future events are sent. Check your PostHog project after creating a draft to verify ingestion.
+
+You can turn off tracking, replace the project or remove the token without restarting. Replacing a project turns tracking off. Removal leaves previously collected events in PostHog. Protect `posthog.json` in the data directory and backups. It contains the token and tracking preference, is written with mode 0600 and should be excluded when cloning an installation.
+
+For self-hosted PostHog or a custom [capture endpoint](https://posthog.com/docs/api/capture), operators can still set `posthog.url` (including `/i/v0/e/`) and `posthog.token` in `observability.json`. This takes precedence and enables capture on restart unless previously disabled for that server-managed destination. The owner can toggle tracking, but only the operator can replace these credentials. Remove any saved Cloud project before switching to server configuration to prevent it from resuming if the override is later removed.
+
+Postbox counts new ideas, drafts, approvals, scheduling, handoffs, Buffer drafts and publishing across all local brands. A random ID per event prevents linking actions into user journeys. Count events instead of unique users. No user profiles, browser tracking or session recording are enabled.
+
+[Set up a project](images/posthog-setup.png) · [Saved with tracking off](images/posthog-saved.png)
 
 ### Uptime and metrics
 

@@ -178,6 +178,9 @@ button.public-action { background: var(--wash); color: #852b19; border-color: #c
 .account-card ul { margin: .25rem 0; padding-left: 1.2rem; }
 .account-card code { overflow-wrap: anywhere; }
 .catalog-back { justify-self: start; }
+.posthog-overview { padding: 1rem; gap: .65rem; }
+.posthog-overview p, #posthog-help { margin: 0; }
+.posthog-overview .badge { font-size: .82rem; }
 
 .setup { max-width: 42rem; margin-block: 3vh; }
 .setup h1 { font-size: clamp(2.4rem, 6vw, 3.6rem); }

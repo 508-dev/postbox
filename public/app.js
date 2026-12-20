@@ -1303,6 +1303,78 @@ function browserTimezone() {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 }
 
+async function openPostHog(data, message, replacing = false) {
+  if (workspaceView !== localView || state?.user.role !== 'owner' || !showPanel('posthog', null, 'PostHog')) return;
+  const current = panel;
+  const context = get('drawer-object');
+  context.append(button('← Settings', () => openSettings(), 'catalog-back'));
+  if (!data) {
+    try {
+      data = await localApi('/operations');
+    } catch (error) {
+      if (panel === current) drawerError(error.message);
+      return;
+    }
+    if (panel !== current || !get('drawer').open) return;
+  }
+  const { region, managed, revision } = data.posthog;
+  const enabled = data.preferences.analytics;
+  const save = (payload, result) => {
+    if (panel !== current || workspaceView !== localView) return;
+    write('/operations', { ...payload, revision }, next => openPostHog(next, result));
+  };
+  if (message) {
+    const feedback = node('p', message, 'notice');
+    feedback.setAttribute('role', 'status');
+    context.append(feedback);
+  }
+  const overview = node('section', null, 'account-card posthog-overview');
+  const heading = node('div', null, 'health-heading');
+  heading.append(node('strong', 'Activity tracking'), node('span', enabled ? 'On' : 'Off', 'badge'));
+  overview.append(heading, node('p', 'Count new ideas, drafts, approvals, scheduled posts, handoffs, Buffer drafts and published posts across all brands.'),
+    node('p', 'Postbox leaves out names, post content and images. Each event has a new random ID.', 'subtle'));
+  context.append(overview);
+  if (data.analyticsConfigured && !replacing) {
+    const project = node('section', null, 'catalog-section');
+    project.append(node('h3', managed ? 'Server-managed project' : 'PostHog Cloud · ' + region.toUpperCase()),
+      node('p', managed ? 'The server administrator manages this project in observability.json.' :
+        'Project token saved privately on this server.', 'subtle'));
+    const actions = node('div', null, 'actions');
+    const toggle = button(enabled ? 'Turn off tracking' : 'Turn on tracking', () =>
+      save({ action: 'analytics', value: !enabled }, enabled ? 'Tracking turned off.' : 'Tracking turned on for future events.'), 'primary');
+    toggle.id = 'posthog-toggle';
+    actions.append(toggle);
+    if (!managed) {
+      actions.append(button('Replace project', () => openPostHog(data, '', true)), button('Remove project', () => {
+        if (window.confirm('Stop tracking and delete the saved PostHog token? Past events will remain in PostHog.')) {
+          save({ action: 'remove_posthog' }, 'Project removed. Tracking is off.');
+        }
+      }));
+    }
+    project.append(actions);
+    context.append(project);
+    return;
+  }
+  const { form, finish } = makeForm(replacing ? 'Save replacement' : 'Save project', () => {
+    save({ action: 'save_posthog', region: location.value, token: key.value }, 'Project saved. Tracking is off.');
+  });
+  const location = field(form, 'posthog-region', 'Project region', node('select'));
+  options(location, [['', 'Select your PostHog Cloud region'], ['us', 'United States (US)'], ['eu', 'European Union (EU)']], region || '');
+  location.required = true;
+  const key = textField(form, 'posthog-token', 'Project token', 204);
+  key.type = 'password';
+  key.autocomplete = 'off';
+  key.spellcheck = false;
+  key.placeholder = 'phc_…';
+  key.setAttribute('aria-describedby', 'posthog-help');
+  const help = node('p', 'Copy the project token from PostHog project settings. Keep personal API keys out of this field.', 'subtle');
+  help.id = 'posthog-help';
+  form.append(help, node('p', replacing ? 'Replacing the project turns tracking off. You can turn it back on after saving.' :
+    'Saving leaves tracking off. You choose when to start sending events.', 'subtle'));
+  finish();
+  if (replacing) form.append(button('Cancel', () => openPostHog(data), 'catalog-back'));
+}
+
 function openSettings(message = '') {
   if (workspaceView !== localView || state?.user.role !== 'owner') return;
   if (!showPanel('settings', null, 'Settings')) return;
@@ -1320,6 +1392,7 @@ function openSettings(message = '') {
     get('inference-settings').scrollIntoView({ block: 'start' });
   }));
   controls.append(federation);
+  if (state.outstandingAlerts !== undefined) controls.append(button('PostHog', () => openPostHog()));
   context.append(controls);
   if (message) {
     const feedback = node('p', message, 'notice');
@@ -1662,7 +1735,7 @@ function healthCount(count) {
 }
 get('system-health').addEventListener('click', () => {
   if (workspaceView !== localView || state?.user.role !== 'owner' || !showPanel('health', null, 'System health')) return;
-  mountHealth({ container: get('drawer-object'), node, button, api: localApi, updateCount: healthCount, openDraft, onError: drawerError });
+  mountHealth({ container: get('drawer-object'), node, button, api: localApi, updateCount: healthCount, openDraft, openPostHog, onError: drawerError });
 });
 get('settings').addEventListener('click', () => openSettings());
 get('first-brand').addEventListener('click', () => openBrandForm());
