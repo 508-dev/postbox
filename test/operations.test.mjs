@@ -136,3 +136,29 @@ test('adding operator settings after bootstrap works and failed checks withhold 
   assert.equal((await degraded.handle()).preferences.trace, 'off');
   assert.equal(sent.length, 1);
 });
+
+test('unavailable peers retain prior alerts and acknowledgements until recovery is verified', async t => {
+  const { options, advance, sent } = setup(t, { monitorLinks: true, notifications: [{ type: 'webhook', url }] });
+  const link = { id: 'link-1', name: 'Shared desk', drafts: [
+    { status: 'publish_uncertain' }, { due: true, scheduledAt: '2030-01-10' },
+  ] };
+  options.peers = async () => [link];
+  const ops = createOperations(options);
+  const [first] = (await ops.handle()).incidents;
+  await ops.handle({ action: 'acknowledge', key: first.key, since: first.since });
+  delete link.drafts;
+  advance(300001);
+  for (const restart of [false, true]) {
+    const service = restart ? createOperations(options) : ops;
+    const issues = (await service.handle()).incidents;
+    assert.deepEqual(issues.map(i => i.code).sort(), ['overdue', 'uncertain', 'workspace']);
+    assert.equal(issues.find(i => i.code === 'uncertain').acknowledged, true);
+    assert.equal(issues.filter(i => i.stale).length, 2);
+    assert.ok(!sent.some(r => r.body.includes('Resolved')));
+  }
+  assert.equal(sent.length, 3);
+  link.drafts = [];
+  advance(300001);
+  assert.equal((await ops.handle()).incidents.length, 0);
+  assert.equal(sent.filter(r => r.body.includes('Resolved')).length, 3);
+});

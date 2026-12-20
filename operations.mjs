@@ -148,18 +148,34 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
       items.push(alert('db', 'database', 'critical', 'Check database connectivity and application logs.'));
     }
     if (cfg.monitorLinks === true && peers && time - lastRemote >= 5 * minute) {
+      const version = peerEpoch;
+      // Keep only the last confirmed categories. No remote names or content on disk.
+      const carry = id => open.filter(item => item.linkId && (!id || id === item.linkId))
+        .map(({ code, level, key, linkId }) => ({ key, code, level, linkId, title: messages[code], remote: true, stale: true,
+          detail: 'Last known workspace status · Waiting for a successful check.' }));
       try {
-        const version = peerEpoch;
         const results = await peers();
         if (version !== peerEpoch) return { items, healthy };
         remote = results.flatMap(({ id, name, drafts }) => {
-          if (!drafts) return [alert(id, 'workspace', 'warning', name + ' · Check the connection and grant.')];
+          const incident = (code, level, detail) => ({
+            ...alert('link:' + id, code, level, name + ' · ' + detail), linkId: id, remote: true,
+          });
+          if (!drafts) return [
+            incident('workspace', 'warning', 'Check the connection and grant.'),
+            ...carry(id).filter(a => a.code !== 'workspace'),
+          ];
           const list = [];
-          if (drafts.some(d => ['publish_uncertain', 'uncertain'].includes(d.status))) list.push(alert(id, 'uncertain', 'critical', name + ' · Open workspace to reconcile.'));
-          if (drafts.some(d => d.due && Date.parse(d.scheduledAt) <= time - 15 * minute)) list.push(alert(id, 'overdue', 'warning', name + ' · Open workspace to review.'));
+          if (drafts.some(d => ['publish_uncertain', 'uncertain'].includes(d.status))) {
+            list.push(incident('uncertain', 'critical', 'Open workspace to reconcile.'));
+          }
+          if (drafts.some(d => d.due && Date.parse(d.scheduledAt) <= time - 15 * minute)) {
+            list.push(incident('overdue', 'warning', 'Open workspace to review.'));
+          }
           return list;
-        }).map(item => ({ ...item, remote: true }));
-      } catch { remote = [alert('links', 'workspace', 'warning', 'Check workspace configuration.')]; }
+        });
+      } catch {
+        remote = [alert('links', 'workspace', 'warning', 'Check workspace configuration.'), ...carry()];
+      }
       lastRemote = time;
     }
     items.push(...remote);
@@ -189,8 +205,8 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
     const time = now();
     const next = items.map(item => {
       const previous = open.find(a => a.key === item.key);
-      const active = previous && previous.level === item.level && !(previous.until && previous.until <= time);
-      return active ? previous : { key: item.key, code: item.code, level: item.level, since: time };
+      const active = previous && previous.level === item.level && (item.stale || !(previous.until && previous.until <= time));
+      return active ? previous : { key: item.key, code: item.code, level: item.level, since: time, linkId: item.linkId };
     });
     const old = open;
     open = [...next];
