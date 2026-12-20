@@ -684,3 +684,23 @@ test('only owners can configure or run inference, which cannot mutate drafts', a
   assert.deepEqual((await api('inference/remove', { body: { id } })).profiles, []);
   await api('inference/generate', { body: generation, status: 404 });
 });
+
+test('only local people can report typed browser failures, and 4xx responses stay local', async t => {
+  const events = [];
+  const { api } = await fixture(t, undefined, undefined, {
+    admin: { claimed: () => true, saveBrand() { throw new Error('private'); } },
+    reporter: { browser: (...args) => events.push(args), server: (_, status) => events.push(status) },
+  });
+  const body = { kind: 'rejection' };
+  assert.equal((await api('state')).reportBrowserErrors, true);
+  assert.equal((await api('state', { role: 'agent' })).reportBrowserErrors, undefined);
+  await api('client-errors', { body, role: 'agent', status: 404 });
+  await api('client-errors', { body, role: 'reader', status: 403 });
+  await api('client-errors', { body, role: 'unknown', status: 401 });
+  await api('client-errors', { body: { ...body, message: 'private' }, status: 400 });
+  await api('client-errors', { body: { kind: 'error', file: 'private.js', line: 1, column: 1 }, status: 400 });
+  await api('client-errors', { body: { message: 'x'.repeat(257) }, status: 413 });
+  await api('client-errors', { body, role: 'editor' });
+  assert.doesNotMatch(JSON.stringify(await api('brands', { body: {}, status: 500 })), /private/);
+  assert.deepEqual(events, [['rejection', []], 500]);
+});

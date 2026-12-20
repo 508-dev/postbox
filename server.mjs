@@ -158,7 +158,7 @@ function viewIdea(row, now) {
 }
 
 export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir,
-  inferenceFetch, workspaceRequest, clock = () => new Date(), sendBuffer = sendBufferDraft, publish = publishNative, discover }) {
+  reporter, inferenceFetch, workspaceRequest, clock = () => new Date(), sendBuffer = sendBufferDraft, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch });
   const workspaces = admin && dataDir && createWorkspaces({ dir: dataDir, config, clock, HttpError,
     request: workspaceRequest });
@@ -277,6 +277,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return {
       ...base, user: identity, brands, networks: catalog.networks,
       ...accounts, ideas, drafts, activity, gaps,
+      ...(reportsBrowserErrors(user) ? { reportBrowserErrors: true } : {}),
     };
   }
 
@@ -482,6 +483,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return { ...user, brands };
   }
 
+  function reportsBrowserErrors(user) {
+    return reporter && !user.delegated && (user.role === 'owner' || user.role === 'editor');
+  }
+
   async function route(request, response) {
     const path = request.url.split('?')[0];
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -544,6 +549,20 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (user.role === 'reader') throw new HttpError(403, 'forbidden', 'This token can access the summary only.');
     if (request.method === 'GET' && path === '/api/v1/state') return db.transaction(() => snapshot(user, false));
     if (request.method !== 'POST') missing();
+    if (path === '/api/v1/client-errors') {
+      if (!reportsBrowserErrors(user)) missing();
+      const body = await readJson(request, 256);
+      if (body.kind === 'rejection' && Object.keys(body).length === 1) {
+        void reporter.browser('rejection', []);
+      } else {
+        const { kind, file, line, column } = body;
+        const coordinate = n => Number.isInteger(n) && n >= 0 && n <= 99999;
+        if (kind !== 'error' || typeof file !== 'string' || !file.endsWith('.js') || !staticFiles.has('/' + file) ||
+            !coordinate(line) || !coordinate(column) || Object.keys(body).length !== 4) invalid('Invalid browser event.');
+        void reporter.browser('error', [{ filename: file, lineno: line, colno: column, in_app: true }]);
+      }
+      return { ok: true };
+    }
     if (path.startsWith('/api/v1/inference/')) {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only the owner can use the assistant.');
       if (!inference) missing();
@@ -590,6 +609,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (response.destroyed) return;
       const knownError = error instanceof HttpError;
       response.statusCode = knownError ? error.status : 500;
+      if (response.statusCode >= 500) void reporter?.server(error, response.statusCode);
       if (response.statusCode === 401) response.setHeader('WWW-Authenticate', 'Bearer');
       response.setHeader('Content-Type', 'application/json; charset=utf-8');
       response.end(JSON.stringify({

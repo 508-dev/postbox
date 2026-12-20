@@ -19,5 +19,6 @@
 !native-meta.mjs
 !native-social.mjs
 !server.mjs
+!sentry.mjs
 !public/
 !public/**

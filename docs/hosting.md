@@ -43,6 +43,26 @@ For frequent changes, use a [Dockerfile application](https://coolify.io/docs/app
 
 For a production installation, promote the exact tested revision with an [image deployment](https://coolify.io/docs/applications/deployments/docker-image) pinned to its digest or a separately controlled release branch. Keep secrets in runtime settings. Never bake them into a build. Test upgrades and restores on isolated data first.
 
+## Optional Sentry error reporting
+
+Reporting is off by default. Create a Sentry project for each installation and enable data and IP scrubbing. Choose one way to supply its **public HTTPS DSN** to the server.
+
+- Set `POSTBOX_SENTRY_DSN` as a runtime secret. An explicitly empty value disables reporting even when a file exists.
+- Set `POSTBOX_SENTRY_DSN_FILE` to a mounted file path inside the container, or put the DSN alone in `sentry.dsn` in the Postbox data directory (normally `/data/sentry.dsn`). Give the app user read access and use mode 0600. When cloning a backup, remove or replace this file before starting the copy.
+
+Set `POSTBOX_SENTRY_ENVIRONMENT` (default `production`) and optionally `POSTBOX_SENTRY_RELEASE` (defaults to `SOURCE_COMMIT` when available). Use short labels without spaces. Restart after changes. For Compose, recreate the app to pick up environment changes and send a synthetic error with
+
+```sh
+docker compose up -d app
+docker compose exec app node cli.mjs sentry-test
+```
+
+In Coolify's app terminal or a native installation, run `node cli.mjs sentry-test` with the same data directory and environment as the server. Find the printed event ID in the intended Sentry project to confirm processing. An invalid DSN disables reporting without interrupting startup.
+
+Postbox sends HTTP 5xx exceptions and unhandled browser errors or promise rejections for signed-in local owners and editors. Browser reports go through the local server. Events contain a fixed description, error category, timestamp, release, environment and available app module names and line numbers. Postbox omits raw messages, URLs, request bodies, credentials, user identifiers, drafts and prompts. There is no session replay or performance tracing. This does not cover startup failures, process crashes or outages. Monitor `/api/v1/health` independently.
+
+Delivery is best effort with no retries or redirects. Each process attempts at most ten events per minute with two in flight and a three-second timeout. Reports can be dropped during an outage or rate limit.
+
 ## Move from SQLite
 
 Stop the old server cleanly. Back up the **whole** data directory, including any SQLite side files. Keep the original untouched. With a copy of that directory on local storage, run from a checkout with `npm ci --ignore-scripts` and Node 22.23+ or 24.

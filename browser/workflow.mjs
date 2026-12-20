@@ -13,7 +13,7 @@ import { discoverNative, publishNative } from '../native.mjs';
 
 let fixtureNumber = 0;
 
-async function desk(t, { unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
+async function desk(t, { reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
   if (separate) config.brands[0].overview = false;
@@ -27,7 +27,7 @@ async function desk(t, { unclaimed = false, workspaceRequest, sendBuffer, discov
   const now = new Date('2030-06-03T17:00:00Z');
   if (!unclaimed) await seedDemo({ config, dbPath, databaseUrl, token, now });
   const admin = createAdmin({ dir, config });
-  const app = await createApp({ config, admin, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
+  const app = await createApp({ config, admin, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -997,4 +997,21 @@ test('pair workspaces, schedule across a shared brand slug, revoke and unlink', 
   await retry.waitFor({ state: 'hidden' });
   await page.locator('#workspace-filter').waitFor({ state: 'hidden' });
   assert.deepEqual(mutations.filter(name => name === 'unlink'), ['unlink']);
+});
+
+test('the signed-in browser sends only local script coordinates and throttles repeats', async t => {
+  const events = [];
+  const { page } = await desk(t, { reporter: { browser: (...args) => events.push(args) } });
+  const sent = page.waitForResponse('**/api/v1/client-errors');
+  await page.evaluate(() => {
+    for (const origin of ['https://other.invalid', location.origin, location.origin]) {
+      window.dispatchEvent(new ErrorEvent('error', {
+        message: 'private draft', filename: origin + '/app.js?private', lineno: 12, colno: 5,
+      }));
+    }
+  });
+  const response = await sent;
+  assert.equal(response.status(), 200);
+  assert.deepEqual(response.request().postDataJSON(), { kind: 'error', file: 'app.js', line: 12, column: 5 });
+  assert.deepEqual(events, [['error', [{ filename: 'app.js', lineno: 12, colno: 5, in_app: true }]]]);
 });

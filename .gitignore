@@ -14,5 +14,6 @@ workspaces.json*
 setup-code*.json
 postgres.enabled
 service.lock
+sentry.dsn*
 .context/
 .DS_Store

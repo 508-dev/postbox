@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { createAdmin, isPending, issueSetupCode, writePrivate } from './admin.mjs';
 import { demoBrands, newInstance, provision, validate } from './config.mjs';
+import { createReporter } from './sentry.mjs';
 
 process.umask(0o077);
 const dir = process.env.POSTBOX_DATA || process.env.GROWTH_DATA || 'data';
@@ -125,7 +126,7 @@ async function serve() {
     const admin = createAdmin({ dir, config });
     try {
       app = await createApp({
-        dbPath, databaseUrl: url, requireExisting: !!marked, config, admin, dataDir: dir,
+        dbPath, databaseUrl: url, requireExisting: !!marked, config, admin, dataDir: dir, reporter: createReporter(dir),
         onDisconnect() {
           // The session lock is gone. A fresh process must reconcile any in-flight drafts.
           console.error('PostgreSQL session lost. Restart Postbox to recover.');
@@ -236,10 +237,16 @@ async function run() {
     } finally {
       lock.close();
     }
+  } else if (command === 'sentry-test' && !args.length) {
+    const reporter = createReporter(dir);
+    if (!reporter) throw new Error('Sentry reporting is disabled.');
+    const id = await reporter.test();
+    if (!id) throw new Error('Sentry did not accept the test event. Check the DSN and connectivity.');
+    console.log('Sentry accepted test event %s', id);
   } else if (command === 'serve' && !args.length) {
     await serve();
   } else {
-    throw new Error('Usage: node cli.mjs init --demo | init <id> "<brand>" <timezone> | add <user> <role> <brandIds> | serve | setup-code | reset-owner | migrate-postgres');
+    throw new Error('Usage: node cli.mjs init --demo | init <id> "<brand>" <timezone> | add <user> <role> <brandIds> | serve | sentry-test | setup-code | reset-owner | migrate-postgres');
   }
 }
 

@@ -29,7 +29,7 @@ Compose creates a private PostgreSQL 17 database and generates its passwords. On
 - [Connect another Postbox](docs/hosting.md#connect-instances) to plan across installations. Pick a workspace to act on its drafts or view [all calendars together](docs/images/workspaces.png).
 - Open **New idea** to create your first post. Your access token stays in browser memory until sign-out or reload.
 
-See the [hosting guide](docs/hosting.md) for Coolify, frequent releases, backups, recovery, migration from SQLite and [read-only federation](docs/images/federation.png).
+See the [hosting guide](docs/hosting.md) for Coolify, [optional Sentry error reporting](docs/hosting.md#optional-sentry-error-reporting), frequent releases, backups, recovery, migration from SQLite and [read-only federation](docs/images/federation.png).
 
 ## Try fictional data from source
 

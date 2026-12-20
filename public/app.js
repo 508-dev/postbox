@@ -106,6 +106,20 @@ async function localApi(path, payload, signal) {
   return result;
 }
 
+// Send only local module coordinates. Keep messages, rejected values and URLs in the browser.
+let nextReport = 0;
+function reportBrowserError(payload) {
+  if (!token || !localState?.reportBrowserErrors || Date.now() < nextReport) return;
+  nextReport = Date.now() + 10000;
+  void localApi('/client-errors', payload, AbortSignal.timeout(3000)).catch(() => {});
+}
+window.addEventListener('error', event => {
+  const url = URL.parse(event.filename);
+  if (url?.origin !== location.origin || !/^\/[a-z-]+\.js$/.test(url.pathname)) return;
+  reportBrowserError({ kind: 'error', file: url.pathname.slice(1), line: event.lineno, column: event.colno });
+});
+window.addEventListener('unhandledrejection', () => reportBrowserError({ kind: 'rejection' }));
+
 function api(path, payload) {
   if (workspaceView === localView) return localApi(path, payload);
   const action = /^\/drafts\/([^/]+)\/([a-z_]+)$/.exec(path);
