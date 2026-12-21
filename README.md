@@ -143,7 +143,7 @@ Public posting is **off by default**. With `POSTBOX_ENABLE_PUBLISH=1`, the owner
 
 ### Buffer drafts
 
-Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for discovery and `posts:write` for new drafts. Add `posts:read` for [optional status checks](docs/images/buffer-status.png).
+Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for discovery and `posts:write` for new drafts. Add `posts:read` for [optional status checks](docs/images/buffer-status.png) and [reusable Facebook Page mentions](docs/providers.md#reuse-facebook-page-mentions).
 
 After approval, the owner or a delegate with delivery permission can choose [**Send to Buffer drafts**](docs/images/buffer.png) immediately or after scheduling. Postbox sends one text draft to the chosen account via the [official draft mutation](https://developers.buffer.com/examples/create-draft-post.html) with `saveToDraft: true`. A [successful response](docs/images/saved.png) records its Buffer ID. No automatic posting, thread splitting, retries or account switching.
 

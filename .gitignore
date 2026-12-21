@@ -9,6 +9,7 @@ config.json
 config.json.new
 provider-tokens/
 inference.json*
+facebook-pages.json*
 peers.json
 workspaces.json*
 workspace-access.json*

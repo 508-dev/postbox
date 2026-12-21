@@ -7,7 +7,9 @@ import { publishMessage, validInstagramImage } from './native-policy.mjs';
 import { isNative, publishNative } from './native.mjs';
 import { openDatabase } from './database.mjs';
 import { readFederation } from './federation.mjs';
-import { sendBufferDraft, readBufferStatus } from './buffer.mjs';
+import { createPageLibrary } from './facebook-pages.mjs';
+import { annotate } from './public/page-mentions.js';
+import { sendBufferDraft, readFacebookPages, readBufferStatus } from './buffer.mjs';
 import { measureText } from './public/text-length.js';
 import { createCatalog } from './catalog.mjs';
 import { createInference } from './inference.mjs';
@@ -20,6 +22,7 @@ const staticFiles = new Map([
   ['/postbox.svg', ['postbox.svg', 'image/svg+xml; charset=utf-8']],
   ['/health.js', ['health.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/page-mentions.js', ['page-mentions.js', 'text/javascript; charset=utf-8']],
   ['/adapt.js', ['adapt.js', 'text/javascript; charset=utf-8']],
   ['/assistant.js', ['assistant.js', 'text/javascript; charset=utf-8']],
   ['/assistant.css', ['assistant.css', 'text/css; charset=utf-8']],
@@ -168,7 +171,8 @@ function viewIdea(row, now) {
 }
 
 export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir,
-  monitoring, reporter, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
+  monitoring, reporter, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readFacebookPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
+  const library = admin && dataDir && createPageLibrary({ dir: dataDir, clock, lookup: lookupPages, HttpError });
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, now: authClock ?? (() => clock().getTime()) });
   const workspaces = admin && dataDir && createWorkspaces({ dir: dataDir, config, clock, HttpError,
@@ -548,6 +552,14 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
           const destination = await catalog.delivery(row.brandId, row.channel);
           if (!destination) throw new HttpError(403, 'action_forbidden', 'Buffer is unavailable for this draft.');
           delivery = { ...destination, text: row.text };
+          if (Object.hasOwn(body, 'mentions')) {
+            if (user.role !== 'owner' || !library || destination.network !== 'facebook_page' || !destination.organizationId) {
+              throw new HttpError(403, 'forbidden', 'Only owners can tag Facebook Pages on connected Buffer channels.');
+            }
+            const tagged = annotate(row.text, library.pages(row.channel), body.mentions);
+            if (!tagged) invalid('Choose up to ten matching Page tags. Reopen this action if the list changed.');
+            Object.assign(delivery, tagged);
+          }
           row.status = 'sending';
           break;
         }
@@ -764,6 +776,17 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       }
       missing();
     }
+    if (path === '/api/v1/facebook-pages') {
+      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can look up Facebook Pages.');
+      if (!library) missing();
+      const body = await readAuthorized();
+      const brand = brandFor(user, body.brandId);
+      const destination = await catalog.delivery(brand.id, body.channel);
+      if (destination?.network !== 'facebook_page' || !destination.organizationId) {
+        invalid('Choose a connected Facebook Page destination in Buffer.');
+      }
+      return library.handle(body, destination);
+    }
     if (path === '/api/v1/brands') {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Brand management requires an owner.');
       if (!admin) missing();
@@ -774,6 +797,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const discovery = /^\/api\/v1\/accounts\/([^/]+)\/discover$/.exec(path);
       try {
         const result = await catalog.handle(path, await readAuthorized());
+        const archived = /^\/api\/v1\/channels\/([a-f0-9-]{36})\/archive$/.exec(path);
+        if (archived) library?.forget(archived[1]);
         if (discovery && !result.cached) operations?.discovery(discovery[1], true);
         return result;
       } catch (error) {

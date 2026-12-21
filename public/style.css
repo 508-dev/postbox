@@ -478,3 +478,16 @@ input[aria-invalid=true] { border-color: #aa452a; }
   .adapt-footer button { flex: 1; padding-inline: .4rem; }
   .compose-stage #drawer-form :is(textarea,input,button,select,summary) { scroll-margin-bottom: 10rem; }
 }
+
+.page-picker { margin: .6rem 0; }
+.page-picker summary { cursor: pointer; font-weight: 650; }
+.page-tags { margin: .5rem 0; padding: .85rem; background: var(--paper); border-radius: .65rem; overflow-wrap: anywhere; }
+.page-tags p { margin: .4rem 0; }
+.page-tags button { font-size: .85rem; padding: .45rem .65rem; }
+.page-list { max-height: 15rem; overflow-y: auto; }
+.page-option { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; padding: .45rem 0; border-bottom: 1px solid var(--line); }
+.page-option label { cursor: pointer; display: flex; align-items: center; gap: .5rem; }
+.page-option input { width: 1.15rem; height: 1.15rem; accent-color: #22654c; flex: none; }
+.page-option a { margin-left: auto; font-size: .85rem; color: var(--muted); }
+.page-preview:not(:empty) { margin-top: .75rem; padding: .7rem; background: var(--surface); border-radius: .5rem; }
+.page-preview mark { background: #d9ece2; color: #134837; font-weight: 650; }
