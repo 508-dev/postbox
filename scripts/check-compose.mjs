@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core';
 
 const source = 'postbox-test-' + randomUUID();
 let project = source;
-const env = { ...process.env, POSTBOX_IMAGE: 'postbox:' + project, POSTBOX_PORT: '0', POSTBOX_SENTRY_DSN: '', POSTBOX_SENTRY_DSN_FILE: '', POSTBOX_PEERS_FILE: '' };
+const env = { ...process.env, POSTBOX_IMAGE: 'postbox:' + project, POSTBOX_PORT: '0', POSTBOX_SMTP_HOST: '', POSTBOX_SENTRY_DSN: '', POSTBOX_SENTRY_DSN_FILE: '', POSTBOX_PEERS_FILE: '' };
 function transfer(args, input) {
   return execFileSync('docker', ['compose', '-p', project, '-f', 'compose.yaml', ...args],
     { env, input, stdio: ['pipe', 'pipe', 'inherit'], timeout: 180_000, maxBuffer: 8 * 1024 * 1024 });
@@ -73,12 +73,12 @@ try {
   if (process.env.POSTBOX_SCREENSHOTS === '1') {
     await page.screenshot({ path: 'docs/images/setup-token.png', mask: [page.locator('#setup-token')], maskColor: '#dcd4c8' });
   }
-  assert.ok(await page.isDisabled('#setup-finish'));
+  assert.ok(await page.isHidden('#setup-token'));
   const loginEmail = 'owner@example.test';
   const password = randomUUID();
   await fill('#setup-email', loginEmail);
   await fill('#setup-password', password);
-  await page.check('#setup-saved');
+  await fill('#setup-confirm', password);
   await click('#setup-finish');
   await wait('#setup-skip');
   assert.ok(!(await page.inputValue('#setup-token')));
@@ -100,11 +100,7 @@ try {
   await fill('#password', password);
   await click('#email-form button');
   await wait('#first-brand');
-  await click('#sign-out');
-  await click('#use-token');
-  await fill('#token', owner);
-  await click('#signin-form button');
-  await wait('#first-brand');
+  assert.equal((await fetch(appUrl() + '/api/v1/state', { headers: { Authorization: 'Bearer ' + owner } })).status, 401);
   assert.ok(await page.isHidden('#new-idea'));
   assert.ok(await page.isHidden('#setup'));
   await click('#first-brand');
@@ -133,30 +129,41 @@ try {
   await click('#manage-channels');
   for (const provider of ['buffer', 'metricool']) {
     await click('#add-account');
-    await page.selectOption('#account-provider', provider);
+    if (provider === 'buffer') await click('#buffer-manual');
+    else await page.selectOption('#account-provider', provider);
     await click('.account-fields > summary');
     await fill('#account-id', provider);
     await fill('#account-name', provider === 'buffer' ? 'Coastal routes' : 'Print studio');
     await fill('#account-remote-id', provider === 'buffer' ? 'fixture-org' : '123');
     await save();
     const control = '[data-account-token="' + provider + '"]';
+    await click('[data-connection="' + provider + '"]');
     await click(control);
     if (provider === 'buffer') await capture('provider-token');
     await fill('#provider-token', randomUUID());
     await save();
     await page.getByText('Server token saved.').waitFor();
+    await click('[data-connection="' + provider + '"]');
     await click(control);
     assert.ok(!(await page.inputValue('#provider-token')));
     await click('#clear-provider-token');
     await save();
     await page.getByText('Server token cleared.').waitFor();
   }
+  assert.equal(await page.locator('.catalog-group').count(), 0);
+  await click('#add-destination');
+  await page.selectOption('#destination-brand', 'tide-atlas');
+  await page.selectOption('#destination-network', 'linkedin');
+  await fill('#destination-name', 'LinkedIn');
+  await save();
+  await page.getByText('LinkedIn added.').waitFor();
   console.log('Claimed owner, created and edited separate brand, saved and cleared both token types.');
   await click('#close-drawer');
   await click('#new-idea');
   await fill('#idea-title', 'A weekend at the pier');
   await save();
-  await page.selectOption('#draft-channel', 'linkedin');
+  await wait('#draft-channel');
+  assert.equal(await page.locator('#draft-channel option').count(), 1);
   await fill('#draft-text', 'See the new morning sailing schedule.');
   await save();
   for (const action of ['submit', 'approve', 'schedule']) {
@@ -167,7 +174,13 @@ try {
   }
   assert.deepEqual(errors, []);
   const state = async () => {
-    const response = await fetch(appUrl() + '/api/v1/state', { headers: { Authorization: 'Bearer ' + owner } });
+    const login = await fetch(appUrl() + '/api/v1/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: loginEmail, password }),
+    });
+    assert.equal(login.status, 200);
+    const response = await fetch(appUrl() + '/api/v1/state', { headers: {
+      cookie: login.headers.get('set-cookie').split(';')[0], 'X-Postbox-Session': (await login.json()).sessionId,
+    } });
     assert.equal(response.status, 200);
     return response.json();
   };

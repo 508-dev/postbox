@@ -7,10 +7,10 @@ Postbox can publish directly to six networks. Each installation uses its own pro
 ## Connect a profile
 
 1. In **Channels → Add provider account**, choose the network marked **direct**. Give the profile a recognizable name. Postbox suggests a local ID, which you can change under **Advanced server settings**. The [last field](images/direct-account.png) identifies the actual remote account. Find it in the table below.
-2. Save the account, then choose **Set token** to enter a provider access token or Bluesky app password. Use HTTPS or loopback. Use a credential issued to your account by your own app. Keep application secrets and account passwords out of Postbox.
-3. Choose **Discover targets**. Confirm the returned identity. A mismatch or expired token stops discovery. Check the account ID and permissions at the provider before trying again.
+2. Save the account, then choose **Manage connection → Set token** to enter a provider access token or Bluesky app password. Use HTTPS or loopback. Use a credential issued to your account by your own app. Keep application secrets and account passwords out of Postbox.
+3. Choose **Refresh**. Confirm the returned identity. A mismatch or expired token stops discovery. Check the account ID and permissions at the provider before trying again.
 4. Choose [**Add destination**](images/direct-destination.png), select the brand and network, then choose the account and its verified target. Give the destination a unique name. A direct target can belong to only one active destination per installation.
-5. Open an idea for that brand and select the new destination. The default channel with the same network name still uses its previous delivery method. Submit your copy for human review.
+5. Open an idea for that brand and select the new destination. Previously saved drafts keep their original destination. Submit your copy for human review.
 
 Use each provider's developer tools or your existing authorized app to obtain the token and identity fields below. Postbox does not perform OAuth consent or automatic token renewal. Do not paste keys into URLs or third-party token tools.
 

@@ -140,10 +140,23 @@ export function createAdmin({ dir, config, clock = Date.now }) {
     return readOptional(tokenPath(provider, id))?.trim() || undefined;
   }
 
+  // Tie the reminder to this credential so rotating an environment key cannot inherit an old date.
+  function expiry(id, token, date) {
+    const path = tokenPath('buffer', id) + '.expiry';
+    if (date === undefined) {
+      const [fingerprint, saved] = readOptional(path)?.trim().split(' ') || [];
+      return token && fingerprint === hash(token) ? saved : undefined;
+    }
+    if (!date || !token) return remove(path);
+    mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
+    writePrivate(path, hash(token) + ' ' + date + '\n');
+  }
+
   function setToken(provider, id, token, HttpError) {
     const path = tokenPath(provider, id);
     if (token === null) {
       remove(path);
+      if (provider === 'buffer') expiry(id, null, null);
     } else {
       if (typeof token !== 'string' || !token.trim() || token.length > 8192 || /[\x00-\x1f\x7f]/.test(token)) {
         throw new HttpError(400, 'invalid_input', 'Enter a valid provider token.');
@@ -154,11 +167,11 @@ export function createAdmin({ dir, config, clock = Date.now }) {
     return { ok: true };
   }
 
-  function saveUsers(users) {
-    const next = { ...config, users };
+  function saveUsers(users, requireMfa = config.requireMfa) {
+    const next = { ...config, users, requireMfa };
     validate(next);
     commit(next);
   }
 
-  return { claimed, setup, saveBrand, getToken, setToken, saveUsers };
+  return { claimed, setup, saveBrand, getToken, setToken, saveUsers, expiry };
 }

@@ -11,7 +11,7 @@ docker compose up --build --wait
 docker compose exec app node cli.mjs setup-code
 ```
 
-Open [the setup page](http://127.0.0.1:3080). A fresh installation waits for the code even when its health check passes. The local command issues a new 15-minute code and invalidates the previous one. Five incorrect attempts require another code. Save the owner token when shown. You can also set an email and password. A token-only sign-in ends on reload. The installation stays claimed even if you skip adding a brand or restart the server. You can add one later in **Settings**. If you need to run an older build that requires a local brand, add a brand before downgrading.
+Open [the setup page](http://127.0.0.1:3080). A fresh installation waits for the code even when its health check passes. The local command issues a new 15-minute code and invalidates the previous one. Five incorrect attempts require another code. Enter your owner email and password in the same tab. If interrupted after claiming, use offline owner recovery below. The installation stays claimed even if you skip adding a brand or restart the server. You can add one later in **Settings**. If you need to run an older build that requires a local brand, add a brand before downgrading.
 
 The default browser address is local to the Docker host. For a remote machine, use an SSH tunnel or an access-controlled HTTPS proxy. Never expose the database or send keys over plain HTTP on the network. Use a modern Docker release and check the host firewall. Change `POSTBOX_PORT` to select a different host port. Keep the Compose project name stable so the same volumes are reused.
 
@@ -19,7 +19,7 @@ The default browser address is local to the Docker host. For a remote machine, u
 | --- | --- |
 | `database` | PostgreSQL 17 cluster and administrator credential |
 | `connection` | Generated password for the limited Postbox database role |
-| `config` | Instance ID, brands, user emails, password and invitation hashes, user key hashes, provider token files, optional assistant profiles, workspace grants and links, and storage marker |
+| `config` | Instance ID, brands, user emails, authenticator secrets, passkey public keys, password, recovery and invitation hashes, user key hashes, provider token files, optional assistant profiles, workspace grants and links, and storage marker |
 
 The app runs as UID 1000. It receives the connection volume read-only. Keep all three volumes private. Provider token files, workspace link credentials and [assistant keys](assistant.md) are plaintext with mode 0600, so protect the disk and encrypt backups. An environment setting for a named account takes priority over the saved file, even when the setting is explicitly empty. Remove or revoke superseded credentials separately.
 
@@ -103,7 +103,19 @@ Confirm the original owner can sign in, check drafts, schedules and unresolved h
 
 ## Users and recovery
 
-Use HTTPS with the original Host header or run on loopback. An existing owner can select **Use access token** and open **Settings → Email & password** to set or recover a login. Use 15–256 characters. Postbox stores salted scrypt password hashes in the private configuration volume. Email addresses identify users locally. No email service or public signup is involved.
+Use HTTPS with the original Host header or run on loopback. After the initial claim the browser exchanges a one-use owner key for an email login. For CLI setup or a legacy owner without a password, choose **Set up owner login**. Already have an email login? It stays valid. Owner keys cannot access the API after setup. Use 15–256 characters. Postbox stores salted scrypt password hashes.
+
+### Two-factor sign-in and recovery
+
+Open **Settings → Account security** (editors use **Account → Account security**). Add a passkey on your HTTPS hostname or localhost, or scan the authenticator QR code and enter the six digits. Save the eight single-use recovery codes separately. Each account supports one passkey and one authenticator. Sign in with a verified passkey directly or with your password plus an authenticator or recovery code. If your only method is a passkey, use it for routine sign-in.
+
+Use your password plus a recovery code to sign in after losing a device. Replace the missing method and regenerate codes. After enrolling, the owner can require two-factor sign-in. Members must then enroll before opening the planner. This blocks CLI editor tokens. Scoped agents, readers and existing workspace grants remain separate. Remove the requirement before removing the last method, or enroll another method first.
+
+### Optional SMTP
+
+Set `POSTBOX_SMTP_HOST`, `POSTBOX_SMTP_FROM` and optionally `POSTBOX_SMTP_PORT` (587 by default, implicit TLS on 465, otherwise STARTTLS required). Supply both `POSTBOX_SMTP_USER` and `POSTBOX_SMTP_PASSWORD` for authenticated SMTP. Use private server settings and recreate the app. Leave the host unset to disable email recovery.
+
+Choose **Verify email** in Account security and enter the emailed code. **Forgot password?** sends a 15-minute code only for verified addresses. Resetting a password keeps two-factor requirements intact. A changed email needs verification again. Pending codes expire on restart.
 
 Password sessions last up to 12 hours, survive a reload in the same tab and end on service restart. Sign out on shared devices. Changing a password invalidates prior sessions for that user. Each browser uses one session cookie per host, so signing in with a different account in the same browser profile can end access in other tabs.
 
@@ -111,7 +123,7 @@ Use **Settings → Team** to invite editors for specific brands or revoke access
 
 Stop the app before editing `config.json` or issuing offline CLI commands. For Compose use `docker compose stop app` and `docker compose run --rm --no-deps app node cli.mjs add colleague editor tide` for a brand whose ID is `tide`. Use `reader` for federation and `agent` for intake. A comma-separated list scopes access to multiple IDs. Retrieve the resulting `/data/colleague.key` privately, remove it after secure transfer, then `docker compose start app`.
 
-To replace a lost owner token, use the same stopped-app procedure with `node cli.mjs reset-owner`. It clears the owner email login, invalidates the old token and writes a private `<owner>-recovery.key` file without overwriting an existing one. Keep key files out of source control and logs.
+If the owner loses all sign-in methods, use the same stopped-app procedure with `node cli.mjs reset-owner`. It clears the owner email login and factors, keeps the workspace policy, invalidates the old key and writes a private `<owner>-recovery.key` file without overwriting an existing one. Use it once in **Set up owner login**. Keep key files out of source control and logs. Avoid downgrading to a build that ignores two-factor policy or accepts old owner keys.
 
 ## Connect instances
 

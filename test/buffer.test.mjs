@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { countText, discoverTargets, networks, sendBufferDraft } from '../buffer.mjs';
+import { readBufferStatus, countText, discoverTargets, networks, sendBufferDraft } from '../buffer.mjs';
 
 const input = {
   token: 'fictional-test-token',
@@ -299,4 +299,20 @@ test('Buffer organization discovery selects only names and IDs and rejects incom
   assert.deepEqual(await lookup({ data }), [{ id: 'bay', name: 'Bay Club' }]);
   await assert.rejects(lookup({ data, errors: [{ message: 'partial' }] }));
   await assert.rejects(lookup({ data: { account: null } }));
+});
+
+test('Buffer status is a single read bound to both saved identifiers', async () => {
+  const post = { channelId: input.channelId, id: 'draft-1', status: 'scheduled' };
+  const check = reply => readBufferStatus({ ...input, bufferId: post.id, fetchImpl: async (url, init) => {
+    const body = JSON.parse(init.body);
+    assert.match(body.query, /^query PostStatus/);
+    assert.deepEqual(body.variables, { input: { id: post.id } });
+    assert.equal(init.redirect, 'error');
+    return Response.json(reply);
+  } });
+  assert.equal(await check({ data: { post } }), 'scheduled');
+  for (const change of [{ id: 'other' }, { status: 'unknown' }, { channelId: 'other' }]) {
+    await assert.rejects(check({ data: { post: { ...post, ...change } } }));
+  }
+  await assert.rejects(check({ errors: [{ message: 'denied' }] }));
 });

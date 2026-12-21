@@ -1,3 +1,4 @@
+import { fixtureAdmin, ownerSession } from './session.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -23,7 +24,9 @@ async function fixture(t, sendBuffer, discover, appOptions = {}) {
   const path = await mkdtemp(join(tmpdir(), 'editorial-http-'));
   const dbPath = join(path, 'test.sqlite');
   let at = '2026-03-08T07:30:00.000Z';
-  let app, base;
+  let app, base, session;
+  const local = appOptions.config ?? structuredClone(config);
+  const admin = fixtureAdmin(local, appOptions.admin);
 
   async function stop() {
     if (!app) return;
@@ -33,9 +36,10 @@ async function fixture(t, sendBuffer, discover, appOptions = {}) {
   }
 
   async function start() {
-    app = await createApp({ dbPath, config, clock: () => new Date(at), sendBuffer, discover, ...appOptions });
+    app = await createApp({ dbPath, clock: () => new Date(at), sendBuffer, discover, ...appOptions, config: local, admin });
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
+    session = undefined;
     base = `http://127.0.0.1:${app.server.address().port}`;
   }
 
@@ -45,9 +49,10 @@ async function fixture(t, sendBuffer, discover, appOptions = {}) {
   await start();
 
   async function api(path, { role = 'owner', body, status = 200 } = {}) {
+    if (role === 'owner' && admin.claimed() && !session) session = await ownerSession(base, local.users[0].login ? undefined : 'owner');
     const response = await fetch(`${base}/api/v1/${path}`, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { authorization: `Bearer ${role}`, 'content-type': 'application/json' },
+      headers: { ...(role === 'owner' ? session : { authorization: `Bearer ${role}` }), 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
     assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -74,7 +79,7 @@ async function fixture(t, sendBuffer, discover, appOptions = {}) {
     return act(await approved(item), 'schedule', { scheduledAt: '2026-03-09T06:30:00Z' });
   }
   const getMetrics = key => fetch(base + '/metrics', { headers: { authorization: 'Bearer ' + key } });
-  return { api, getMetrics, idea, draft, act, approved, scheduled, setTime: value => { at = value; }, start, stop, dbPath };
+  return { api, getMetrics, idea, draft, act, approved, scheduled, setTime: value => { session = undefined; at = value; }, start, stop, dbPath };
 }
 
 test('keeps the API locked until setup and reads new owner and brand settings immediately', async t => {
@@ -101,7 +106,7 @@ test('keeps the API locked until setup and reads new owner and brand settings im
   await api('setup', { role: 'anonymous', body: { ...body, code: 'wrong' }, status: 403 });
   assert.deepEqual(await api('setup', { role: 'anonymous', body }), { token: 'owner' });
   await api('setup', { role: 'anonymous', body, status: 409 });
-  assert.deepEqual(await api('setup/status', { role: 'anonymous' }), { required: false });
+  assert.equal((await api('setup/status', { role: 'anonymous' })).ownerSetup, true);
   await api('state', { role: 'anonymous', status: 401 });
   const brand = { id: 'studio', name: 'Fictional Studio', timezone: 'Asia/Tokyo' };
   assert.deepEqual(await api('brands', { body: brand }), { brand });

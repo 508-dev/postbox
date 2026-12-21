@@ -1,11 +1,11 @@
 # Postbox API v1
 
-Use `Authorization: Bearer <access-key>` over HTTPS or loopback. Send JSON objects with `Content-Type: application/json` (64 KiB maximum except for assistant generation). Times use ISO UTC with seconds and optional three millisecond digits, ending in `Z`. Entity IDs are opaque strings. Postbox can generate brand IDs. Use the returned ID for subsequent requests.
+Use a cookie session for human accounts. For scoped automation send `Authorization: Bearer <access-key>` over HTTPS or loopback. Send JSON objects with `Content-Type: application/json` (64 KiB maximum except for assistant generation). Times use ISO UTC with seconds and optional three millisecond digits, ending in `Z`. Entity IDs are opaque strings. Postbox can generate brand IDs. Use the returned ID for subsequent requests.
 
 ## First run and administration
 
 - `GET /api/v1/health` checks database availability and returns `{ok:true}` even before ownership is claimed. `GET /api/v1/setup/status` returns `{required:boolean}`. Both endpoints are public.
-- When required, `POST /api/v1/setup` takes `{code}` to claim the installation without creating a brand. Existing clients may still include all three first-brand fields `id`, `name` and `timezone` together. It returns the owner `token` once. Save it privately. The browser sign-in and invitation endpoints below are available after setup.
+- When required, `POST /api/v1/setup` takes `{code}` to claim the installation without creating a brand. Existing clients may still include all three first-brand fields `id`, `name` and `timezone` together. It returns the owner setup `token` once. Exchange it immediately at `POST /auth/account`. The token has no other privileges. The browser sign-in and invitation endpoints below are available after setup.
 - Owner-only `POST /api/v1/brands` takes `{name,timezone}` and returns `{brand}`. Both `overview` and a custom `id` are optional on creation. Postbox generates an available ID when omitted. Send the original `id` and `edit:true` to update a brand. The ID stays fixed even if the name changes.
 - Owner-only `POST /api/v1/accounts/{id}/token` takes `{token}` and returns `{ok:true}`. Send a string to replace a token or `null` to clear it. Environment-managed accounts reject changes. Owner state includes `settingsEnabled` and the per-account `tokenSource` (`env`, `file` or `null`).
 - Owner-only `GET /api/v1/federation` returns `{peers}`. Each entry has a configured `name` and either a remote instance summary or an `error`. The server reads destinations from its own settings. No remote actions or credentials are exposed.
@@ -14,8 +14,11 @@ Use `Authorization: Bearer <access-key>` over HTTPS or loopback. Send JSON objec
 
 Paths below are relative to `/api/v1`. Keep bearer tokens for scripts and agents. Browser sign-in uses an HttpOnly, SameSite=Strict cookie (Secure outside loopback) plus the returned `sessionId` in the `X-Postbox-Session` header. An explicit Authorization header takes precedence. Sessions are held in memory for up to 12 hours.
 
-- `POST /auth/login` takes `{email,password}`. For an invited editor, `POST /auth/join` takes `{email,password,code}` and consumes the invitation. Both return `{sessionId}`. Send `{}` to `POST /auth/logout` to end a session. These routes accept up to 4 KiB.
-- `GET /auth/account` returns the current email if configured and an owner flag. POST takes `{email,password,currentPassword}`. Owner token authentication permits setup or recovery without the old password. Editors keep their assigned email. Session changes return a replacement session ID.
+- `POST /auth/login` takes `{email,password,factor?}`. A protected account gets `{factorRequired:true}` after the password check. Resubmit with the authenticator or recovery code as `factor`. An invited editor uses `POST /auth/join` with `{email,password,code}`. Successful login returns `{sessionId,enroll}`. When `enroll` is true, complete security setup before opening the workspace. Send `{}` to `POST /auth/logout` to end a session. Public authentication requests accept up to 16 KiB.
+- `POST /auth/passkey-options` takes `{}` and returns `{id,options}`. Submit a verified resident credential as `{id,credential}` to `POST /auth/passkey-login`. Use the original Host and Origin.
+- For SMTP recovery, `POST /auth/forgot` accepts `{email}` with a generic reply. Send `{email,code,password}` to `POST /auth/reset`, then sign in normally. Factors remain enrolled.
+- Session-only `GET /auth/security` returns enrollment and policy flags. POST an `action` and `currentPassword` to start `totp`, `passkey`, `verify-email` (submit again with `code`), rotate recovery `codes`, `remove-totp`, `remove-passkey` or change owner `policy` with boolean `required`. Complete enrollment with `confirm-totp` and `{id,code}` or `confirm-passkey` and `{id,credential}` in the same session. Adopt any returned session ID and save one-time recovery codes privately. Never log these responses.
+- `GET /auth/account` returns the current email if configured and an owner flag. POST takes `{email,password,currentPassword}`. A bearer owner key is accepted only for the initial POST before a password exists. After that use a session and the current password. Editors keep their assigned email. Session changes return a replacement session ID.
 - Owner-only `GET /team` lists local editor logins and pending invitations. POST `{action:"invite",email,brandIds}` returns a one-use code and expiry in Unix milliseconds. POST `{action:"revoke",name}` uses the member’s audit name. The account and team endpoints accept up to 8 KiB.
 
 ## Delegated workspaces
@@ -101,6 +104,11 @@ State includes the `networks` catalog and per-brand `channels`. Use each channel
 Profile IDs start with a lowercase letter and contain up to 32 lowercase letters, digits or hyphens. They cannot be reused. Buffer requires a declared plan (`free` or `paid`) and a discovered compatible channel. Metricool takes a numeric user ID as a string and an optional discovered brand target. For [direct providers](direct.md), use the same slug for provider and network. Supply the exact verified `targetId` returned by discovery. Each active direct target maps to a single destination per provider. Changing a credential cannot redirect an existing draft to another profile.
 
 For a direct Instagram draft, pass `imageUrl` on creation or edit. Use an absolute public HTTPS JPEG URL (no URL fragment, up to 2,048 characters). Approval requires it. Omit it on edit to keep the current image or set it to `null` to clear it. The URL is visible to everyone with read access to the draft.
+
+- `POST /accounts/{id}/expiry` accepts `{expiresOn}` as a UTC calendar date or null for removing a Buffer reminder. The same optional field is accepted when connecting Buffer or replacing its key. Owner account data includes the date when set and Buffer target `brandId` when assigned.
+- Owner-only `POST /drafts/{id}/buffer-status` takes `{}` and returns `{status}` for a saved draft with a known ID and active destination. The server uses only its stored channel, account and post identifiers.
+
+The UI filters out archived destinations and implicit manual presets. Existing integrations can still reference legacy network IDs. Add explicit named destinations for new work.
 
 Resolve pending direct posts and Buffer handoffs before archiving a destination. Archive linked destinations before archiving the account. These operations affect only the local catalog.
 

@@ -1,3 +1,4 @@
+import { fixtureAdmin, ownerSession } from './session.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -17,6 +18,12 @@ async function fixture(t, admin, discoverFixture) {
   if (typeof admin === 'function') admin = admin({ dir, config });
   const sent = [];
   const discoveredTokens = [];
+  const checks = [];
+  const getBufferStatus = async ({ bufferId, channelId }) => {
+    checks.push({ bufferId, channelId });
+    if (checks.length > 1) throw new Error('private upstream message');
+    return 'scheduled';
+  };
   const discover = async ({ remoteId, provider, token, organizations }) => {
     discoveredTokens.push(token);
     if (discoverFixture) return discoverFixture({ provider, remoteId, organizations });
@@ -29,12 +36,13 @@ async function fixture(t, admin, discoverFixture) {
     sent.push(options);
     return { status: 'success', id: 'new-draft' };
   };
-  let app;
+  let app, session;
   async function start() {
     if (app) await stop();
-    app = await createApp({ dbPath, config, admin, discover, sendBuffer });
+    app = await createApp({ dbPath, config, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
+    session = await ownerSession('http://127.0.0.1:' + app.server.address().port, session ? undefined : owner);
   }
   async function stop() {
     await new Promise(resolve => app.server.close(resolve));
@@ -48,7 +56,7 @@ async function fixture(t, admin, discoverFixture) {
   const api = async (path, body, status = 200, key = owner) => {
     const response = await fetch(`http://127.0.0.1:${app.server.address().port}/api/v1/${path}`, {
       method: body ? 'POST' : 'GET',
-      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      headers: { ...(key === owner ? session : { Authorization: 'Bearer ' + key }), 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
     const data = await response.json();
@@ -67,7 +75,7 @@ async function fixture(t, admin, discoverFixture) {
     });
     await api('accounts/' + id + '/discover', {});
   };
-  return { api, editor, account, sent, discoveredTokens, restart: start };
+  return { api, editor, account, sent, discoveredTokens, checks, restart: start };
 }
 
 test('owner manages unlimited named destinations without changing scoped API access', async t => {
@@ -98,8 +106,10 @@ test('owner manages unlimited named destinations without changing scoped API acc
 });
 
 test('Buffer quotas span brands per account, bindings persist and approval gates delivery', async t => {
-  const { api, account, sent, restart } = await fixture(t);
+  const { api, account, sent, restart, checks, editor, discoveredTokens } = await fixture(t);
   await account('first');
+  assert.equal((await api('accounts/first/discover', { background: true })).cached, true);
+  assert.equal(discoveredTokens.length, 1);
   await account('other-team', 'buffer', 'paid');
   const bind = async (id, i, status = 200) => (await api('channels', {
     brandId: i === 1 ? 'fern' : 'tide', accountId: id, network: 'threads',
@@ -132,6 +142,12 @@ test('Buffer quotas span brands per account, bindings persist and approval gates
   assert.ok(sent[0].token === 'mock-other-team');
   assert.equal(sent[0].channelId, 'other-team3');
   assert.equal(sent[0].network, 'threads');
+  const statusPath = 'drafts/' + draft.id + '/buffer-status';
+  await api(statusPath, {}, 403, editor);
+  assert.deepEqual(await api(statusPath, { channelId: 'ignored' }), { status: 'scheduled' });
+  assert.deepEqual(checks, [{ channelId: 'other-team3', bufferId: 'new-draft' }]);
+  assert.doesNotMatch(JSON.stringify(await api(statusPath, {}, 502)), /private upstream/);
+  assert.equal((await api('state')).drafts[0].status, 'buffer_draft');
   await api('channels/' + channel.id + '/archive', {});
   await api('drafts', post, 400);
   const archived = (await api('state')).brands[0].channels.find(c => c.id === channel.id);
@@ -352,4 +368,25 @@ test('guided Buffer connection saves credentials only after a successful owner l
   assert.ok(!JSON.stringify(accounts).includes(key.token));
   await api('accounts/' + id + '/discover', {});
   assert.ok(discoveredTokens.every(token => token === key.token));
+});
+
+test('Buffer expiry reminders follow the key, reject bad dates and stay private', async t => {
+  const { api, editor, restart } = await fixture(t, createAdmin);
+  const id = 'dated-key';
+  await api('accounts', { id, name: 'Desk', provider: 'buffer', plan: 'free', remoteId: 'fixture-org' });
+  const route = 'accounts/' + id;
+  const date = '2030-06-08';
+  await api(route + '/token', { token: 'first-fictional', expiresOn: date });
+  const read = async () => (await api('state')).accounts[0].expiresOn;
+  await restart();
+  assert.equal(await read(), date);
+  await api(route + '/expiry', { expiresOn: '2030-02-29' }, 400);
+  await api(route + '/expiry', { expiresOn: date }, 403, editor);
+  assert.equal(await read(), date);
+  await api(route + '/token', { token: 'second-fictional' });
+  assert.equal(await read(), undefined);
+  await api(route + '/expiry', { expiresOn: date });
+  assert.equal(await read(), date);
+  await api(route + '/expiry', { expiresOn: null });
+  assert.equal(await read(), undefined);
 });

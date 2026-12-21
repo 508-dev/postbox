@@ -1,3 +1,4 @@
+import { ownerSession } from './session.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
@@ -26,7 +27,7 @@ async function fixture(t, sourceOptions = {}) {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         'content-type': 'application/json',
-        ...(token ? { authorization: 'Bearer ' + token } : {}),
+        ...(typeof token === 'object' && token ? token : token ? { authorization: 'Bearer ' + token } : {}),
       },
       body: JSON.stringify(body),
       redirect: 'error',
@@ -72,6 +73,7 @@ async function fixture(t, sourceOptions = {}) {
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
     const base = 'http://127.0.0.1:' + app.server.address().port;
+    credentials.owner = await ownerSession(base, credentials.owner);
     endpoints.set(origin, base);
 
     function raw(path, { body, role = 'owner', token = credentials[role] } = {}) {

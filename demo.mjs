@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createApp } from './server.mjs';
 
@@ -5,14 +6,24 @@ import { createApp } from './server.mjs';
 export async function seedDemo({ dbPath, databaseUrl, config, token, now = new Date() }) {
   const hour = 3_600_000;
   const time = offset => new Date(now.getTime() + offset * hour);
-  const app = await createApp({ dbPath, databaseUrl, config, clock: () => time(-2) });
+  // Consume a setup key only in an isolated in-memory copy. The CLI owner still needs theirs.
+  config = structuredClone(config);
+  const admin = { claimed: () => true, saveUsers(users) { config.users = users; }, getToken: () => undefined };
+  const app = await createApp({ dbPath, databaseUrl, config, admin, clock: () => time(-2) });
   try {
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
+    const setup = await fetch('http://127.0.0.1:' + app.server.address().port + '/api/v1/auth/account', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'demo@example.test', password: randomUUID() }),
+    });
+    if (!setup.ok) throw new Error('Demo sign-in failed.');
+    const { sessionId } = await setup.json();
+    const cookie = setup.headers.get('set-cookie').split(';')[0];
     const post = async (path, body) => {
       const response = await fetch(`http://127.0.0.1:${app.server.address().port}/api/v1/${path}`, {
         method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        headers: { cookie, 'X-Postbox-Session': sessionId, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       if (!response.ok) throw new Error('Demo setup failed at ' + path);
@@ -32,6 +43,9 @@ export async function seedDemo({ dbPath, databaseUrl, config, token, now = new D
       }
     }
 
+    for (const brand of config.brands) {
+      await post('channels', { brandId: brand.id, network: 'linkedin', name: 'Studio updates' });
+    }
     const field = await idea('fern', 'Inside the print studio', 'A short photo essay on mixing botanical inks.');
     await variant(field, 'instagram', 'Three shades of green, pressed from one leaf. A look inside our studio this morning.', 72);
     await variant(field, 'linkedin', 'Our print team turned a tray of offcuts into a new collection of field notebooks.', 'approved');

@@ -1,3 +1,5 @@
+import { createAdmin } from '../admin.mjs';
+import { ownerSession } from './session.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -26,7 +28,7 @@ test('the demo and a scoped collaborator survive a database reopen', async t => 
   assert.ok(!read('config.json').includes(read('owner.key')));
   assert.ok(statSync(join(data, 'postbox.sqlite')).isFile());
   assert.throws(() => statSync(join(data, 'growth.sqlite')), { code: 'ENOENT' });
-  const app = await createApp({ dbPath: join(data, 'postbox.sqlite'), config });
+  const app = await createApp({ dbPath: join(data, 'postbox.sqlite'), config, admin: createAdmin({ dir: data, config }) });
   app.server.listen(0, '127.0.0.1');
   await once(app.server, 'listening');
   t.after(async () => {
@@ -35,7 +37,7 @@ test('the demo and a scoped collaborator survive a database reopen', async t => 
   });
   const state = async name => {
     const response = await fetch(`http://127.0.0.1:${app.server.address().port}/api/v1/state`, {
-      headers: { Authorization: 'Bearer ' + read(name + '.key') },
+      headers: name === 'owner' ? await ownerSession('http://127.0.0.1:' + app.server.address().port, read('owner.key')) : { Authorization: 'Bearer ' + read(name + '.key') },
     });
     assert.equal(response.status, 200);
     return response.json();
@@ -176,7 +178,7 @@ test('uses POSTBOX_DATA first and reopens a seeded legacy database via GROWTH_DA
     ]);
     const address = /Postbox is listening at (http:\/\/127\.0\.0\.1:\d+)/.exec(output.toString())?.[1];
     assert.ok(address);
-    const response = await fetch(address + '/api/v1/state', { headers: { Authorization: 'Bearer ' + token } });
+    const response = await fetch(address + '/api/v1/state', { headers: await ownerSession(address, token) });
     assert.equal(response.status, 200);
     const state = await response.json();
     assert.equal(state.instanceId, config.instanceId);
@@ -252,7 +254,7 @@ test('blank serve is claimed in place while offline config writes remain locked'
     assert.equal(response.status, 200);
     const { token } = await response.json();
     assert.equal((await claim()).status, 409);
-    const state = await api('state', { headers: { Authorization: 'Bearer ' + token } });
+    const state = await api('state', { headers: await ownerSession(address, token) });
     assert.equal(state.status, 200);
     assert.equal((await state.json()).instanceId, pendingId);
     assert.throws(() => run('add', 'writer', 'editor', 'press'), /Cannot lock data directory/);
