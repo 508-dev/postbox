@@ -19,7 +19,7 @@ function selectedIdeaBrands(page) {
   return page.locator('.idea-choice input:checked').evaluateAll(checked => checked.map(input => input.value));
 }
 
-async function desk(t, { mailer = null, passkey, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
+async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
   if (separate) config.brands[0].overview = false;
@@ -33,7 +33,7 @@ async function desk(t, { mailer = null, passkey, getBufferStatus, monitoring, re
   const now = new Date('2030-06-03T17:00:00Z');
   if (!unclaimed) await seedDemo({ config, dbPath, databaseUrl, token, now });
   const admin = createAdmin({ dir, config });
-  const app = await createApp({ config, admin, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
+  const app = await createApp({ config, admin, lookupPages, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -1848,4 +1848,69 @@ test('edit a shared idea and generate a separate editable main post for each bra
   await page.click('#open-idea');
   assert.equal(await page.inputValue('#brand-post-0'), 'Bring a bike. ' + ferry);
   assert.equal(await page.inputValue('#variant-0'), '');
+});
+
+test('Facebook Page mentions use one opt-in scan and require a choice at Buffer handoff', async t => {
+  const sends = [];
+  let scans = 0;
+  const { page, capture } = await desk(t, {
+    discover: async () => [{ network: 'facebook_page', id: 'ferry', name: 'Tide Atlas' }],
+    lookupPages: async () => {
+      scans++;
+      return [{ id: '101', name: 'Port Vale Studios' }, { id: '102', name: 'Fern & Fold' }];
+    },
+    sendBuffer: async payload => { sends.push(payload); return { status: 'success', id: 'example-247' }; },
+  });
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  const post = async (route, data) => {
+    const response = await page.request.post(page.url() + 'api/v1/' + route, { headers, data });
+    assert.ok(response.ok(), await response.text());
+    return response.json();
+  };
+  await post('accounts', { id: 'port', name: 'Harbour', provider: 'buffer', plan: 'free', remoteId: 'org' });
+  await post('accounts/port/token', { token: 'mock-page-key' });
+  await post('accounts/port/discover', {});
+  await post('channels', { brandId: 'tide', name: 'Tide Atlas', network: 'facebook_page', accountId: 'port', targetId: 'ferry' });
+  await page.click('#refresh');
+  await page.locator('#ideas .card').filter({ hasText: 'Fare alert' }).click();
+  await page.click('#single-draft');
+  const option = page.locator('#draft-channel option').filter({ hasText: 'Facebook Pages' });
+  await page.selectOption('#draft-channel', await option.getAttribute('value'));
+  await page.fill('#draft-text', 'Meet @Port Vale Studios and ');
+  await page.click('.page-picker summary');
+  const click = name => page.getByRole('button', { name, exact: true }).click();
+  await page.waitForSelector('.page-tags .actions button');
+  assert.equal(scans, 0);
+  await click('Scan once');
+  await page.waitForSelector('.page-option');
+  assert.equal(scans, 1);
+  await capture('page-scan');
+  await click('Enable daily refresh');
+  await page.getByText('Refreshes at most once a day when used.').waitFor();
+  await click('Disable daily refresh');
+  await page.getByText('Automatic refresh is off.').waitFor();
+  await click('Fern & Fold');
+  assert.equal(await page.inputValue('#draft-text'), 'Meet @Port Vale Studios and Fern & Fold');
+  await page.fill('#draft-text', 'Meet @Port Vale Studios and Fern & Fold at the pier this Saturday.');
+  const confirm = () => page.click('#drawer-form button.primary');
+  await confirm();
+  for (const action of ['submit', 'approve']) {
+    await page.click('[data-action="' + action + '"]');
+    await confirm();
+    await page.locator('#drawer-form button.primary').waitFor({ state: 'detached' });
+  }
+  await page.click('[data-action="buffer"]');
+  await page.waitForSelector('.page-option input');
+  assert.equal(await page.locator('.page-option input:checked').count(), 0);
+  await page.locator('.page-option input').first().check();
+  await page.locator('.page-option input').last().check();
+  await page.locator('#drawer-form button.primary').scrollIntoViewIfNeeded();
+  await capture('facebook-mentions');
+  await page.locator('.page-option input').last().uncheck();
+  await confirm();
+  await page.getByText(/Buffer draft ID.*example-247/).waitFor();
+  assert.equal(scans, 1);
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].text, 'Meet Port Vale Studios and Fern & Fold at the pier this Saturday.');
+  assert.deepEqual(sends[0].annotations.map(a => a.content), ['101']);
 });

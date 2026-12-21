@@ -9,7 +9,7 @@ import { createAdmin } from '../admin.mjs';
 import { demoBrands, newInstance, provision } from '../config.mjs';
 import { createApp } from '../server.mjs';
 
-async function fixture(t, admin, discoverFixture) {
+async function fixture(t, admin, discoverFixture, lookupPages) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-catalog-'));
   const dbPath = join(dir, 'catalog.sqlite');
   const config = newInstance(demoBrands);
@@ -39,7 +39,7 @@ async function fixture(t, admin, discoverFixture) {
   let app, session;
   async function start() {
     if (app) await stop();
-    app = await createApp({ dbPath, config, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
+    app = await createApp({ dbPath, config, dataDir: dir, lookupPages, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
     session = await ownerSession('http://127.0.0.1:' + app.server.address().port, session ? undefined : owner);
@@ -413,4 +413,45 @@ test('a refreshed Mastodon limit gates approved Buffer drafts before delivery', 
   await api('accounts/harbour/discover', {});
   await act(approved, 'buffer');
   assert.equal(sent[0].limit, 800);
+});
+
+test('Page lookup stays with its owner and channel, handoff rechecks saved tags before reserving', async t => {
+  let scans = 0;
+  const page = { name: 'Port Vale', id: '123' };
+  const { api, sent, editor, account, restart } = await fixture(t, undefined, () =>
+    ['east', 'west'].map(id => ({ network: 'facebook_page', id, name: id })), async destination => {
+    scans++;
+    assert.equal(destination.channelId, 'east');
+    assert.equal(destination.organizationId, 'coast');
+    assert.equal(destination.token, 'mock-coast');
+    return [page];
+  });
+  await account('coast');
+  const bind = async name => (await api('channels', { brandId: 'fern', accountId: 'coast',
+    targetId: name, network: 'facebook_page', name })).channel.id;
+  const channel = await bind('east');
+  const body = { brandId: 'fern', channel, mode: 'scan' };
+  await api('facebook-pages', body, 403, editor);
+  await api('facebook-pages', { ...body, brandId: 'tide' }, 400);
+  await api('facebook-pages', { ...body, channel: 'facebook_page' }, 400);
+  assert.equal(scans, 0);
+  assert.deepEqual((await api('facebook-pages', body)).pages, [page]);
+  await restart();
+  assert.deepEqual((await api('facebook-pages', { ...body, mode: 'list' })).pages, [page]);
+  assert.deepEqual((await api('facebook-pages', { ...body, channel: await bind('west'), mode: 'list' })).pages, []);
+  assert.equal(scans, 1);
+  const { idea } = await api('ideas', { brandId: 'fern', title: 'Open studios' }, 201);
+  const text = 'Meet @Port Vale';
+  let { draft } = await api('drafts', { ideaId: idea.id, channel, text }, 201);
+  const path = 'drafts/' + draft.id + '/';
+  for (const step of ['submit', 'approve']) draft = (await api(path + step, { version: draft.version })).draft;
+  const choice = { ...page, start: 5 };
+  for (const mentions of [[{ ...choice, id: '999' }], [{ ...choice, start: 6 }], [choice, choice]]) {
+    await api(path + 'buffer', { version: draft.version, mentions }, 400);
+  }
+  assert.equal(sent.length, 0);
+  const saved = await api(path + 'buffer', { version: draft.version, mentions: [choice] });
+  assert.equal(saved.draft.text, text);
+  assert.equal(sent[0].text, 'Meet Port Vale');
+  assert.deepEqual(sent[0].annotations[0].indices, [5, 14]);
 });

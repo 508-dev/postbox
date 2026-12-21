@@ -5,6 +5,7 @@
 !auth.mjs
 !login-security.mjs
 !buffer.mjs
+!facebook-pages.mjs
 !catalog.mjs
 !cli.mjs
 !config.mjs

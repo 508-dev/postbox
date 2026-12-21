@@ -46,6 +46,32 @@ function discoveryError() {
   return new Error('Provider did not return a valid destination list.');
 }
 
+export async function readFacebookPages({ token, channelId, organizationId, fetchImpl = globalThis.fetch }) {
+  // Request annotation labels only. Never request the post body or follow a returned URL.
+  const query = `query DraftMentions($input: PostsInput!) {
+    posts(input: $input, first: 20) {
+      edges { node { channelId metadata { ... on FacebookPostMetadata { annotations { type content text } } } } }
+    }
+  }`;
+  const input = { organizationId, filter: { channelIds: [channelId], status: ['draft'] } };
+  const result = await discoverJson(fetchImpl, BUFFER_URL, bufferRequest(token, query, { input }));
+  const edges = result?.data?.posts?.edges;
+  if (result?.errors || !Array.isArray(edges)) throw discoveryError();
+  const pages = new Map();
+  for (const edge of edges) {
+    const post = edge?.node;
+    if (post?.channelId !== channelId || !Array.isArray(post.metadata?.annotations)) continue;
+    for (const tag of post.metadata.annotations) {
+      if (tag?.type !== 'mention' || typeof tag.content !== 'string' || !/^[1-9]\d{0,29}$/.test(tag.content) ||
+          typeof tag.text !== 'string' || !tag.text.trim() || tag.text.length > 160 || /\p{Cc}/u.test(tag.text) ||
+          tag.text.includes(token) || pages.has(tag.content)) continue;
+      pages.set(tag.content, { id: tag.content, name: tag.text.trim() });
+      if (pages.size === 100) return [...pages.values()];
+    }
+  }
+  return [...pages.values()];
+}
+
 export async function readBufferStatus({ token, channelId, bufferId, fetchImpl = globalThis.fetch }) {
   const reply = await discoverJson(fetchImpl, BUFFER_URL, bufferRequest(token,
     'query PostStatus($input: PostInput!) { post(input: $input) { id channelId status } }',
@@ -146,7 +172,7 @@ function uncertain() {
   return { status: 'uncertain', message: 'Buffer did not confirm the draft outcome. Check Buffer before retrying.' };
 }
 
-export async function sendBufferDraft({ token, channelId, text, network, limit, fetchImpl = globalThis.fetch } = {}) {
+export async function sendBufferDraft({ token, channelId, text, network, limit, annotations = [], fetchImpl = globalThis.fetch } = {}) {
   if (![token, channelId, text].every(value => typeof value === 'string' && value.trim())) {
     return { status: 'rejected', message: 'Buffer token, channel, and draft text are required.' };
   }
@@ -179,7 +205,7 @@ export async function sendBufferDraft({ token, channelId, text, network, limit, 
       needsApproval: false,
     };
     if (network === 'facebook_page') {
-      input.metadata = { facebook: { type: 'post', annotations: [] } };
+      input.metadata = { facebook: { type: 'post', annotations } };
     }
     const response = await fetchImpl(BUFFER_URL, {
       ...bufferRequest(token, CREATE_DRAFT, { input }),

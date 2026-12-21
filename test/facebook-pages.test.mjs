@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createPageLibrary } from '../facebook-pages.mjs';
+import { readFacebookPages, sendBufferDraft } from '../buffer.mjs';
+import { annotate, occurrences } from '../public/page-mentions.js';
+
+const page = { id: '1234', name: 'Port Vale' };
+const other = { id: '9988', name: 'Fern & Fold' };
+const destination = { channelId: 'coast', organizationId: 'org', token: 'synthetic-key', network: 'facebook_page' };
+
+test('request just the first 20 draft annotations and keep distinct matching Pages only', async () => {
+  const tag = { type: 'mention', content: page.id, text: page.name };
+  const edge = (channelId, annotations) => ({ node: { channelId, metadata: { annotations } } });
+  let calls = 0;
+  const result = await readFacebookPages({ ...destination, fetchImpl: async (url, options) => {
+    calls++;
+    const { query, variables } = JSON.parse(options.body);
+    assert.equal(options.redirect, 'error');
+    assert.equal(url, 'https://api.buffer.com');
+    assert.deepEqual(variables.input, { organizationId: 'org', filter: { channelIds: ['coast'], status: ['draft'] } });
+    assert.match(query, /first: 20/);
+    assert.equal(query.match(/\btext\b/g).length, 1);
+    assert.match(query, /annotations { type content text }/);
+    return Response.json({ data: { posts: { edges: [
+      edge('wrong', [{ ...tag, content: '1' }]),
+      edge('coast', [tag, tag, null, { ...tag, type: 'url', content: '2' }, { ...tag, content: 'https://invalid' }]),
+    ] } } });
+  } });
+  assert.equal(calls, 1);
+  assert.deepEqual(result, [page]);
+  await assert.rejects(readFacebookPages({ ...destination, fetchImpl: async () => Response.json({ errors: [{}] }) }));
+});
+
+test('only exact selections become draft annotations, adjusting ranges after @ and emoji', async () => {
+  const text = '🌊 @Port Vale with @Fern & Fold';
+  const choices = [{ ...page, start: 3 }, { ...other, start: 19 }];
+  const tagged = annotate(text, [page, other], choices);
+  assert.equal(tagged.text, '🌊 Port Vale with Fern & Fold');
+  assert.deepEqual(tagged.annotations.map(a => a.indices), [[3, 12], [18, 29]]);
+  assert.equal(annotate(text, [page, other], Array(11).fill(choices[0])), null);
+  assert.deepEqual(occurrences('Seaport Mall @Portside https://go.test/?id=Port x@Port.com', 'Port'), []);
+  const result = await sendBufferDraft({ ...destination, ...tagged, fetchImpl: async (_, options) => {
+    const { variables: { input } } = JSON.parse(options.body);
+    assert.equal(input.saveToDraft, true);
+    assert.equal(input.text, tagged.text);
+    assert.deepEqual(input.metadata.facebook.annotations[0], {
+      content: page.id, text: page.name, indices: [3, 12], url: 'https://www.facebook.com/1234',
+    });
+    return Response.json({ data: { createPost: { __typename: 'PostActionSuccess', post: { id: 'abc' } } } });
+  } });
+  assert.equal(result.status, 'success');
+});
+
+test('one-time scans persist, optional daily updates coalesce, failures back off and forget wins races', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'page-cache-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  let now = Date.now(), calls = 0;
+  const day = 86_400_000;
+  let deferred;
+  const make = () => createPageLibrary({ dir, clock: () => new Date(now), HttpError: Error,
+    lookup: async () => {
+      calls++;
+      if (calls === 1) return [page];
+      if (calls === 2) return [other];
+      if (calls === 3) throw Error('private details');
+      return new Promise(resolve => { deferred = resolve; });
+    } });
+  let library = make();
+  const call = (mode = 'list', automatic) => library.handle({ channel: 'local-id', mode, automatic }, destination);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual((await call()).pages, []);
+  assert.equal(calls, 0);
+  await Promise.all([call('scan'), call('scan')]);
+  assert.equal(statSync(join(dir, 'facebook-pages.json')).mode & 0o777, 0o600);
+  now += 3 * day;
+  library = make();
+  assert.deepEqual((await call()).pages, [page]);
+  assert.equal(calls, 1);
+  await call('configure', true);
+  assert.deepEqual((await call()).pages, [page]);
+  await settle();
+  now += day - 1;
+  assert.deepEqual((await call()).pages, [other, page]);
+  assert.equal(calls, 2);
+  now++;
+  await Promise.all([call(), call()]);
+  await settle();
+  assert.equal((await call()).failed, true);
+  assert.deepEqual((await call()).pages, [other, page]);
+  assert.equal(calls, 3);
+  library = make();
+  assert.equal((await call()).refreshing, false);
+  now += day;
+  assert.equal((await call()).refreshing, true);
+  assert.equal(calls, 4);
+  await call('forget');
+  deferred([page]);
+  await settle();
+  assert.deepEqual((await call()).pages, []);
+  assert.equal((await call()).automatic, false);
+});

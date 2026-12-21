@@ -1,3 +1,4 @@
+import { mountPages } from './page-mentions.js';
 import { passwordPair } from './password.js';
 import { passkeyRequest, securityPanel } from './security.js';
 import { mountHealth } from './health.js';
@@ -427,6 +428,13 @@ function usageDisplay(container, output) {
   };
 }
 
+function pageLookup(destination) {
+  if (workspaceView !== localView || state.user.role !== 'owner' || !state.settingsEnabled ||
+      destination.network !== 'facebook_page' || !destination.canBuffer || destination.id === 'facebook_page') return;
+  const brand = state.brands.find(b => b.channels.some(c => c.id === destination.id));
+  if (brand) return options => api('/facebook-pages', { brandId: brand.id, channel: destination.id, ...options });
+}
+
 function liveUsage(form, input, destination) {
   const output = node('output', '', 'copy-count subtle');
   output.id = input.id + '-count';
@@ -434,7 +442,27 @@ function liveUsage(form, input, destination) {
   output.setAttribute('aria-live', 'off');
   input.setAttribute('aria-describedby', [input.getAttribute('aria-describedby'), output.id].filter(Boolean).join(' '));
   const display = usageDisplay(form, output);
-  const update = () => display(input.value, destination());
+  let current, picker;
+  const update = () => {
+    const channel = destination();
+    if (current !== channel.id) {
+      current = channel.id;
+      picker?.remove();
+      const request = pageLookup(channel);
+      if (request) {
+        const section = node('details', null, 'page-picker');
+        picker = section;
+        section.append(node('summary', '@ Mention a Facebook Page'));
+        section.addEventListener('toggle', () => {
+          if (section.open && section.isConnected && section.childElementCount === 1) {
+            mountPages({ container: section, input, request, button, node });
+          }
+        });
+        output.parentElement.after(section);
+      }
+    }
+    return display(input.value, channel);
+  };
   input.addEventListener('input', update);
   update();
   return update;
@@ -1164,7 +1192,7 @@ function showAction(draft, action, name) {
       });
   };
   const submitLabel = { publish: 'Publish publicly now', resolve: 'Save outcome' }[action] || name;
-  const { form, finish } = makeForm(submitLabel, submit);
+  const { form, finish, save } = makeForm(submitLabel, submit);
   const heading = node('h3', name, 'action-heading');
   heading.id = 'draft-action-title';
   heading.tabIndex = -1;
@@ -1232,6 +1260,11 @@ function showAction(draft, action, name) {
     form.append(node('p', 'Confirm after copying or passing this draft to the person responsible for the channel.', 'subtle'));
   } else if (action === 'buffer') {
     form.append(node('p', 'Send a draft to the configured Buffer channel.', 'subtle'));
+    const request = pageLookup(destinationFor(draft));
+    if (request) {
+      assistantGuard = mountPages({ container: form, draft, request, button, node, save, onChange: updateGuard });
+      payload = assistantGuard.payload;
+    }
   } else if (action === 'archive') {
     form.append(node('p', 'Archive this draft and keep its activity history. Any existing public post or Buffer draft stays in its destination.', 'subtle'));
   }
@@ -1257,12 +1290,12 @@ function accountCapacity(account) {
 function bufferScopes() {
   const help = node('div', null, 'account-card buffer-scopes');
   help.append(node('strong', 'Recommended Buffer permissions'));
-  for (const [scope, purpose] of [['account:read', 'Find organizations and channels'], ['posts:write', 'Create drafts in Buffer'], ['posts:read', 'Check a draft’s status (optional)']]) {
+  for (const [scope, purpose] of [['account:read', 'Find organizations and channels'], ['posts:write', 'Create drafts in Buffer'], ['posts:read', 'Check status and find Facebook Page tags (optional)']]) {
     const row = node('div');
     row.append(node('code', scope), ' ', purpose);
     help.append(row);
   }
-  help.append(node('p', 'Status checks read one saved post at a time. Draft creation works without read access.', 'subtle'));
+  help.append(node('p', 'Status checks read one saved post at a time. Page scans read tag metadata from up to 20 drafts. Draft creation works without read access.', 'subtle'));
   return help;
 }
 
