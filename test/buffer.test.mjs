@@ -119,12 +119,12 @@ test('counts raw text as UTF-8 bytes, Unicode code points, or graphemes', () => 
     ['reddit', null, 'characters', false],
     ['email', null, 'characters', false],
     ['bluesky', 300, 'graphemes', true],
-    ['mastodon', 500, 'characters', false],
+    ['mastodon', 500, 'characters', true],
     ['custom', null, 'characters', false],
   ]);
 });
 
-for (const network of ['facebook_page', 'bluesky', 'linkedin']) {
+for (const network of ['facebook_page', 'bluesky', 'linkedin', 'mastodon']) {
   test(`sends a text-only ${network} draft`, async () => {
     const result = await sendBufferDraft({
       ...input, network,
@@ -152,6 +152,7 @@ test('rejects manual, unknown, and missing networks before fetching', async () =
 test('rejects over-limit Buffer text before fetching and permits the exact limit', async () => {
   for (const [network, text] of [
     ['threads', 'é'.repeat(500)],
+    ['mastodon', '💡'.repeat(250)],
     ['linkedin', '💡'.repeat(1500)],
     ['facebook_page', '💡'.repeat(2500)],
     ['bluesky', '👩‍💻' + 'a'.repeat(299)],
@@ -196,11 +197,14 @@ test('discovers connected, unlocked, supported Buffer channels only', async () =
       assert.equal(request.headers.Authorization, `Bearer ${input.token}`);
       const { query, variables } = JSON.parse(request.body);
       assert.match(query, /channels\(input: \$input\)/);
+      assert.match(query, /metadata .*MastodonMetadata .*maxCharacters/);
       assert.deepEqual(variables, { input: { organizationId: 'org-fixture', filter: { isLocked: false } } });
       return Response.json({ data: { channels: [
         channel('pond', 'facebook', { type: 'page', displayName: ' Moonlit Pond ' }),
         channel('garden', 'threads', { displayName: ' \t ', name: ' garden ' }),
         channel('forest', 'bluesky'),
+        channel('harbor', 'mastodon', { metadata: { maxCharacters: 1024 } }),
+        channel('default', 'mastodon'),
         channel('studio', 'linkedin'),
         channel('group', 'facebook', { type: 'group' }),
         channel('profile', 'facebook', { type: 'profile' }),
@@ -215,6 +219,8 @@ test('discovers connected, unlocked, supported Buffer channels only', async () =
     { id: 'pond', name: 'Moonlit Pond', network: 'facebook_page' },
     { id: 'garden', name: 'garden', network: 'threads' },
     { id: 'forest', name: 'forest', network: 'bluesky' },
+    { id: 'harbor', name: 'harbor', network: 'mastodon', limit: 1024 },
+    { id: 'default', name: 'default', network: 'mastodon' },
     { id: 'studio', name: 'studio', network: 'linkedin' },
   ]);
 });
@@ -315,4 +321,18 @@ test('Buffer status is a single read bound to both saved identifiers', async () 
     await assert.rejects(check({ data: { post: { ...post, ...change } } }));
   }
   await assert.rejects(check({ errors: [{ message: 'denied' }] }));
+});
+
+test('Mastodon Buffer drafts weight links and remote mentions against the instance limit', async () => {
+  const text = 'A'.repeat(500) + ' @port@social.example https://island.example/a-long-link';
+  const options = { ...input, network: 'mastodon', text, limit: 530 };
+  let calls = 0;
+  const fetchImpl = async (url, init) => {
+    calls++;
+    assert.equal(JSON.parse(init.body).variables.input.text, text);
+    return Response.json(success);
+  };
+  assert.equal((await sendBufferDraft({ ...options, fetchImpl })).status, 'success');
+  assert.equal((await sendBufferDraft({ ...options, fetchImpl, limit: 529 })).status, 'rejected');
+  assert.equal(calls, 1);
 });

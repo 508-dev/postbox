@@ -116,7 +116,7 @@ Resolve pending direct posts and Buffer handoffs before archiving a destination.
 
 ### Count draft text
 
-Use the destination's own `unit` and `limit`. A network may expose a `bufferUnit` override for Buffer destinations. For example, Threads uses `UTF-16 units` through Buffer and `bytes` for manual drafts. The browser and server share [measureText](../public/text-length.js), which returns the effective count, raw UTF-8 bytes and number of weighted HTTP(S) links. Direct destinations count raw text, including URLs. On Buffer and manual destinations LinkedIn weights each recognized link at 24 units. Bluesky counts its host plus at most 16 more graphemes. Check `maxBytes` separately against the original text. The server rejects over-limit approval and delivery with `channel_limit_exceeded` (400).
+Use the destination's own `unit` and `limit`. A network may expose a `bufferUnit` override for Buffer destinations. For example, Threads uses `UTF-16 units` through Buffer and `bytes` for manual drafts. The browser and server share [measureText](../public/text-length.js), which returns the effective count, raw UTF-8 bytes and number of weighted HTTP(S) links. Direct destinations count raw text, including URLs. On Buffer and manual destinations LinkedIn weights each recognized link at 24 units. Bluesky counts its host plus at most 16 more graphemes. Mastodon through Buffer uses the channel’s `maxCharacters` (500 fallback, capped at 8,000), counts links as 23 UTF-16 units, and excludes the server suffix on federated mentions. Check `maxBytes` separately against the original text. The server rejects over-limit approval and delivery with `channel_limit_exceeded` (400).
 
 ## Read and act
 

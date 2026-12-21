@@ -151,7 +151,7 @@ Existing `brand.buffer` mappings for Threads and LinkedIn with `BUFFER_TOKEN` st
 
 The editor shows the remaining allowance while you type. Expand **Counting details** for the units and any link adjustments. You can save [over-limit work](docs/images/limit.png), but must shorten it before approval or delivery. Postbox applies [Buffer’s API counting rules](https://developers.buffer.com/guides/character-limits.html) for text drafts. Use explicit HTTP or HTTPS links with a full hostname. Bare domains and single-label names count as ordinary text. Postbox leaves URLs untouched and never visits them. The same LinkedIn and Bluesky estimates appear for manual destinations. Direct connections count the full text including links. These local checks are estimates. Providers can impose additional limits.
 
-For example, a 100-character link on [LinkedIn](docs/images/linkedin-links.png) uses 24 units. On [Bluesky](docs/images/bluesky-links.png) the host counts in full, plus up to 16 more graphemes for the path, query and fragment. The separate Bluesky byte check still uses the original text. Facebook and Threads count the full URL.
+For example, a 100-character link on [LinkedIn](docs/images/linkedin-links.png) uses 24 units. On [Bluesky](docs/images/bluesky-links.png) the host counts in full, plus up to 16 more graphemes for the path, query and fragment. The separate Bluesky byte check still uses the original text. Facebook and Threads count the full URL. For Mastodon through Buffer, each recognized link counts as 23 units and a federated mention such as `@pier@social.example` counts as `@pier`.
 
 | Network | Default limit | Handoff |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ For example, a 100-character link on [LinkedIn](docs/images/linkedin-links.png) 
 | Facebook Pages | 5,000 UTF-16 units | Direct, Buffer draft or manual |
 | Bluesky | [300 graphemes and 3,000 UTF-8 bytes](https://github.com/bluesky-social/atproto/blob/main/packages/api/lexicons/app/bsky/feed/post.json) | Direct, Buffer draft or manual |
 | Instagram | 2,200 caption characters | Direct with one public JPEG URL for professional accounts, or manual |
-| Mastodon | 500 characters | Direct or manual |
+| Mastodon | [Buffer’s server limit](https://developers.buffer.com/guides/character-limits.html) up to the 8,000-unit editor cap, 500 by default. Direct and manual use 500 characters. | Direct, [Buffer draft](docs/images/mastodon-buffer.png) or manual |
 | Facebook Groups | 5,000 UTF-16 units | Manual |
 | Reddit, email, custom | Set an optional local limit | Manual |
 

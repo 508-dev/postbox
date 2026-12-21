@@ -137,13 +137,16 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
       const { limit, unit, maxBytes } = limits(row.network, row.provider);
       if (!row.archived && row.provider === 'buffer' && !targets.has(row.accountId)) {
         const list = JSON.parse(row.targets);
-        targets.set(row.accountId, new Map(list.map(t => [t.id, t.network])));
+        targets.set(row.accountId, new Map(list.map(t => [t.id, t])));
       }
+      const target = targets.get(row.accountId)?.get(row.targetId);
+      const mastodon = row.provider === 'buffer' && row.network === 'mastodon';
+      const effectiveLimit = mastodon ? Math.min(row.maxLength ?? 8000, target?.limit ?? limit) : row.maxLength ?? limit;
       const canBuffer = row.provider === 'buffer' && !row.archived &&
         !!credentials({ provider: row.provider, id: row.accountId }).token &&
-        targets.get(row.accountId).get(row.targetId) === row.network;
+        target?.network === row.network;
       result.push({
-        id: row.id, name: row.name, network: row.network, maxBytes, limit: row.maxLength ?? limit, unit,
+        id: row.id, name: row.name, network: row.network, maxBytes, limit: effectiveLimit, unit,
         provider: row.provider ?? 'manual', accountName: row.accountName, targetName: row.targetName,
         archived: !!row.archived, canBuffer,
         canPublish: !!nativeCredentials(row),
@@ -161,7 +164,8 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
     const row = await sql('SELECT * FROM destinations WHERE brandId=? AND id=? AND archived=0').get(brandId, id);
     if (!row) return null;
     const token = credentials({ provider: 'buffer', id: row.accountId }).token;
-    return token ? { token, channelId: row.targetId, network: row.network } : null;
+    return token ? { token, channelId: row.targetId, network: row.network,
+      ...(row.network === 'mastodon' && { limit: channel.limit }) } : null;
   }
 
   function nativeCredentials(row) {
@@ -191,9 +195,7 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
     if ((await channels(brandId)).some(c => !c.archived && !(c.provider === 'manual' && builtins.includes(c.id)) && c.name.toLowerCase() === title.toLowerCase())) {
       conflict('Choose a distinct destination name for this brand.');
     }
-    if (limit !== null && (!Number.isSafeInteger(limit) || limit < 1 || limit > (spec.limit ?? 8000))) {
-      invalid('Limit must be positive and within the network and editor limits.');
-    }
+    let maximum = spec.limit ?? 8000;
     const account = accountId === null ? null : await getAccount(accountId);
     let targetName = null;
     if (targetId !== null || account?.provider === 'buffer' || isNative(account?.provider)) {
@@ -210,6 +212,7 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
         }
       }
       if (account.provider === 'buffer') {
+        if (network === 'mastodon') maximum = target.limit ?? maximum;
         if (!spec.buffer || target.network !== network) invalid('Choose the matching Buffer network.');
         if ((await mappedBufferTargets()).has(targetId)) {
           conflict('This Buffer channel is already assigned.');
@@ -219,6 +222,9 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
           conflict('This Free Buffer account already has three active destinations.');
         }
       }
+    }
+    if (limit !== null && (!Number.isSafeInteger(limit) || limit < 1 || limit > maximum)) {
+      invalid('Limit must be positive and within the network and editor limits.');
     }
     const id = randomUUID();
     await sql(`INSERT INTO destinations(id,name,brandId,network,accountId,targetId,targetName,maxLength)

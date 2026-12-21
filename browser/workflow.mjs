@@ -1324,3 +1324,44 @@ test('a single brief branches into separate brand angles and drafts', async t =>
   await card.click();
   assert.match(await page.innerText('.idea-angle'), /day trip/);
 });
+
+test('Buffer Mastodon discovery, brand assignment, instance limits and draft handoff', async t => {
+  let delivery;
+  const { page, capture } = await desk(t, {
+    discover: async ({ organizations }) => organizations ? [{ id: 'bay', name: 'Bay Club' }] :
+      [{ id: 'pier', name: '@pier@social.example', network: 'mastodon', limit: 750 }],
+    sendBuffer: async ({ channelId, network, limit, text }) => {
+      delivery = { channelId, network, limit, text };
+      return { status: 'success', id: 'example-pier' };
+    },
+  });
+  const submit = () => page.click('#drawer-form button.primary');
+  await page.click('#manage-channels');
+  await page.click('#add-account');
+  await page.fill('#buffer-key', 'fictional-mastodon-key');
+  await submit();
+  await page.waitForSelector('#buffer-organization');
+  await submit();
+  await page.getByLabel('Brand for Mastodon · @pier@social.example').selectOption('tide');
+  await page.click('[data-assign-target="pier"]');
+  await page.getByText('Mastodon assigned to Tide Atlas.').waitFor();
+  await capture('mastodon-assigned');
+  await page.click('#close-drawer');
+  await page.locator('#ideas .card').filter({ hasText: 'Port Vale' }).click();
+  const option = page.locator('#draft-channel option').filter({ hasText: 'Mastodon' });
+  await page.selectOption('#draft-channel', await option.getAttribute('value'));
+  const text = 'Walk the cliffs with @pier@social.example this Saturday. Meet at the lighthouse at 9.\n\nRoute and ferry times https://island.example/port-vale/walk';
+  await page.fill('#draft-text', text);
+  await page.click('.copy-usage summary');
+  assert.match(await page.innerText('.copy-usage'), /750 UTF-16 units/);
+  assert.match(await page.innerText('#channel-guidance'), /Buffer drafts/);
+  await capture('mastodon-buffer');
+  await submit();
+  for (const name of ['submit', 'approve', 'buffer']) {
+    await page.click('[data-action="' + name + '"]');
+    await submit();
+    await page.locator('#drawer-form button.primary').waitFor({ state: 'detached' });
+  }
+  await page.getByText(/Buffer draft ID.*example-pier/).waitFor();
+  assert.deepEqual(delivery, { channelId: 'pier', network: 'mastodon', limit: 750, text });
+});

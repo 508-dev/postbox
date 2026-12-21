@@ -389,7 +389,9 @@ function textUsage(text, destination) {
   if (overBytes && unit !== 'bytes') counts.push(format(bytes - maxBytes, 'bytes') + ' over the limit');
   const details = limit == null ? [] : [count + ' / ' + limit + ' ' + unit];
   if (maxBytes != null && (unit !== 'bytes' || limit !== maxBytes)) details.push(bytes + ' / ' + maxBytes + ' UTF-8 bytes');
-  if (links) details.push(network === 'linkedin'
+  if (network === 'mastodon' && destination.provider === 'buffer') {
+    details.push('Buffer counts links as 23 units and skips the server in @user@server mentions.');
+  } else if (links) details.push(network === 'linkedin'
     ? 'LinkedIn counts each link as 24 units'
     : 'Bluesky counts the host plus up to 16 more graphemes per link');
   return { over: over || overBytes, text: counts.join(' · '), details: details.join(' · ') };
@@ -894,6 +896,7 @@ function openIdea(id, focusComposer = true) {
     const { network, provider } = selected();
     imageGroup.hidden = image.disabled = provider !== 'instagram';
     guidance.textContent = isDirect(provider) ? directCopyGuidance :
+      provider === 'buffer' && network === 'mastodon' ? 'Write the Mastodon post as plain text. After approval you can send it to Buffer drafts.' :
       network === 'bluesky' ? 'Write the Bluesky post as plain text.' :
         channelGuidance[network]?.[1] || 'Include the copy and any notes for manual handoff.';
     updateCount();
@@ -1179,7 +1182,7 @@ function openProviderGuide(brandId) {
   context.append(button('Add provider account', () => openAccountForm(brandId)), node('h3', 'Common questions'));
   topic('Where do I replace a key?', 'In Channels, choose Manage connection, update its token, then refresh. Server environment variables take precedence. Revoke the old key at the provider.');
   topic('Can I reuse an account?', 'Yes. Add another destination for each channel. Each Buffer channel can be assigned once. Postbox limits Free accounts to three active destinations. Connect another organization separately.');
-  topic('Why is a channel missing?', 'Check the organization and your access in Buffer. Reconnect any disconnected or locked channels and rediscover targets. Only unassigned Threads, LinkedIn, Facebook Pages and Bluesky channels appear for the selected network.');
+  topic('Why is a channel missing?', 'Check the organization and your access in Buffer. Reconnect any disconnected or locked channels and rediscover targets. Only unassigned Threads, LinkedIn, Facebook Pages, Bluesky and Mastodon channels appear for the selected network.');
   topic('What does Archive do?', 'It removes a destination from new drafts and stops provider delivery for that destination. Existing drafts stay in Postbox. Nothing is removed from Buffer. Assigning it again creates a new destination.');
   topic('Will this publish anything?', 'Connecting only looks up accounts and channels. Buffer gets drafts only. Direct publishing requires server approval and explicit human confirmation. Facebook Groups, Reddit and email use manual handoff.');
 }
@@ -1602,8 +1605,10 @@ function openDestinationForm(brandId, preferredId) {
     target.labels[0].textContent = verified ? 'Discovered target' : 'Discovered Metricool brand (optional)';
     const selectedNetwork = state.networks.find(({ id }) => id === network.value);
     const unit = isBuffer ? selectedNetwork.bufferUnit ?? selectedNetwork.unit : selectedNetwork.unit;
+    const maximum = matches.find(entry => entry.id === target.value)?.limit ?? selectedNetwork.limit;
+    limit.max = String(Math.min(maximum ?? 8000, 8000));
     guidance.textContent = [
-      selectedNetwork.limit == null ? 'No network limit.' : 'Network limit is ' + selectedNetwork.limit + ' ' + unit + '.',
+      maximum == null ? 'No network limit.' : 'Network limit is ' + maximum + ' ' + unit + '.',
       item && accountCapacity(item) + '.',
       item?.provider === 'metricool' && 'Manual handoff only.',
       verified && !matching.length && 'Discover matching targets from Channels before mapping this account.',
@@ -1617,11 +1622,11 @@ function openDestinationForm(brandId, preferredId) {
       (item.provider === 'buffer' && selectedNetwork.buffer) || item.provider === selectedNetwork.id);
     options(account, [['', 'Manual · no account'], ...eligible.map((item) =>
       [item.id, item.name + ' · ' + providerName(item.provider)])], account.value);
-    limit.max = String(Math.min(selectedNetwork.limit ?? 8000, 8000));
     updateTargets();
   };
   network.addEventListener('change', updateAccounts);
   account.addEventListener('change', updateTargets);
+  target.addEventListener('change', updateTargets);
   const preferred = active.find(item => item.id === preferredId);
   const first = preferred?.targets.find(item => !item.assigned);
   if (preferred && !first) {
