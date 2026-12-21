@@ -215,7 +215,7 @@ export function rewriteTools({ input, title, brief, writer, generate, active, se
 }
 
 export function mountAdaptation({ form, save, idea, groups, previous, profiles, networkName, active, generate,
-  setup, single, workspace, saveIdea, chooseChannels, onGuardChange, existing, openDraft, statuses, ui }) {
+  setup, single, workspace, saveIdea, chooseChannels, onGuardChange, existing, openDraft, statuses, saveDraft, ui }) {
   const { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity } = ui;
   form.className = 'adapt';
   const rows = [];
@@ -429,9 +429,12 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
 
   function addCard(section, destination) {
     const key = section.version.id + '/' + destination.id;
-    const initial = previous?.values?.[key];
     const attached = existing.get(key) || [];
+    const retained = previous?.values?.[key];
+    // Only restore a saved card over fresh server data when the user was editing it.
+    const initial = retained?.saved && !retained.editing && attached.length ? undefined : retained;
     const saved = initial?.saved ?? !!attached.length;
+    const draft = initial?.editing ?? attached[0];
     const card = node('section', null, 'adapt-card');
     const heading = node('div', null, 'adapt-line');
     card.tabIndex = -1;
@@ -455,7 +458,16 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const copy = textField(detail, 'variant-' + rows.length, caption, 8000,
       { multiline: true, required: false, value: initial?.text ?? attached[0]?.text ?? '' });
     copy.placeholder = 'Draft for ' + network + '…';
-    const count = liveUsage(detail, copy, () => destination);
+    const count = liveUsage(detail, copy, () => destination, initial ? initial.mentions : draft?.mentions);
+    if (saved && draft?.status === 'buffer_draft') {
+      const help = node('p', 'Already sent to Buffer. Edit it in ', 'subtle buffer-edit-hint');
+      const link = node('a', 'Buffer drafts ↗');
+      link.href = 'https://publish.buffer.com/';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      help.append(link, ' or start a separate draft here.');
+      detail.append(help);
+    }
     const notes = node('div', null, 'adapt-note');
     const note = textField(notes, 'adjust-' + rows.length, 'Note for each generation', 300,
       { required: false, value: initial?.note || '' });
@@ -482,19 +494,20 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     });
     const undo = button('Undo', () => {
       copy.value = row.before.text;
+      count.reset(row.before.mentions);
       row.basis = row.before.basis;
       row.linked = row.before.linked === undefined ? undefined : row.before.linked && sourceText(section) === row.before.text;
       row.before = undefined;
       undo.hidden = true;
       edited();
     });
-    undo.hidden = !initial?.before;
-    if (initial?.before) undo.textContent = initial.undoLabel;
+    undo.hidden = saved || !initial?.before;
+    if (!undo.hidden) undo.textContent = initial.undoLabel;
     const revise = button('Revise…', () => reviseItem(row));
     actions.append(revise, regen, reuse, undo);
     detail.append(notes, error, actions);
     card.append(heading, detail);
-    const row = { section, key, saved, hasDraft, defaultOn, destination, network, card, check, state, detail, copy, count, note, notes,
+    const row = { section, key, saved, draft, hasDraft, defaultOn, destination, network, card, check, state, detail, copy, count, note, notes,
       error, regen, revise, progress, reuse, undo, clear, before: initial?.before, basis: initial?.basis, linked: initial?.linked };
     if (attached.length) {
       const links = node('div', null, 'actions saved-drafts');
@@ -503,6 +516,19 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
         links.append(button(!index && draft.status === 'draft' ? 'Open draft' : 'Open draft · ' + label, () => openDraft(draft.id), 'saved-draft-link'));
       }
       if (saved) {
+        row.open = links.firstChild;
+        row.commit = button('Save changes', () => saveEdits([row]), 'primary');
+        row.cancel = button('Cancel edits', () => {
+          copy.value = row.draft.text;
+          count.reset(row.draft.mentions);
+          count();
+          row.error.replaceChildren();
+          row.before = undefined;
+          undo.hidden = true;
+          sync();
+          copy.focus();
+        });
+        links.prepend(row.commit, row.cancel);
         const another = button('Create another draft', () => {
           row.saved = false;
           row.linked = false;
@@ -510,10 +536,12 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
           row.check.disabled = row.pick.disabled = false;
           row.check.checked = true;
           undo.hidden = true;
+          detail.querySelector('.buffer-edit-hint')?.remove();
           another.remove();
           sync();
           copy.focus();
         });
+        row.another = another;
         links.append(another);
       }
       card.append(links);
@@ -539,7 +567,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   }
 
   function apply(row, value, generated = true) {
-    row.before = { text: row.copy.value, basis: row.basis, linked: row.linked };
+    row.before = { text: row.copy.value, mentions: row.count.mentions(), basis: row.basis, linked: row.linked };
     row.basis = generated ? basis(row) : undefined;
     row.linked = !generated;
     row.undo.textContent = generated ? 'Undo generation' : 'Undo copy';
@@ -564,8 +592,46 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       versions: sections.map(s => ({ id: s.version.id, angle: s.angle.value, brandPost: s.post.value })) };
   }
 
+  function editedDraft(row) {
+    return row.saved && row.draft?.allowedActions.includes('edit') &&
+      (row.copy.value !== row.draft.text || JSON.stringify(row.count.mentions()) !== JSON.stringify(row.draft.mentions));
+  }
+
+  // Reuse the versioned edit action for each saved card. A conflict leaves that
+  // card and the rest of the unsaved work in place. Never retry an edit as a create.
+  async function saveEdits(edits = rows.filter(editedDraft)) {
+    if (!active() || pending || !edits.length || edits.some(r => !editedDraft(r) || !r.copy.value.trim())) return;
+    const resets = edits.filter(r => r.draft.status !== 'draft');
+    if (resets.length && !window.confirm('Return ' + resets.map(r => r.section.brand.name + ' · ' + r.network).join(', ') +
+        ' to draft? Saving clears any approval and scheduled time.')) return;
+    saving = true;
+    setPending(true);
+    feedback.textContent = 'Saving changes…';
+    try {
+      for (const row of edits) {
+        if (!active()) return;
+        row.error.replaceChildren();
+        try {
+          row.draft = await saveDraft(row.draft, { text: row.copy.value, mentions: row.count.mentions() });
+          row.open.textContent = 'Open draft';
+          row.undo.hidden = true;
+          row.before = undefined;
+        } catch (error) {
+          row.error.textContent = error.message || 'Could not confirm this edit. Check the draft before retrying.';
+          feedback.textContent = 'Review the unsaved changes.';
+          row.card.scrollIntoView({ block: 'center' });
+          return;
+        }
+      }
+      feedback.textContent = edits.length === 1 ? 'Draft updated' : edits.length + ' drafts updated';
+    } finally {
+      saving = false;
+      if (active()) setPending(false);
+    }
+  }
+
   function changed() {
-    return ideaChanged() || rows.some(r => !r.saved && ((!r.linked && r.copy.value) || r.note.value ||
+    return ideaChanged() || rows.some(editedDraft) || rows.some(r => !r.saved && ((!r.linked && r.copy.value) || r.note.value ||
       r.check.checked !== r.defaultOn || (r.linked && r.copy.value !== sourceText(r.section))));
   }
 
@@ -756,7 +822,8 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const values = {};
     for (const row of rows) {
       const saved = row.saved || (saving && readyToSave(row));
-      values[row.key] = { saved, failure: row.failure, enabled: !saved && row.check.checked, text: row.copy.value, note: row.note.value,
+      values[row.key] = { saved, mentions: row.count.mentions(), editing: editedDraft(row) ? row.draft : undefined,
+        failure: row.failure, enabled: !saved && row.check.checked, text: row.copy.value, note: row.note.value,
         linked: row.linked, basis: row.basis, before: row.before, undoLabel: row.undo.textContent };
     }
     return { partial: selected().some(r => !readyToSave(r)), main: main.value, title: ideaTitle.value, brief: brief.value, editing: original.open,
@@ -811,7 +878,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       ' and each brand’s own angle.' :
       'Linked drafts follow the main post until you edit them. Angles guide generation with a writing profile.';
     channelInfo.textContent = rows.some(row => row.saved)
-      ? 'Open a saved draft to edit or review it. Only new drafts are included in this save.'
+      ? 'Edit draft text here. Open a draft to review or send it.'
       : 'Switch off a channel to skip it and keep edits.';
     start.textContent = !n ? 'Adapt selected channels' : (needsAdaptation ? 'Adapt for ' : 'Regenerate ') + n + (n === 1 ? ' channel' : ' channels');
     start.hidden = !p || !hasChannels;
@@ -841,12 +908,21 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       row.pick.hidden = row.check.hidden = row.saved;
       row.pick.checked = row.check.checked;
       row.clear.hidden = !row.note.value;
-      row.state.textContent = row.saved ? 'Saved' : row.hasDraft ? (row.check.checked ? 'Another draft' : 'In queue') : !row.check.checked ? 'Skipped' :
+      const editing = editedDraft(row);
+      row.state.textContent = row.saved ? (editing ? 'Unsaved changes' : statuses[row.draft?.status] || 'Saved') : row.hasDraft ? (row.check.checked ? 'Another draft' : 'In queue') : !row.check.checked ? 'Skipped' :
         stale(row) ? 'Out of date' : !row.linked ? '' : p ? 'Copy of main post' : 'Linked';
       row.state.classList.toggle('outdated', !!stale(row) && row.check.checked);
       row.pick.parentElement.classList.toggle('is-skipped', !row.saved && !row.check.checked);
       row.detail.inert = !row.saved && !row.check.checked;
-      row.copy.readOnly = row.saved;
+      row.copy.readOnly = row.saved && !row.draft?.allowedActions.includes('edit');
+      row.reuse.hidden = row.saved;
+      if (row.copy.readOnly) row.revise.hidden = true;
+      if (row.commit) {
+        row.commit.hidden = row.cancel.hidden = !editing;
+        row.commit.disabled = pending || !row.copy.value.trim();
+        row.cancel.disabled = pending;
+        row.another.hidden = editing;
+      }
       row.card.classList.toggle('is-saved', row.saved);
       row.card.classList.toggle('is-skipped', !row.saved && !row.check.checked);
       row.notes.hidden = row.regen.hidden = !p || row.saved;
@@ -854,11 +930,13 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       row.regen.textContent = row.failed ? 'Retry this request' : row.copy.value && !row.linked ?
         (row.note.value.trim() ? 'Regenerate with note' : 'Regenerate') : 'Generate';
     }
-    save.textContent = !filled ? 'Save drafts' : 'Save ' + filled + (filled === 1 ? ' draft' : ' drafts');
-    save.disabled = pending || !valid || filled > 32 || !filled;
+    const edits = rows.filter(editedDraft);
+    save.textContent = edits.length ? (edits.length === 1 ? 'Save draft changes' : 'Update ' + edits.length + ' drafts') : !filled ? 'Save drafts' : 'Save ' + filled + (filled === 1 ? ' draft' : ' drafts');
+    save.disabled = pending || (edits.length ? edits.some(r => !r.copy.value.trim()) : !valid || filled > 32 || !filled);
+    if (edits.length) save.classList.add('primary');
     const over = chosen.filter(r => r.card.querySelector('.over-limit')).length;
     const outdated = chosen.filter(stale).length;
-    if (!pending) status.textContent = !valid ? 'Give your idea a title.' : !hasChannels ? 'Choose channels to create drafts. Your edits will stay here.' : !n ? (skipped ? 'Turn on a channel to continue.' : 'All channels saved. Open a draft to edit or review it.') : filled > 32 ? 'Choose up to 32 destinations per save.' :
+    if (!pending) status.textContent = edits.length ? 'Editing saved drafts' + (filled ? ' · Save new drafts separately' : '') : !valid ? 'Give your idea a title.' : !hasChannels ? 'Choose channels to create drafts. Your edits will stay here.' : !n ? (skipped ? 'Turn on a channel to continue.' : 'All channels saved.') : filled > 32 ? 'Choose up to 32 destinations per save.' :
       [brandCount + (brandCount === 1 ? ' brand' : ' brands'), filled < n ? (n - filled) + ' unfinished' : n + ' filled',
         p && copies && copies + ' unadapted', skipped && skipped + ' skipped', outdated && outdated + ' out of date', over && over + ' over limit', ideaEdit() ? 'Also saves idea edits' : 'Drafts only'].filter(Boolean).join(' · ');
     onGuardChange();
@@ -905,9 +983,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   form.addEventListener('change', sync);
   sync();
   return {
+    hasEdits: () => rows.some(editedDraft), saveEdits,
     isPending: () => pending, isSaving: () => saving, isDirty: changed, showRecovery, ideaEdit,
     drafts: () => !pending && !save.disabled ? selected().filter(readyToSave).map(r => ({
-      ideaId: r.section.version.id, channel: r.destination.id, text: r.copy.value,
+      ideaId: r.section.version.id, channel: r.destination.id, text: r.copy.value, mentions: r.count.mentions(),
     })) : null,
     afterSave: () => rows.some(r => !r.saved && !readyToSave(r) && (r.check.checked || r.copy.value || r.note.value)) ? snapshot(true) : null,
   };

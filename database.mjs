@@ -5,12 +5,12 @@ export class StorageError extends Error {
   name = 'StorageError';
 }
 
-const nativeDraftColumns = ['imageUrl', 'postId'];
+const draftColumns = ['imageUrl', 'postId', 'pageTags'];
 const ideaColumns = ['groupId', 'angle', 'mainPost', 'brandPost', 'ideaRevision'];
-const additions = { ideas: ideaColumns, drafts: nativeDraftColumns };
+const additions = { ideas: ideaColumns, drafts: draftColumns };
 const tables = {
   ideas: `id brandId title body source externalId expiresAt createdAt ${ideaColumns.join(' ')}`,
-  drafts: `id ideaId channel text status version scheduledAt updatedAt bufferId note ${nativeDraftColumns.join(' ')}`,
+  drafts: `id ideaId channel text status version scheduledAt updatedAt bufferId note ${draftColumns.join(' ')}`,
   activity: 'id draftId action actor at',
   accounts: 'id name provider plan remoteId archived targets',
   destinations: 'id name brandId network accountId targetId targetName maxLength archived',
@@ -35,7 +35,7 @@ function schema(postgres) {
       id TEXT PRIMARY KEY, ideaId TEXT NOT NULL REFERENCES ideas(id), channel TEXT NOT NULL,
       text TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL,
       scheduledAt TEXT, updatedAt TEXT NOT NULL, bufferId TEXT, note TEXT,
-      imageUrl TEXT, postId TEXT
+      imageUrl TEXT, postId TEXT, pageTags TEXT
     );
     CREATE TABLE IF NOT EXISTS activity (
       id ${activityId}, draftId TEXT NOT NULL REFERENCES drafts(id),

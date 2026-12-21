@@ -64,7 +64,7 @@ In [New idea](docs/images/idea-desktop.png), select brands and give each its own
 
 With a writing profile, [generate a main post per brand](docs/images/brand-posts.png), revise one, then adapt the posts for selected channels. You can also skip generation and type your own copy. Saving the idea leaves existing channel drafts, approvals and schedules unchanged. See the [mobile editor](docs/images/brand-posts-mobile.png).
 
-Copy the address bar link to reopen an idea, a draft or settings. These URLs identify the workspace and item. Recipients still need their own access. [Reopening an idea](docs/images/saved-idea.png) shows the latest saved copy per channel. Choose **Open draft** to edit or review it and **Create another draft** for a separate version.
+Copy the address bar link to reopen an idea, a draft or settings. These URLs identify the workspace and item. Recipients still need their own access. [Reopen an idea](docs/images/inline-draft.png) to edit the latest available draft on each channel. **Save changes** updates that draft in place. Use **Open draft** for review or **Create another draft** for a separate version. Drafts already sent to Buffer must be edited in Buffer.
 
 Use **Previous week**, **Today** and **Next week** to browse. An open slot means a brand has no qualifying item that day. Start an idea there to prefill the brand and suggest that date when scheduling in the same session. Select a reminder to filter the draft queue and **Clear filter** to see all variants.
 
