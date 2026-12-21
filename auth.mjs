@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { loginSecurity, protectedLogin, consumeFactor, smtpMailer } from './login-security.mjs';
 import { passwordProblem } from './public/password.js';
@@ -19,7 +19,11 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
   const day = 24 * 60 * minute;
   const setting = process.env.POSTBOX_REMEMBER_DAYS ?? '30';
   const rememberDays = /^(?:[0-9]|[12][0-9]|30)$/.test(setting) ? Number(setting) : 0;
-  // Only hashes of the two independent parts ever reach disk. Apply the
+  // The process key only mints proofs. Restart recovery compares the combined
+  // digest and requires both the original selector and its HttpOnly signature.
+  const signingKey = randomBytes(32);
+  const signature = id => createHmac('sha256', signingKey).update(id).digest('base64url');
+  // Only hashes of the two parts ever reach disk. Apply the
   // current operator limit even when loading an older, longer-lived session.
   const started = now();
   let trimmed = false;
@@ -112,7 +116,7 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
 
   function issue(request, response, user, remember = false) {
     const id = randomUUID();
-    const proof = secret();
+    const proof = signature(id);
     const at = now();
     const enroll = !!config.requireMfa && !protectedLogin(user.login);
     const days = remember === true && !enroll ? rememberDays : 0;
