@@ -254,6 +254,18 @@ form .check-row input { width: auto; }
 .health-panel summary { cursor: pointer; font-weight: 600; }
 .health-panel details .incident { margin-top: .5rem; }
 
+#remember-choice, #passkey-choice button, #email-divider {
+  display: flex; align-items: center; gap: .6rem;
+}
+#remember-choice { cursor: pointer; font-size: .93rem; margin: 1.1rem 0; }
+#remember-device { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--accent); flex-shrink: 0; }
+#passkey-choice button, #signin form button { width: 100%; justify-content: center; min-height: 44px; }
+#email-divider { margin: 1rem 0; color: var(--muted); font-size: .85rem; }
+#email-divider::before, #email-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+#signin .signin-options { justify-content: center; }
+#signin .signin-options button { background: none; color: var(--muted); border-color: transparent; padding: .5rem; text-decoration: underline; text-underline-offset: .2em; }
+#signin .signin-options button:hover { color: var(--accent); }
+#signin h1 { font-size: clamp(1.9rem, 5vw, 2.5rem); }
 .signin-options { margin-top: 1rem; }
 .signin-options button { font-size: .88rem; }
 #setup-login, .buffer-options { display: grid; gap: .6rem; padding: 0; border: 0; min-width: 0; }

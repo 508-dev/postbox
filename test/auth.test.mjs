@@ -12,13 +12,23 @@ import { createApp } from '../server.mjs';
 async function fixture(t, mailDelivery) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-auth-'));
   const path = join(dir, 'config.json');
-  const config = newInstance(demoBrands);
+  let config = newInstance(demoBrands);
   const owner = { Authorization: 'Bearer ' + provision(config, 'owner', 'owner', []) };
   const agent = { Authorization: 'Bearer ' + provision(config, 'tools', 'agent', ['fern']) };
   let now = Date.now();
-  const admin = createAdmin({ dir, config });
+  const makeAdmin = () => createAdmin({ dir, config });
   const mail = [];
-  const app = await createApp({ mailer: mailDelivery === undefined ? async (email, code, kind) => mail.push({ email, code, kind }) : mailDelivery, dbPath: join(dir, 'db.sqlite'), admin, config, clock: () => new Date(now) });
+  const start = () => createApp({ mailer: mailDelivery === undefined ? async (email, code, kind) => mail.push({ email, code, kind }) : mailDelivery, dbPath: join(dir, 'db.sqlite'), admin: makeAdmin(), config, clock: () => new Date(now) });
+  let app = await start();
+  async function restart() {
+    await new Promise(resolve => app.server.close(resolve));
+    await app.close();
+    config = JSON.parse(await readFile(path, 'utf8'));
+    validate(config);
+    app = await start();
+    app.server.listen(0, '127.0.0.1');
+    await once(app.server, 'listening');
+  }
   t.after(async () => {
     await new Promise(resolve => app.server.close(resolve));
     await app.close();
@@ -36,9 +46,11 @@ async function fixture(t, mailDelivery) {
     if (!data.sessionId) return data;
     const cookie = result.headers.get('set-cookie');
     assert.match(cookie, /; HttpOnly; SameSite=Strict/);
+    if (data.remembered) assert.match(cookie, /; Max-Age=\d+$/);
+    else assert.doesNotMatch(cookie, /Max-Age/);
     return Object.defineProperty({ cookie: cookie.split(';')[0], 'X-Postbox-Session': data.sessionId }, 'codes', { value: data.codes });
   };
-  return { owner, agent, path, api, mail, origin: 'http://127.0.0.1:' + app.server.address().port, time: () => now, advance: ms => { now += ms; } };
+  return { restart, owner, agent, path, api, mail, origin: 'http://127.0.0.1:' + app.server.address().port, time: () => now, advance: ms => { now += ms; } };
 }
 
 const login = { email: 'studio@example.test', password: 'A long synthetic test phrase' };
@@ -77,6 +89,70 @@ test('owner adds email, rotates password and invalidates previous sessions and p
   advance(12 * 3600000);
   await api('state', current, undefined, 401);
   await api('state', owner, undefined, 401);
+});
+
+test('trusted sign-in survives a restart with both parts, expires absolutely and is revocable', async t => {
+  const { api, owner, path, advance, restart } = await fixture(t);
+  const trusted = { ...login, remember: true };
+  const initial = await api('auth/account', owner, trusted);
+  const first = await api('auth/login', {}, trusted);
+  const other = await api('auth/login', {}, trusted);
+  const file = await readFile(path, 'utf8');
+  assert.equal(JSON.parse(file).users[0].login.devices.length, 2);
+  assert.ok(!file.includes(first.cookie.split('=')[1]) && !file.includes(first['X-Postbox-Session']));
+  await restart();
+  await api('state', initial, undefined, 401);
+  await api('state', { ...first, cookie: other.cookie }, undefined, 401);
+  await api('state', { cookie: first.cookie }, undefined, 401);
+  await api('state', { ...first, cookie: '' }, undefined, 401);
+  await api('state', first);
+  await api('auth/logout', first, {});
+  await restart();
+  await api('state', first, undefined, 401);
+  advance(30 * 86400000 - 1);
+  await api('state', other);
+  advance(1);
+  await api('state', other, undefined, 401);
+  const device = await api('auth/login', {}, trusted);
+  const here = await api('auth/login', {}, login);
+  const current = await api('auth/security', here, { action: 'sign-out-others', currentPassword: login.password });
+  await api('state', current);
+  await api('state', device, undefined, 401);
+  await restart();
+  await api('state', device, undefined, 401);
+});
+
+test('operator cap applies to existing sessions, zero disables persistence, password changes revoke all devices', async t => {
+  const before = process.env.POSTBOX_REMEMBER_DAYS;
+  t.after(() => {
+    if (before === undefined) delete process.env.POSTBOX_REMEMBER_DAYS;
+    else process.env.POSTBOX_REMEMBER_DAYS = before;
+  });
+  const { api, owner, advance, restart } = await fixture(t);
+  await api('auth/account', owner, login);
+  const trusted = { ...login, remember: true };
+  const first = await api('auth/login', {}, trusted);
+  process.env.POSTBOX_REMEMBER_DAYS = '2';
+  await restart();
+  assert.equal((await api('setup/status')).rememberDays, 2);
+  advance(86400000);
+  await api('state', first);
+  advance(86400000);
+  await api('state', first, undefined, 401);
+  process.env.POSTBOX_REMEMBER_DAYS = '30';
+  await restart();
+  await api('state', first, undefined, 401);
+  const second = await api('auth/login', {}, trusted);
+  const next = { ...trusted, password: 'Another synthetic test phrase' };
+  await api('auth/account', second, { ...next, currentPassword: login.password });
+  await restart();
+  await api('state', second, undefined, 401);
+  process.env.POSTBOX_REMEMBER_DAYS = '0';
+  await restart();
+  assert.equal((await api('setup/status')).rememberDays, 0);
+  const short = await api('auth/login', {}, next);
+  await restart();
+  await api('state', short, undefined, 401);
 });
 
 test('invitation is one-use, scoped to one editor and revocable while signed in', async t => {
@@ -134,7 +210,7 @@ test('authenticator enrollment, one-use recovery and required enrollment keep se
   assert.deepEqual(await api('auth/login', {}, login), { factorRequired: true });
   await api('auth/login', {}, { ...login, factor: factor() }, 401);
   advance(30000);
-  const signed = await api('auth/login', {}, { ...login, factor: factor() });
+  const signed = await api('auth/login', {}, { ...login, factor: factor(), remember: true });
   await api('auth/login', {}, { ...login, factor: factor() }, 401);
   const recovery = { ...login, factor: enrolled.codes[0] };
   await api('auth/login', {}, recovery);
