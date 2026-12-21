@@ -609,7 +609,8 @@ function showPanel(type, id, title) {
   get('drawer-object').replaceChildren();
   get('drawer-form').replaceChildren();
   const drawer = get('drawer');
-  drawer.classList.toggle('idea-stage', type === 'new-idea' || type === 'adapt');
+  drawer.classList.toggle('idea-stage', type === 'new-idea');
+  drawer.classList.toggle('compose-stage', type === 'adapt');
   if (!drawer.open) drawer.showModal();
   drawer.scrollTop = 0;
   heading.focus({ preventScroll: true });
@@ -706,14 +707,12 @@ async function write(path, payload, onSuccess, onSaved) {
       (typeof result.message === 'string' && result.message.trim() ? result.message : fallback);
     try {
       await refresh(false);
-      if (workspaceView !== workspace) {
-        if (handoffMessage) notice(handoffMessage, true);
-        return;
-      }
-      onSuccess(result);
-      if (handoffMessage) drawerError(handoffMessage);
     } catch {
-      if (handoffMessage && workspace === localView) {
+      if (path === '/draft-batch' && workspaceView === localView && dialog.open && token) {
+        // Keep skipped edits available even if a confirmed save is followed by a failed read.
+        onSuccess(result);
+        notice('Drafts saved. Refresh the queue when you finish editing.');
+      } else if (handoffMessage && workspace === localView) {
         state.drafts = state.drafts.map((draft) => draft.id === result.draft.id ? result.draft : draft);
         render();
         onSuccess(result);
@@ -723,7 +722,14 @@ async function write(path, payload, onSuccess, onSaved) {
         dialog.close();
         notice(handoffMessage || 'Saved. Refresh to load the latest workspace.', Boolean(handoffMessage));
       }
+      return;
     }
+    if (workspaceView !== workspace) {
+      if (handoffMessage) notice(handoffMessage, true);
+      return;
+    }
+    onSuccess(result);
+    if (handoffMessage) drawerError(handoffMessage);
   } finally {
     writing = false;
     updateGuard();
@@ -837,28 +843,37 @@ function viewPostLink(draft, destination) {
     '/post/' + encodeURIComponent(match[2]), 'View post ↗', 'view-post-link');
 }
 
-function openIdea(id, focusComposer = true) {
+function openIdea(id, focusComposer = true, single = false) {
   if (reading) return;
   const idea = state.ideas.find((item) => item.id === id);
-  if (!idea || !showPanel('idea', id, idea.title)) return;
-  const context = get('drawer-object');
+  if (!idea) return;
   const filter = get('brand-filter');
   if (!inView(brandFor(idea.brandId), filter.value)) {
     filter.value = idea.brandId;
     render();
   }
-  const siblings = idea.groupId ? state.ideas.filter(item => item.groupId === idea.groupId) : [];
+  const siblings = [idea, ...state.ideas.filter(item => idea.groupId && item.groupId === idea.groupId && item.id !== id)];
+  if (!idea.expired && workspaceView === localView && state.user.role === 'owner') {
+    const groups = siblings.filter(item => !item.expired).map(version => {
+      const brand = brandFor(version.brandId);
+      return { idea: version, brand, destinations: brand.channels.filter(configured) };
+    });
+    if (!single && groups.some(group => group.destinations.length)) return openAdaptation(idea, groups);
+  }
+  if (!showPanel('idea', id, idea.title)) return;
+  const context = get('drawer-object');
+  if (single) context.append(button('← All channels', () => openIdea(id), 'catalog-back'));
   if (siblings.length > 1) {
     const versions = node('div', null, 'idea-versions');
     for (const version of siblings) {
       const tab = button('', () => {
-        if (!writing && version.id !== id) openIdea(version.id, false);
+        if (!writing && version.id !== id) openIdea(version.id, false, single);
       });
       tab.append(brandIdentity(brandFor(version.brandId)));
       tab.setAttribute('aria-pressed', String(version.id === id));
       versions.append(tab);
     }
-    context.append(node('strong', 'Brand version'), versions);
+    context.append(node('strong', 'Single-brand drafts'), versions);
   } else context.append(brandIdentity(brandFor(idea.brandId)));
   if (idea.body) context.append(node('p', idea.body, 'prose'));
   if (idea.angle) {
@@ -875,16 +890,6 @@ function openIdea(id, focusComposer = true) {
       context.append(button('Choose channels', () => manageChannels('', idea.brandId), 'primary'));
     }
     return;
-  }
-  if (workspaceView === localView && state.user.role === 'owner') {
-    const intro = node('div', null, 'adapt-intro');
-    const start = button('Write a main post', () => openAdaptation(idea, destinations), 'primary');
-    start.id = 'adapt-post';
-    intro.append(start, node('p', destinations.length > 1 ?
-      'Adapt one post for up to ' + destinations.length + ' destinations or write a single draft below.' :
-      'One destination enabled. Assign more to adapt the same post across channels.', 'subtle'));
-    if (destinations.length === 1) intro.append(button('Assign channels', () => manageChannels('', idea.brandId)));
-    context.append(intro);
   }
   const { form, finish } = makeForm('Create draft', () => {
     const payload = { ideaId: id, channel: channel.value, text: copy.value };
@@ -916,11 +921,11 @@ function openIdea(id, focusComposer = true) {
   updateChannel();
   if (workspaceView === localView) assistantGuard = mountAssistant({ form, onGuardChange: updateGuard, input: copy, destination: selected, idea, info: state.inference, api });
   finish();
-  if (focusComposer) focusForm(get('adapt-post') || channel);
+  if (focusComposer) focusForm(channel);
 }
 
-function openAdaptation(idea, destinations, previous) {
-  if (workspaceView !== localView || state.user.role !== 'owner' || !showPanel('adapt', idea.id, 'Write a main post')) return;
+function openAdaptation(idea, groups, previous) {
+  if (workspaceView !== localView || state.user.role !== 'owner' || !showPanel('adapt', idea.id, idea.title)) return;
   const current = panel;
   const { form, finish, save } = makeForm('Save drafts', async () => {
     const drafts = guard.drafts();
@@ -928,8 +933,14 @@ function openAdaptation(idea, destinations, previous) {
     form.inert = true;
     try {
       await write('/draft-batch', { ideaId: idea.id, drafts }, () => {
-        get('drawer').close();
-        notice('Saved ' + drafts.length + (drafts.length === 1 ? ' draft.' : ' drafts.') + ' Review them in the queue.');
+        const message = 'Saved ' + drafts.length + (drafts.length === 1 ? ' draft.' : ' drafts.');
+        const remaining = guard.afterSave();
+        if (remaining) {
+          openAdaptation(idea, groups, { ...remaining, message });
+        } else {
+          get('drawer').close();
+          notice(message + ' Review them in the queue.');
+        }
       });
     } finally {
       form.inert = false;
@@ -937,17 +948,18 @@ function openAdaptation(idea, destinations, previous) {
   });
   finish();
   const guard = mountAdaptation({
-    form, save, idea, destinations, previous, brand: brandFor(idea.brandId),
+    form, save, idea, groups, previous,
+    single: () => openIdea(idea.id, false, true),
     profiles: (state.inference?.profiles || []).filter(p => p.textModel),
     setup: state.inference ? snapshot => {
       clearFormGuard();
-      openWriting('', { idea, destinations, snapshot });
+      openWriting('', { idea, groups, snapshot });
     } : null,
     active: () => panel === current && form.isConnected && get('drawer').open && workspaceView === localView,
     networkName: d => state.networks.find(n => n.id === d.network)?.name || d.network,
     generate: payload => localApi('/inference/generate', payload),
     onGuardChange: updateGuard,
-    ui: { node, button, textField, field, options, destinationLabel, liveUsage },
+    ui: { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity },
   });
   assistantGuard = guard;
   updateGuard();
@@ -1972,7 +1984,7 @@ function openWriting(message, composer) {
   if (composer) context.append(button('Back to main post', () => {
     if (settings.isPending() || (settings.isDirty() && !window.confirm('Discard unsaved profile changes?'))) return;
     clearFormGuard();
-    openAdaptation(composer.idea, composer.destinations, composer.snapshot);
+    openAdaptation(composer.idea, composer.groups, composer.snapshot);
   }));
   if (message) context.append(node('p', message, 'notice'));
   const settings = mountSettings({ context, info: state.inference, api, onGuardChange: updateGuard, onChange(next) {
@@ -2522,7 +2534,7 @@ get('drawer').addEventListener('cancel', (event) => {
 });
 get('drawer').addEventListener('close', () => {
   if (get('drawer').open) return;
-  get('drawer').classList.remove('first-brand', 'idea-stage');
+  get('drawer').classList.remove('first-brand', 'idea-stage', 'compose-stage');
   clearFormGuard();
   panel = undefined;
   // Drop file inputs, image previews and credential fields as soon as the panel closes.

@@ -157,6 +157,7 @@ test('owner plans, approves and hands off a manual idea in the browser', async t
   await page.fill('#idea-title', 'Islands by night');
   await page.fill('#idea-body', 'Interview the crew of the last ferry.');
   await page.click('#drawer-form button.primary');
+  await page.click('#single-draft');
   await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
   const copy = 'Meet the crew who keep the islands connected long after sunset.';
   await page.fill('#draft-text', copy);
@@ -355,6 +356,7 @@ test('configure accounts and hand an approved draft to the chosen Buffer channel
   await capture('accounts');
   await page.click('#close-drawer');
   await page.locator('#ideas .card').filter({ hasText: 'Fare alert' }).click();
+  await page.click('#single-draft');
   assert.match(await page.innerText('#draft-channel'), /Walking tours posts.*Metricool manual.*Harbour walks/);
   assert.doesNotMatch(await page.innerText('#draft-channel'), /Print studio posts/);
   const option = page.locator('#draft-channel option').filter({ hasText: 'Ferry updates' });
@@ -407,6 +409,7 @@ test('the composer counts links per destination and preserves the original copy'
 
   const intro = 'A weekend on foot in Port Vale. Follow the blue trail from the pier to the old lighthouse.\n\nRead the guide at ';
   const url = 'https://tide.example/guides/port-vale/lighthouse-walk?season=summer&route=coastal';
+  await page.click('#single-draft');
   await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
   await page.fill('#draft-text', intro + url);
   await page.click('#drawer-form .copy-usage summary');
@@ -540,6 +543,7 @@ test('owner verifies six direct destinations and confirms posts through mocked p
   await page.click('#close-drawer');
   for (const [provider, , name] of providers) {
     await page.locator('#ideas .card').filter({ hasText: 'Fare alert' }).click();
+    await page.click('#single-draft');
     const option = page.locator('#draft-channel option').filter({ hasText: name + ' posts' });
     await page.selectOption('#draft-channel', await option.getAttribute('value'));
     assert.match(await page.innerText('#channel-guidance'), /final caption or post text/);
@@ -590,6 +594,7 @@ test('owner verifies six direct destinations and confirms posts through mocked p
   await page.uncheck('.idea-choice input[value="fern"]');
   await page.fill('#idea-title', 'Meet the ferry crew');
   await confirm();
+  await page.click('#single-draft');
   const notes = page.locator('#draft-channel option').filter({ hasText: 'Trip notes posts' });
   await page.selectOption('#draft-channel', await notes.getAttribute('value'));
   await page.fill('#draft-text', 'Meet the crew behind the first morning sailing.');
@@ -634,6 +639,7 @@ test('plan from a future gap, protect unsaved work and schedule in the brand tim
   assert.deepEqual(await selectedIdeaBrands(page), ['tide']);
   await page.fill('#idea-title', 'Night boats return');
   await confirm();
+  await page.click('#single-draft');
   await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
   const copy = 'The night ferry returns on Friday. Meet us at the north pier.';
   await page.fill('#draft-text', copy);
@@ -772,6 +778,7 @@ test('owner configures optional inference, previews text and edits a generated i
   await click('#close-drawer');
   assert.equal(requests.length, 0);
   await page.locator('#ideas .card').filter({ hasText: 'Port Vale' }).click();
+  await page.click('#single-draft');
   await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
   await click('#assistant-panel > summary');
   await page.fill('#assistant-prompt', 'Invite readers to walk the coastal path from Port Vale pier to the lighthouse.');
@@ -1204,6 +1211,7 @@ test('brand picker, backdrop and guided Buffer connection keep the chosen brand'
   await page.click('#new-idea');
   await page.fill('#idea-title', 'Bay Club weekend');
   await submit();
+  await page.click('#single-draft');
   await page.waitForSelector('#draft-channel');
   assert.equal(await page.locator('#draft-channel option').count(), 1);
   assert.match(await page.innerText('#draft-channel'), /Bluesky/);
@@ -1374,6 +1382,7 @@ test('a single brief branches into separate brand angles and drafts', async t =>
   await page.locator('#drawer').evaluate(el => { el.scrollTop = el.scrollHeight; });
   await capture('idea-mobile');
   await page.click('.idea-footer button');
+  await page.click('#single-draft');
   await page.waitForSelector('#draft-channel');
   assert.match(await page.innerText('.idea-angle'), /day trip/);
   await page.fill('#draft-text', 'Take the first ferry on 14 June.');
@@ -1401,6 +1410,7 @@ test('a single brief branches into separate brand angles and drafts', async t =>
   await page.selectOption('#brand-filter', 'tide');
   assert.equal(await card.locator('.brand-identity').count(), 1);
   await card.click();
+  await page.click('#single-draft');
   assert.match(await page.innerText('.idea-angle'), /day trip/);
 });
 
@@ -1429,6 +1439,7 @@ test('Buffer Mastodon discovery, brand assignment, instance limits and draft han
   await capture('mastodon-assigned');
   await page.click('#close-drawer');
   await page.locator('#ideas .card').filter({ hasText: 'Port Vale' }).click();
+  await page.click('#single-draft');
   const option = page.locator('#draft-channel option').filter({ hasText: 'Mastodon' });
   await page.selectOption('#draft-channel', await option.getAttribute('value'));
   const text = 'Walk the cliffs with @pier@social.example this Saturday. Meet at the lighthouse at 9.\n\nRoute and ferry times https://island.example/port-vale/walk';
@@ -1447,22 +1458,27 @@ test('Buffer Mastodon discovery, brand assignment, instance limits and draft han
   assert.deepEqual(delivery, { channelId: 'pier', network: 'mastodon', limit: 750, text });
 });
 
-test('adapt a main post for selected channels with a scoped angle and review before saving', async t => {
+test('one main post, scoped brand generation, skipped edits and per-channel revisions', async t => {
   const requests = [];
+  const main = 'On 14 June the Port Vale waterfront studios open at 10 am. Take the first ferry and walk from the pier.';
+  const first = 'Plan a car-free day in Port Vale on 14 June. Take the first ferry, then walk to the waterfront studios for their 10 am opening.';
+  const second = 'Ferry in, wander the studios, sail home. Port Vale opens its waterfront workshops at 10 am on 14 June.';
+  const third = 'Save 14 June for Port Vale. First ferry, short walk, open studios at 10 am.';
+  const workshop = 'Meet the printmakers on the waterfront. Join us at the Port Vale studios from 10 am on 14 June.';
   const { page, capture } = await desk(t, { inferenceFetch: async (url, options) => {
     assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
     const prompt = JSON.parse(options.body).messages.find(m => m.role === 'user').content;
     requests.push(prompt);
-    if (requests.length === 2) return new Response(null, { status: 503 });
-    const content = prompt.includes('for LinkedIn') ?
-      'For a car-free day out on 14 June, take the first ferry to Port Vale. The waterfront studios open at 10 am, just a short walk from the pier.' :
-      'Ferry in, wander the studios, sail home. Port Vale opens its waterfront workshops at 10 am on 14 June.';
+    const copies = [JSON.stringify({ d1: first, d2: second, d3: third }), workshop,
+      JSON.stringify({ d1: 'A day trip by ferry. Port Vale studios open at 10 am on 14 June.' }),
+      'Walk the waterfront this Saturday. The studios open at 10 am.', 'Share the pier with a friend.'];
+    const content = copies[requests.length - 1];
     return Response.json({ choices: [{ message: { content } }] });
   } });
   const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
   const api = page.url() + 'api/v1/';
   const snapshot = async () => (await page.request.get(api + 'state', { headers })).json();
-  for (const network of ['threads','bluesky']) {
+  for (const network of ['threads', 'bluesky']) {
     const response = await page.request.post(api + 'channels', { headers, data: {
       network, brandId: 'tide', name: network === 'threads' ? 'Weekend tips' : 'Island updates',
     } });
@@ -1471,21 +1487,25 @@ test('adapt a main post for selected channels with a scoped angle and review bef
   await page.selectOption('#brand-filter', 'tide');
   await page.click('#new-idea');
   await page.fill('#idea-title', 'Port Vale open studios');
-  const main = 'On 14 June the Port Vale waterfront studios open at 10 am. Take the first ferry and walk from the pier.';
   await page.fill('#idea-body', main);
   await page.fill('#angle-tide', 'Plan a car-free day trip for first-time visitors.');
   await page.check('.idea-choice input[value=fern]');
-  await page.fill('#angle-fern', 'Private workshop notes');
+  await page.fill('#angle-fern', 'Introduce the printmakers behind the botanical inks.');
   await page.click('.idea-footer button');
-  await page.click('#adapt-post');
-  const click = name => page.getByRole('button', {name, exact:true}).click();
-  await capture('adapt-setup');
+  const click = name => page.getByRole('button', { name, exact: true }).click();
+  await page.waitForSelector('#main-post');
+  assert.equal((await page.locator('#drawer').boundingBox()).width, 1440);
+  await capture('shared-setup');
   await click('Use idea brief');
-  await page.click('#adapt-preview');
+  await page.fill('#variant-1', 'Custom copy');
+  await page.fill('#main-post', 'Revised');
+  assert.equal(await page.inputValue('#variant-0'), 'Revised');
+  assert.equal(await page.inputValue('#variant-1'), 'Custom copy');
+  await page.fill('#main-post', main);
   assert.equal(await page.inputValue('#variant-0'), main);
   assert.equal(requests.length, 0);
   page.once('dialog', dialog => dialog.accept());
-  await click('← Main post');
+  await page.locator('.adapt-card').nth(1).getByText('Copy main post').click();
   await click('Set up writing & images');
   await page.click('#inference-add');
   await page.fill('#inference-name', 'Travel writing');
@@ -1495,44 +1515,112 @@ test('adapt a main post for selected channels with a scoped angle and review bef
   await page.waitForSelector('[data-inference-edit]');
   await click('Back to main post');
   assert.equal(await page.inputValue('#main-post'), main);
-  await page.locator('.adapt-choice').filter({hasText:'Bluesky'}).locator('input').uncheck();
-  await page.locator('#drawer').evaluate(d => { d.scrollTop = 0; });
-  await capture('adapt-compose');
+  assert.equal(await page.inputValue('#variant-3'), main);
+  assert.equal(await page.innerText('#adapt-preview'), 'Adapt for 4 channels');
+  assert.equal(await page.getByText('Copy of main post').count(), 4);
+  await page.fill('#main-post', 'Test automatic updates');
+  await page.locator('#main-post').blur();
+  assert.equal(await page.inputValue('#variant-0'), 'Test automatic updates');
+  assert.equal(requests.length, 0);
+  await page.fill('#main-post', main);
+  await page.locator('#main-post').blur();
+  await capture('shared-compose');
   const initial = (await snapshot()).drafts.length;
+  const confirm = () => page.once('dialog', dialog => dialog.accept());
+  const idle = () => page.waitForSelector('.adapt-board:not([inert])');
   await page.click('#adapt-preview');
-  await page.getByRole('button', { name: 'Retry this request' }).waitFor();
+  await idle();
   assert.equal(requests.length, 2);
-  assert.ok(await page.getByRole('button', {name:'Save 2 drafts'}).isDisabled());
+  assert.ok(requests.every(p => p.includes(main)));
+  assert.match(requests[0], /car-free day trip/);
+  assert.doesNotMatch(requests[0], /botanical inks|Fern & Fold/);
+  assert.match(requests[0], /LinkedIn.*3000/);
+  assert.match(requests[0], /Threads.*500/);
+  assert.match(requests[0], /Bluesky.*300 graphemes.*3000 UTF-8/);
+  assert.match(requests[1], /botanical inks/);
+  assert.doesNotMatch(requests[1], /car-free day trip|Bluesky|Threads/);
   assert.equal((await snapshot()).drafts.length, initial);
-  await click('Retry this request');
-  await page.getByRole('button', {name:'Save 2 drafts', disabled:false}).waitFor();
+  assert.equal(await page.inputValue('#variant-3'), workshop);
+  await page.locator('.adapt-strip').last().getByText('LinkedIn').click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'variant-3');
+  await page.locator('#main-post').focus();
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  await page.locator('#main-post').blur();
+  await capture('shared-review');
+  const tide = page.locator('[data-brand="tide"].adapt-brand');
+  const toggle = tide.getByRole('switch', { name: /Threads/ });
+  await page.fill('#variant-1', 'An unfinished thought for the weekend');
+  await page.getByRole('switch', { name: /Select Tide Atlas.*Threads/ }).uncheck();
+  assert.equal(await toggle.isChecked(), false);
+  await page.fill('#post-angle-0', 'Focus on the ferry crossing.');
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  assert.equal(await page.locator('.adapt-card .outdated').count(), 2);
+  assert.match(await page.innerText('.adapt-footer'), /1 skipped/);
+  await page.locator('#post-angle-0').blur();
+  await capture('shared-skipped');
+  confirm();
+  await page.click('[data-regenerate-brand=tide]');
+  await idle();
   assert.equal(requests.length, 3);
-  assert.equal(requests[1], requests[2]);
-  assert.notEqual(requests[0], requests[1]);
-  for (const request of requests) {
-    assert.match(request, /car-free day trip/);
-    assert.ok(request.includes(main));
-    assert.doesNotMatch(request, /Private workshop|Bluesky/);
-  }
-  assert.ok(requests.some(p => p.includes('Threads') && p.includes('500')));
-  assert.ok(requests.some(p => p.includes('LinkedIn') && p.includes('3000')));
-  await capture('adapt-review');
-  await page.setViewportSize({width:390,height:844});
+  assert.match(requests[2], /Focus on the ferry/);
+  assert.doesNotMatch(requests[2], /Threads|botanical inks|unfinished thought/);
+  assert.equal(await page.inputValue('#variant-3'), workshop);
+  assert.equal(await page.inputValue('#variant-2'), third);
+  const blue = tide.locator('.adapt-card').nth(2);
+  await blue.getByText('Retry this request').waitFor();
+  await page.fill('#adjust-2', 'Emphasize the walk');
+  confirm();
+  await blue.getByText('Retry this request').click();
+  await idle();
+  assert.match(requests[3], /Emphasize the walk/);
+  assert.doesNotMatch(requests[3], /LinkedIn|Threads/);
+  assert.match(await page.inputValue('#variant-2'), /Walk the waterfront/);
+  await blue.getByText('Undo generation').click();
+  assert.equal(await page.inputValue('#variant-2'), third);
+  await toggle.check();
+  assert.equal(await page.inputValue('#variant-1'), 'An unfinished thought for the weekend');
+  const thread = tide.locator('.adapt-card').nth(1);
+  await page.fill('#adjust-1', 'Invite a friend');
+  await page.press('#adjust-1', 'Enter');
+  await page.locator('#adjust-1').blur();
+  assert.equal(requests.length, 4);
+  confirm();
+  await thread.getByText('Regenerate with note', { exact: true }).click();
+  await idle();
+  assert.equal(requests.length, 5);
+  assert.match(requests[4], /Invite a friend/);
+  assert.doesNotMatch(requests[4], /LinkedIn|Bluesky|Emphasize the walk/);
+  assert.equal(await page.inputValue('#variant-2'), third);
+  await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.locator('#drawer').evaluate(el => el.scrollWidth <= el.clientWidth));
-  await capture('adapt-mobile');
+  await page.locator('.adapt-picker').evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture('shared-picker');
+  await thread.evaluate(el => el.scrollIntoView({block:'center'}));
+  await capture('shared-mobile');
+  await thread.getByRole('button', { name: /Clear note/ }).click();
+  assert.equal(await page.inputValue('#adjust-1'), '');
   page.once('dialog', dialog => dialog.dismiss());
   await page.keyboard.press('Escape');
-  const revised = 'A day trip by ferry. Port Vale studios open at 10 am on 14 June.';
-  await page.fill('#variant-1', revised);
-  await click('Save 2 drafts');
-  await page.waitForSelector('#drawer', { state:'hidden' });
-  const {drafts, ideas} = await snapshot();
-  assert.equal(drafts.length, initial + 2);
-  const saved = drafts.filter(d => d.ideaId === ideas.find(i => i.title === 'Port Vale open studios' && i.brandId === 'tide').id);
-  assert.equal(saved.length, 2);
-  assert.ok(saved.every(d => d.status === 'draft'));
-  assert.ok(saved.some(d => d.text === revised));
+  await toggle.uncheck();
+  await page.selectOption('#adapt-profile', '');
+  await page.route('**/api/v1/state', route => route.fulfill({ status: 503, json: { error: { message: 'Offline' } } }), { times: 1 });
+  await click('Save 3 drafts');
+  await page.getByText(/skipped drafts are still here/).waitFor();
+  assert.equal(await page.inputValue('#adapt-profile'), '');
+  assert.equal(await page.isVisible('#adapt-preview'), false);
+  await capture('shared-retained');
+  const saved = (await snapshot()).drafts;
+  assert.equal(saved.length, initial + 3);
+  assert.ok(saved.some(d => d.text === workshop && d.brandId === 'fern' && d.status === 'draft'));
+  assert.ok(saved.some(d => d.text === third && d.brandId === 'tide' && d.status === 'draft'));
+  await toggle.check();
+  assert.equal(await page.inputValue('#variant-1'), 'Share the pier with a friend.');
+  await click('Save 1 draft');
+  await page.waitForSelector('#drawer', { state: 'hidden' });
+  assert.equal((await snapshot()).drafts.length, initial + 4);
+  assert.equal(requests.length, 5);
   await page.locator('#ideas .card').filter({ hasText:'Port Vale open studios' }).first().click();
+  await page.click('#single-draft');
   await page.click('#assistant-panel > summary');
   assert.match(await page.inputValue('#assistant-prompt'), /car-free day trip/);
 });

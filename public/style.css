@@ -342,25 +342,96 @@ input[aria-invalid=true] { border-color: #aa452a; }
 }
 
 .match-hint { color: #206445; font-size: .8rem; font-weight: 650; }
-.adapt-intro { border-block: 1px solid var(--line); padding-block: 1rem; margin-top: 1rem; }
-.adapt-intro .subtle { margin-bottom: 0; }
-#drawer .adapt { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem 2.5rem; }
-.adapt #main-post { min-height: 14rem; line-height: 1.6; }
-.adapt #post-angle { min-height: 6rem; }
-.adapt-choice { display: flex; align-items: center; gap: .75rem; padding: .85rem; margin-bottom: .55rem;
-  border: 1px solid var(--line); border-radius: .65rem; cursor: pointer; overflow-wrap: anywhere; }
-.adapt-choice:has(:checked) { background: var(--paper); }
-.adapt-choice input { flex: none; width: 1.2rem; height: 1.2rem; accent-color: var(--accent); }
-.adapt #adapt-profile { margin: .5rem 0; }
-.adapt-heading { grid-column: 1/-1; }
-.adapt-heading h3 { margin-top: 1rem; }
-.adapt-card label { display: block; margin-bottom: .7rem; overflow-wrap: anywhere; }
-.adapt-card textarea { min-height: 12rem; line-height: 1.55; }
-.adapt-card button { margin-right: .5rem; }
-.adapt .idea-footer { flex-wrap: wrap; }
-@media (max-width: 800px) {
-  #drawer .adapt { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
-  .adapt #main-post { min-height: 9rem; }
-  .adapt .idea-footer { gap: .5rem; }
-  .adapt .idea-footer span { font-size: .85rem; }
+
+/* The main composer uses the whole viewport, including on small screens. */
+#drawer.compose-stage {
+  inset: 0; width: 100%; height: 100dvh; border: 0;
+  padding: 0 max(4vw, (100vw - 96rem)/2); background: var(--paper);
+}
+.compose-stage .drawer-heading {
+  position: sticky; top: 0; z-index: 2; padding: 1rem 0; align-items: center;
+  background: var(--paper);
+}
+.compose-stage #drawer-title { margin: 0; font: 1.9rem Georgia, serif; overflow-wrap: anywhere; }
+.compose-stage #drawer-object:empty { display: none; }
+.compose-stage #drawer-error { scroll-margin-top: 7rem; }
+.compose-stage #drawer-form :is(textarea,input,button,select,summary) { scroll-margin-block: 7rem; }
+#drawer .adapt { display: block; margin-top: 1.2rem; }
+.adapt button { font-size: .9rem; }
+.adapt-line { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
+.adapt-line > :first-child { margin-right: auto; }
+.adapt-lead {
+  display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(17rem, 1fr);
+  gap: 2rem; align-items: start; padding: 1rem 1.25rem;
+  border: 1px solid var(--line); background: var(--surface); border-radius: 1rem;
+}
+.adapt-source .adapt-line label, .adapt-overview h3 { font: 1.55rem Georgia, serif; margin-block: 0; }
+.adapt #main-post { margin: .65rem 0 .25rem; padding: .9rem; min-height: 6rem; font-size: 1.05rem; line-height: 1.6; }
+.adapt :is(textarea,input:not([type=checkbox]),select) { background: white; }
+.adapt-brief, .adapt-card details { font-size: .85rem; color: var(--muted); }
+.adapt-settings { padding-top: .35rem; overflow-wrap: anywhere; }
+.adapt-settings select { margin-top: .45rem; }
+.adapt-settings p { margin: .65rem 0 .9rem; }
+.adapt-settings #adapt-preview { min-width: 12rem; }
+.adapt-overview { margin: 1rem 0 .75rem; }
+.adapt-overview h3 { margin-right: 0; }
+.adapt-overview .subtle { margin-right: auto; }
+.adapt-brand { margin-bottom: 1.65rem; }
+.adapt-brand > .adapt-line { margin-bottom: .5rem; }
+.adapt-brand .brand-identity { color: var(--ink); font-size: 1.08rem; font-weight: 700; align-items: center; overflow-wrap: anywhere; }
+.adapt-brand .brand-glyph { width: 1.8rem; height: 1.8rem; }
+.adapt-brand > label { font-size: .85rem; }
+.adapt-brand .adapt-angle { min-height: 0; height: 3.3rem; margin-top: .25rem; padding: .7rem; line-height: 1.5; }
+.adapt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; margin-top: .6rem; }
+.adapt-card { border: 1px solid var(--line); background: var(--surface); padding: 1rem; border-radius: .85rem; min-width: 0; overflow-wrap: anywhere; }
+.adapt-choice { display: flex; align-items: center; gap: .6rem; cursor: pointer; }
+.adapt-choice input {
+  appearance: none; width: 2.4rem; height: 1.4rem; margin: 0; border: 0; padding: .2rem;
+  border-radius: 2rem; background: #79756f; cursor: pointer;
+}
+.adapt-choice input::after { content: ''; display: block; width: 1rem; height: 1rem; background: white; border-radius: 50%; }
+.adapt-choice input:checked { background: #22654c; }
+.adapt-choice input:checked::after { transform: translateX(1rem); }
+.adapt-card.is-skipped { background: #eee9e1; }
+.is-skipped .adapt-content { opacity: .65; }
+.adapt-content > label { display: block; margin: .55rem 0; color: var(--muted); font-size: .87rem; font-weight: 500; }
+.adapt-content textarea { min-height: 6.6rem; field-sizing: content; max-height: 23rem; padding: .8rem; line-height: 1.55; }
+.adapt-content .copy-usage { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; margin-bottom: .5rem; }
+.adapt-content .copy-usage details { text-align: right; }
+.adapt-picker, .adapt-strip { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
+.adapt-picker { gap: .8rem 2rem; border-block: 1px solid var(--line); padding: .7rem 0; margin-bottom: .9rem; }
+.adapt-strip .brand-identity { font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
+.adapt-chip { background: var(--surface); border: 1px solid var(--line); padding-left: .55rem; border-radius: 2rem; gap: 0; }
+.adapt-chip button { padding: .5rem .65rem .5rem .45rem; border: none; background: transparent; overflow-wrap: anywhere; font-size: .85rem; }
+.adapt-chip button:hover { text-decoration: underline; }
+.adapt-chip.is-skipped { background: transparent; color: var(--muted); }
+.adapt-card .brand-identity { font-size: .8rem; color: var(--muted); width: auto; }
+.adapt-card .brand-glyph { width: 1.4rem; height: 1.4rem; }
+.adapt-card .outdated { color: #863e10; font-weight: 700; }
+.adapt-note { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; row-gap: .25rem; }
+.adapt-note label { font-size: .8rem; color: var(--muted); }
+.adapt-note input { grid-column: 1 / -1; grid-row: 2; }
+.adapt-note button { grid-row: 1; grid-column: 2; border: 0; padding: 0 .3rem; text-decoration: underline; background: none; }
+.adapt-note input { font-size: .88rem; padding: .5rem .65rem; }
+.adapt-content button[data-regenerate-channel] { color: #8b2f16; border-color: #d5aa9a; }
+.adapt-content .actions button:not([data-regenerate-channel]) { border-color: transparent; background: none; text-decoration: underline; }
+.adapt-content .actions { gap: .4rem; margin-top: .85rem; }
+.adapt-content .actions button { font-size: .82rem; padding: .42rem .5rem; }
+.adapt-content .actions button:not([data-regenerate-channel]) { padding-inline: .2rem; }
+@media (min-width: 781px) { .adapt-card .brand-identity { display: none; } }
+.adapt-footer {
+  position: sticky; bottom: 0; z-index: 1; background: var(--surface); border-top: 1px solid var(--line);
+  display: flex; gap: .65rem; align-items: center; justify-content: space-between;
+  margin: 0 -1rem; padding: .85rem 1rem max(.85rem, env(safe-area-inset-bottom));
+}
+.adapt-footer #save-variants { flex: none; padding-inline: 1.3rem; }
+@media (max-width: 780px) {
+  .adapt-lead { grid-template-columns: minmax(0,1fr); gap: .65rem; padding: 1rem; }
+  .adapt-overview .subtle { order: 3; }
+  .compose-stage #drawer-title { font-size: 1.4rem; }
+  .compose-stage .drawer-heading { padding: .65rem 0; }
+  .adapt .adapt-line button { font-size: .8rem; padding: .45rem .6rem; }
+  .adapt-strip .brand-identity, .adapt-brand > .adapt-line .brand-identity { width: 100%; }
+  .adapt-brand .adapt-angle { height: 5rem; }
+  .adapt-footer { font-size: .8rem; margin: 0; padding-inline: .25rem; }
 }

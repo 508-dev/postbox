@@ -162,10 +162,12 @@ try {
   await click('#new-idea');
   await fill('#idea-title', 'A weekend at the pier');
   await save();
-  await wait('#draft-channel');
-  assert.equal(await page.locator('#draft-channel option').count(), 1);
-  await fill('#draft-text', 'See the new morning sailing schedule.');
-  await save();
+  await wait('#main-post');
+  assert.equal(await page.locator('.adapt-card').count(), 1);
+  await fill('#main-post', 'See the new morning sailing schedule.');
+  assert.equal(await page.inputValue('#variant-0'), 'See the new morning sailing schedule.');
+  await click('#save-variants');
+  await click('#queue .card');
   for (const action of ['submit', 'approve', 'schedule']) {
     await click('[data-action="' + action + '"]');
     if (action === 'schedule') await fill('#scheduled-at', new Date(Date.now() + 86400000).toISOString().slice(0,16));

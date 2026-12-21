@@ -370,28 +370,40 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   function createDraft(user, body, batch = false) {
     const entries = batch ? body.drafts : [body];
     if (!Array.isArray(entries) || !entries.length || entries.length > 32 ||
-        entries.some(entry => typeof entry?.channel !== 'string') ||
-        new Set(entries.map(entry => entry.channel)).size !== entries.length) {
+        entries.some(entry => typeof entry?.channel !== 'string')) {
       invalid('Choose 1 to 32 distinct destinations.');
     }
     return db.transaction(async () => {
-      const idea = await sql('SELECT * FROM ideas WHERE id = ?').get(string(body.ideaId, 'ideaId', 100));
-      if (!idea) missing();
-      brandFor(user, idea.brandId);
+      const rootId = string(body.ideaId, 'ideaId', 100);
+      const lookup = sql('SELECT * FROM ideas WHERE id = ?');
+      const root = await lookup.get(rootId);
+      if (!root) missing();
+      brandFor(user, root.brandId);
       const at = now();
-      if (expired(idea, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
-      const channels = await catalog.channels(idea.brandId);
+      if (expired(root, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
+      const versions = new Map();
       const drafts = [];
       for (const entry of entries) {
+        const versionId = entry.ideaId === undefined ? rootId : string(entry.ideaId, 'ideaId', 100);
+        if (!versions.has(versionId)) {
+          const idea = versionId === rootId ? root : await lookup.get(versionId);
+          if (!idea || (versionId !== rootId && (!root.groupId || idea.groupId !== root.groupId))) missing();
+          brandFor(user, idea.brandId);
+          if (expired(idea, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
+          versions.set(versionId, { channels: await catalog.channels(idea.brandId), used: new Set() });
+        }
+        const { channels, used } = versions.get(versionId);
+        if (used.has(entry.channel)) invalid('Choose each destination once per brand.');
+        used.add(entry.channel);
         const channel = channels.find(channel => channel.id === entry.channel);
         if (!channel || channel.archived) invalid('Invalid or archived channel.');
         const text = string(entry.text, 'text', 8000);
         const imageUrl = validateImageUrl(channel, entry.imageUrl);
         const id = randomUUID();
         await sql(`INSERT INTO drafts (id, ideaId, channel, text, imageUrl, status, version, updatedAt)
-          VALUES (?, ?, ?, ?, ?, 'draft', 1, ?)`).run(id, idea.id, entry.channel, text, imageUrl, at);
+          VALUES (?, ?, ?, ?, ?, 'draft', 1, ?)`).run(id, versionId, entry.channel, text, imageUrl, at);
         await log(id, 'create', user.name, at);
-        drafts.push(await viewDraft(await getDraft(id), user, at));
+        drafts.push(await viewDraft(await getDraft(id), user, at, channels));
       }
       return batch ? { drafts } : { draft: drafts[0] };
     });
