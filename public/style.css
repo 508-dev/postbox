@@ -153,6 +153,13 @@ button.public-action { background: var(--wash); color: #852b19; border-color: #c
   #queue .card .meta { justify-content: flex-start; }
 }
 
+.format-warning {
+  display: grid; gap: .35rem; margin: .4rem 0; padding: .8rem 1rem;
+  color: #60400b; background: #fff3d6; border-left: 3px solid #c38117;
+  border-radius: .45rem; font-size: .93rem; overflow-wrap: anywhere;
+}
+.format-warning code { font-size: .95rem; white-space: pre-wrap; }
+.format-warning button { justify-self: start; margin-top: .2rem; }
 .copy-usage { display: grid; gap: .25rem; }
 .copy-usage summary, .account-advanced summary { cursor: pointer; }
 .copy-count { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }

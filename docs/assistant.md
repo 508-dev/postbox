@@ -25,14 +25,28 @@ A profile can combine different text and image models. To use Claude for copy an
 1. In **New idea**, select one or more brands. Open a saved idea from the planner or choose **Open idea & all channels** on a draft. The full editor works before any channels are connected.
 2. As the local owner, open [Edit idea](images/edit-idea.png) to change the title or brief of a manual idea. All its brands share those fields and the shared main post. Each brand has a separate angle and main post. **Save idea** stores these without creating or changing channel drafts. Imported ideas are read-only. Connected workspaces can draft with permission, but only the owner on the original instance can save idea edits.
 3. Choose a writing profile. [Generate brand posts](images/brand-posts.png) makes one request per included brand using the title, its own angle and the shared main post, falling back to the brief if the shared post is empty. Remove private notes before generating. You can edit the results or regenerate just one. You can also skip this step and write a single shared post.
-4. Select channels using the switches. Each channel uses its brand’s main post if filled, otherwise the shared main post. With **Manual copies**, linked drafts follow their source until you edit them. If a Buffer channel is missing, save the idea, open **Channels** and check the [suggested brand](images/brand-suggestion.png) before assigning it.
+4. Select channels using the switches. Each channel uses its brand’s main post if filled, otherwise the shared main post. With **Manual copies**, linked drafts follow their source until you edit them. For a brand with no channels, use **Choose channels** and **Back to post** to add a destination without losing unsaved work.
 5. Choose **Adapt** to generate the selected drafts. Typing or leaving a field never sends a request. Each request includes the main post, one brand’s name and angle, and the network, length rules and adjustments for up to three of that brand’s channels. Requests run in sequence. Four channels for one brand and two for another use three requests. Providers may charge for each.
 6. [Compare the drafts](images/shared-review.png). Check facts, links and counters. Change an angle and update that brand, or [add a channel adjustment](images/shared-mobile.png) and regenerate just that card. Regeneration starts from the main post. Adjustments apply until cleared. **Out of date** flags generated copies whose inputs changed. A missing result leaves the previous copy intact. Retry the affected channel or edit it yourself.
 7. Save up to 32 selected drafts together. For editable ideas this also saves any changes to the idea and brand posts in the same transaction. [Skipped drafts](images/shared-skipped.png) keep their edits while this composer stays open, including after you save other drafts. Switch them back on to finish and save them. Closing or reloading loses unsaved channel edits and adjustment notes. Saving new drafts leaves earlier drafts and their schedules unchanged.
 
 Each draft still needs its own approval and schedule. Attach any required Instagram image by editing that draft before approval.
 
+### Adapt the call to action
+
+Name the Page and give the main website URL in the shared post. When there are several links, say which one to feature in the brand angle. For example, “I’m the founder. Invite people to follow Tide Atlas. The main website is https://tide.example/.”
+
+When you ask for a call to action or include one in the post, **Adapt** gives the writer different instructions for each destination.
+
+- For the brand’s own Facebook Page, invite people to follow this page. For another Page, use its supplied name.
+- For a personal Facebook profile, name a manual custom destination **Personal Facebook** or **Facebook profile**. The writer can suggest a named Page. Select the actual tag in Facebook when posting manually.
+- For LinkedIn, Threads and Bluesky, prefer the main website for a general invitation to follow along or learn more.
+
+Use a channel note for a more specific request, such as “Invite readers to subscribe instead.” The [single-draft prompt](images/channel-cta.png) is editable. Always check the wording, links and tags before approving. A generated name alone does not create a [Facebook Page tag](providers.md#reuse-facebook-page-mentions).
+
 ## Review the result
+
+**Formatting.** Postbox requests plain text for every generated or edited post. Buffer destinations [flag common Markdown](images/markdown-editor.png), including bold markers and formatted links. If the [handoff warning](images/markdown-buffer.png) appears, choose **Edit draft copy** to correct it and approve again, or **Send as written** to keep intentional punctuation. The warning never strips characters.
 
 **Copy.** Edit the visible prompt or add a shortcut. Generate copy from the prompt, or choose **Edit current copy** to send the draft text with it. Postbox suggests instructions using the destination, idea title and selected brand’s angle. The private brief stays out of the request unless you include it. Verify names, claims and dates in the [preview](images/assistant-copy.png). **Apply to draft** replaces the editor contents. Check the channel limit and save separately. Saving a change to approved or scheduled copy clears approval and its scheduled time.
 
