@@ -58,7 +58,9 @@ Open [Postbox](http://127.0.0.1:3080). Choose **Set up owner login** and enter t
 3. [Schedule in the brand’s timezone](docs/images/schedule-local.png). The preview shows the corresponding UTC time. If the clocks go back, choose the earlier or later occurrence. Postbox rejects skipped times.
 4. Copy the text into the channel's own tools. After passing it on, confirm manual handoff. [The recorded handoff and activity](docs/images/handoff.png) show who handled it. Copying alone leaves the status unchanged.
 
-In [New idea](docs/images/idea-desktop.png), select brands in one workspace and write a shared brief. Give each brand its own optional angle. Only the shared title and brief go to everyone selected. Local owners can open the saved idea to [compare channel drafts](docs/images/shared-review.png) across all selected brands. Write once, switch channels on or off, and revise a brand or a single channel without replacing the others. Each draft has its own approval and schedule. The [mobile editor](docs/images/idea-mobile.png) keeps Save in reach as you scroll.
+In [New idea](docs/images/idea-desktop.png), select brands and give each its own angle. Open the saved idea or choose **Open idea & all channels** from a draft. The workspace owner can [edit the title and brief](docs/images/edit-idea.png) and save the idea before connecting channels. All selected brands share the title, brief and shared main post. Each brand keeps its own angle and main post.
+
+With a writing profile, [generate a main post per brand](docs/images/brand-posts.png), revise one, then adapt the posts for selected channels. You can also skip generation and type your own copy. Saving the idea leaves existing channel drafts, approvals and schedules unchanged. See the [mobile editor](docs/images/brand-posts-mobile.png).
 
 Use **Previous week**, **Today** and **Next week** to browse. An open slot means a brand has no qualifying item that day. Start an idea there to prefill the brand and suggest that date when scheduling in the same session. Select a reminder to filter the draft queue and **Clear filter** to see all variants.
 

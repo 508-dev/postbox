@@ -587,6 +587,10 @@ function clearFormGuard() {
 
 function canDiscardForm() {
   if (assistantGuard?.isPending()) {
+    if (panel?.type === 'adapt' && assistantGuard.isSaving?.()) {
+      drawerError('Wait for the idea to finish saving.');
+      return false;
+    }
     if (panel?.type === 'federation') {
       drawerError('Wait for the workspace update to finish.');
       return false;
@@ -870,7 +874,7 @@ function openIdea(id, focusComposer = true, single = false) {
       const brand = brandFor(version.brandId);
       return { idea: version, brand, destinations: brand.channels.filter(configured) };
     });
-    if (!single && groups.some(group => group.destinations.length)) return openAdaptation(idea, groups);
+    if (!single) return openAdaptation(idea, groups);
   }
   if (!showPanel('idea', id, idea.title)) return;
   const context = get('drawer-object');
@@ -945,7 +949,8 @@ function openAdaptation(idea, groups, previous) {
     if (!drafts || writing || current !== panel || !canComposeBatch()) return;
     form.inert = true;
     try {
-      await write('/draft-batch', { ideaId: idea.id, drafts }, () => {
+      await write('/draft-batch', { ideaId: idea.id, drafts, ideaEdit: guard.ideaEdit() }, result => {
+        if (result.ideas) applyIdeaChanges(result.ideas);
         const message = 'Saved ' + drafts.length + (drafts.length === 1 ? ' draft.' : ' drafts.');
         const remaining = guard.afterSave();
         if (remaining && !canComposeBatch()) {
@@ -965,10 +970,25 @@ function openAdaptation(idea, groups, previous) {
     }
   });
   finish();
+  function applyIdeaChanges(updated) {
+    for (const { idea: version } of groups) {
+      Object.assign(version, updated.find(row => row.id === version.id));
+    }
+    state.ideas = state.ideas.map(row => updated.find(saved => saved.id === row.id) ?? row);
+    get('drawer-title').textContent = idea.title;
+    render();
+  }
   const guard = mountAdaptation({
     form, save, idea, groups, previous,
     single: () => openIdea(idea.id, false, true),
     workspace: link?.name,
+    chooseChannels: !link ? brandId => manageChannels('', brandId) : null,
+    saveIdea: !link && !idea.source ? async edit => {
+      const result = await api('/ideas/' + idea.id + '/edit', edit);
+      if (current === panel && workspaceView === current.workspace && get('drawer').open) {
+        applyIdeaChanges(result.ideas);
+      }
+    } : null,
     profiles: (localState.inference?.profiles || []).filter(p => p.textModel),
     setup: !link && localState.inference ? snapshot => {
       clearFormGuard();
@@ -998,7 +1018,13 @@ function renderDraftContext(id) {
   const attention = draftAttention(draft);
   if (attention) meta.append(badge(attention, 'attention'));
   const destination = destinationFor(draft);
-  target.append(meta, node('p', draft.text, 'prose'));
+  target.append(meta);
+  if (!draft.expired && canComposeBatch()) {
+    const compose = button('Open idea & all channels', () => openIdea(draft.ideaId), 'catalog-back');
+    compose.id = 'open-idea';
+    target.append(compose);
+  }
+  target.append(node('p', draft.text, 'prose'));
   const overLimit = usageDisplay(target, node('p', '', 'copy-count'))(draft.text, destination);
   const direct = isDirect(destination.provider);
   const needsImage = destination.provider === 'instagram' && !draft.imageUrl;

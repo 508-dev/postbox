@@ -365,12 +365,47 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const insert = sql(`INSERT INTO ideas (id, brandId, title, body, source, externalId, expiresAt, createdAt, groupId, angle)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       for (const { brandId, angle } of versions) {
-        const row = { id: randomUUID(), brandId, title, body: content, source, externalId, expiresAt, createdAt: at, groupId, angle };
+        const row = { id: randomUUID(), brandId, title, body: content, source, externalId, expiresAt, createdAt: at, groupId, angle, mainPost: null, brandPost: null, ideaRevision: null };
         await insert.run(row.id, brandId, title, content, source, externalId, expiresAt, at, groupId, angle);
         ideas.push(viewIdea(row, at));
       }
       return { idea: ideas[0], duplicate: false, ...(shared && { ideas }) };
     });
+  }
+
+  // Called inside the same transaction as any accompanying channel drafts.
+  async function editIdea(user, id, edit) {
+    if (user.role !== 'owner' || user.delegated) {
+      throw new HttpError(403, 'forbidden', 'Edit the idea as the owner of this workspace.');
+    }
+    const root = await sql('SELECT * FROM ideas WHERE id = ?').get(id);
+    if (!root) missing();
+    const rows = root.groupId ? await sql('SELECT * FROM ideas WHERE groupId = ?').all(root.groupId) : [root];
+    const at = now();
+    if (rows.some(row => row.source !== null || expired(row, at))) {
+      throw new HttpError(409, 'immutable_idea', 'Imported and expired ideas cannot be edited.');
+    }
+    const title = string(edit?.title, 'title', 160).trim();
+    const body = string(edit.body, 'body', 8000, false);
+    const mainPost = string(edit.mainPost, 'mainPost', 8000, false);
+    if (!Array.isArray(edit.versions) || edit.versions.length !== rows.length) invalid('Include every brand version.');
+    const versions = new Map(edit.versions.map(version => [version?.id, version]));
+    const ideaRevision = randomUUID();
+    const update = sql('UPDATE ideas SET title = ?, body = ?, mainPost = ?, angle = ?, brandPost = ?, ideaRevision = ? WHERE id = ?');
+    const ideas = [];
+    for (const row of rows) {
+      brandFor(user, row.brandId);
+      const version = versions.get(row.id);
+      if (!version) invalid('Unknown or missing idea version.');
+      if (edit.ideaRevision !== row.ideaRevision) {
+        throw new HttpError(409, 'revision_conflict', 'This idea changed. Copy your edits before reopening it.');
+      }
+      const angle = string(version.angle, 'angle', 1000, false).trim() || null;
+      const brandPost = string(version.brandPost, 'brandPost', 8000, false);
+      await update.run(title, body, mainPost, angle, brandPost, ideaRevision, row.id);
+      ideas.push(viewIdea({ ...row, title, body, mainPost, angle, brandPost, ideaRevision }, at));
+    }
+    return ideas;
   }
 
   function createDraft(user, body, batch = false) {
@@ -387,6 +422,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       brandFor(user, root.brandId);
       const at = now();
       if (expired(root, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
+      const ideas = batch && body.ideaEdit !== undefined ? await editIdea(user, rootId, body.ideaEdit) : null;
       const versions = new Map();
       const drafts = [];
       for (const entry of entries) {
@@ -411,7 +447,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         await log(id, 'create', user.name, at);
         drafts.push(await viewDraft(await getDraft(id), user, at, channels));
       }
-      return batch ? { drafts } : { draft: drafts[0] };
+      return batch ? { drafts, ...(ideas && { ideas }) } : { draft: drafts[0] };
     });
   }
 
@@ -744,6 +780,12 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         if (discovery && error.code === 'discovery_failed') operations?.discovery(discovery[1], false, error.denied);
         throw error;
       }
+    }
+    const ideaEdit = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/edit$/.exec(path);
+    if (ideaEdit) {
+      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can edit an idea.');
+      const edit = await readAuthorized(1024 * 1024);
+      return db.transaction(async () => ({ ideas: await editIdea(user, ideaEdit[1], edit) }));
     }
     if (path === '/api/v1/ideas') {
       const result = await createIdea(user, await readAuthorized());

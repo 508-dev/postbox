@@ -823,3 +823,46 @@ test('draft batches span only sibling versions and validate destinations per bra
   const onlySibling = await api('draft-batch', { body: { ideaId: a.id, drafts: [second] }, status: 201 });
   assert.equal(onlySibling.drafts[0].brandId, 'fern');
 });
+
+test('manual idea edits persist across brands and restarts without touching scheduled drafts', async t => {
+  const { api, scheduled, stop, start, idea } = await fixture(t);
+  const { ideas } = await api('ideas', { status: 201, body: {
+    title: 'Weekend', variants: [{ brandId: 'tide' }, { brandId: 'fern' }],
+  } });
+  const [a, b] = ideas;
+  const existing = await scheduled(a);
+  const path = 'ideas/' + a.id + '/edit';
+  const body = { title: 'Sunday studios', body: 'From noon', mainPost: 'See you Sunday.', ideaRevision: null,
+    versions: [{ id: a.id, angle: 'Ferries', brandPost: 'Sail on Sunday.' },
+      { id: b.id, angle: 'Flowers', brandPost: 'Visit the greenhouse.' }] };
+  for (const role of ['agent', 'editor', 'reader']) await api(path, { body, role, status: 403 });
+  for (const patch of [{ title: ' ' }, { versions: body.versions.slice(1) },
+    { versions: [body.versions[0], body.versions[0]] },
+    { versions: [body.versions[0], { ...body.versions[1], angle: 'a'.repeat(1001) }] }]) {
+    await api(path, { body: { ...body, ...patch }, status: 400 });
+  }
+  const batch = { ideaId: a.id, ideaEdit: body, drafts: [{ channel: 'threads', text: 'New copy' }] };
+  await api('draft-batch', { body: batch, role: 'editor', status: 403 });
+  await api('draft-batch', { body: { ...batch, drafts: [{ channel: 'missing', text: 'Rejected' }] }, status: 400 });
+  assert.ok((await api('state')).ideas.every(i => i.title === 'Weekend'));
+  const { ideas: saved } = await api(path, { body });
+  assert.ok(saved.every(i => i.title === body.title && i.mainPost === body.mainPost && i.ideaRevision));
+  await api(path, { body, status: 409 });
+  await api('draft-batch', { body: batch, status: 409 });
+  const { drafts } = await api('draft-batch', { body: { ...batch, ideaEdit: {
+    ...body, ideaRevision: saved[0].ideaRevision, title: 'Updated' } }, status: 201 });
+  assert.equal(drafts.length, 1);
+  await stop();
+  await start();
+  const state = await api('state');
+  assert.deepEqual(state.drafts.find(d => d.id === existing.id), existing);
+  assert.equal(state.drafts.length, 2);
+  assert.equal(state.ideas.find(i => i.id === b.id).brandPost, 'Visit the greenhouse.');
+  const scoped = await api('state', { role: 'editor' });
+  assert.equal(scoped.ideas.length, 1);
+  assert.equal(scoped.ideas[0].angle, 'Ferries');
+  assert.equal(scoped.ideas[0].title, 'Updated');
+  assert.doesNotMatch(JSON.stringify(scoped), /greenhouse|Flowers/);
+  const external = await idea({ source: 'feed', externalId: '123' });
+  await api('ideas/' + external.id + '/edit', { body, status: 409 });
+});

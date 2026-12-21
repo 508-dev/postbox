@@ -10,6 +10,7 @@ const date = value => typeof value === 'string' && Number.isFinite(Date.parse(va
 const day = value => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) && date(value);
 const idea = row => object(row) && uuid(row.id) && label(row.title) && label(row.brandId) &&
   (row.groupId == null || uuid(row.groupId)) &&
+  [row.body, row.mainPost, row.brandPost].every(value => value == null || (typeof value === 'string' && value.length <= 8000)) &&
   (row.angle == null || (typeof row.angle === 'string' && row.angle.length <= 1000)) &&
   (row.expiresAt === null || date(row.expiresAt));
 const draft = row => object(row) && uuid(row.id) && uuid(row.ideaId) && label(row.brandId) &&
