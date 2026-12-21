@@ -74,6 +74,10 @@ try {
     await page.screenshot({ path: 'docs/images/setup-token.png', mask: [page.locator('#setup-token')], maskColor: '#dcd4c8' });
   }
   assert.ok(await page.isDisabled('#setup-finish'));
+  const loginEmail = 'owner@example.test';
+  const password = randomUUID();
+  await fill('#setup-email', loginEmail);
+  await fill('#setup-password', password);
   await page.check('#setup-saved');
   await click('#setup-finish');
   await wait('#setup-skip');
@@ -92,6 +96,12 @@ try {
   compose('restart', 'app');
   await ready();
   await page.goto(appUrl());
+  await fill('#email', loginEmail);
+  await fill('#password', password);
+  await click('#email-form button');
+  await wait('#first-brand');
+  await click('#sign-out');
+  await click('#use-token');
   await fill('#token', owner);
   await click('#signin-form button');
   await wait('#first-brand');

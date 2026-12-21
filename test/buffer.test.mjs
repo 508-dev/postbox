@@ -286,3 +286,17 @@ test('weighted links affect preflight while the original draft text is sent', as
   })).status, 'rejected');
   assert.equal(calls, 1);
 });
+
+test('Buffer organization discovery selects only names and IDs and rejects incomplete replies', async () => {
+  const lookup = payload => discoverTargets({ provider: 'buffer', token: 'fictional-buffer', organizations: true,
+    fetchImpl: async (url, request) => {
+      assert.equal(url, 'https://api.buffer.com');
+      assert.equal(request.redirect, 'error');
+      assert.match(JSON.parse(request.body).query, /account \{ organizations \{ id name \} \}/);
+      return Response.json(payload);
+    } });
+  const data = { account: { organizations: [{ id: 'bay', name: ' Bay Club ', extra: 'private' }] } };
+  assert.deepEqual(await lookup({ data }), [{ id: 'bay', name: 'Bay Club' }]);
+  await assert.rejects(lookup({ data, errors: [{ message: 'partial' }] }));
+  await assert.rejects(lookup({ data: { account: null } }));
+});

@@ -45,9 +45,20 @@ function discoveryError() {
   return new Error('Provider did not return a valid destination list.');
 }
 
-export async function discoverTargets({ provider, token, remoteId, fetchImpl = globalThis.fetch } = {}) {
+export async function discoverTargets({ provider, token, remoteId, organizations = false, fetchImpl = globalThis.fetch } = {}) {
   try {
     if (typeof token !== 'string' || !token.trim()) throw discoveryError();
+    if (provider === 'buffer' && organizations) {
+      const payload = await discoverJson(fetchImpl, BUFFER_URL,
+        bufferRequest(token, 'query Organizations { account { organizations { id name } } }', {}));
+      const rows = payload.data?.account?.organizations;
+      if (payload.errors || !Array.isArray(rows)) throw discoveryError();
+      return rows.map(({ id, name }) => {
+        if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || typeof name !== 'string' ||
+          !name.trim() || name.includes(token) || id.includes(token)) throw discoveryError();
+        return { id, name: name.trim() };
+      });
+    }
     if (provider === 'buffer' && typeof remoteId === 'string' && remoteId.trim()) {
       const options = bufferRequest(token, FIND_CHANNELS, {
         input: { organizationId: remoteId, filter: { isLocked: false } },

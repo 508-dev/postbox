@@ -19,6 +19,8 @@ export function provision(config, name, role, brandIds) {
 
 const label = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 80 && !value.includes('\0');
 export const isInstanceId = label;
+export const validEmail = value => typeof value === 'string' && value.length <= 254 &&
+  value === value.toLowerCase() && /^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+\.[^\s@\p{Cc}]+$/u.test(value);
 
 export function validate(config) {
   const check = (valid, message) => {
@@ -51,6 +53,7 @@ export function validate(config) {
   check(Array.isArray(config.users) && config.users.filter(u => u.role === 'owner').length === 1,
     'Configure exactly one owner');
   const names = new Set();
+  const emails = new Set();
   const hashes = new Set();
   for (const user of config.users) {
     check(slug(user.name) && !names.has(user.name), 'Use a unique lowercase user slug');
@@ -59,6 +62,16 @@ export function validate(config) {
     check(['owner', 'editor', 'agent', 'reader'].includes(user.role), 'Unknown role');
     check(Array.isArray(user.brandIds) && (user.role === 'owner' || user.brandIds.length)
       && user.brandIds.every(id => ids.has(id)), 'Invalid brand scope');
+    if (user.login !== undefined) {
+      const login = user.login;
+      check(['editor', 'owner'].includes(user.role) && validEmail(login?.email) && !emails.has(login.email),
+        'Invalid or duplicate sign-in email');
+      const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+      check(login.inviteHash !== undefined
+        ? user.role === 'editor' && digest(login.inviteHash) && Number.isSafeInteger(login.expiresAt) && !login.digest
+        : digest(login.digest) && digest(login.salt), 'Invalid sign-in credentials');
+      emails.add(login.email);
+    }
     names.add(user.name);
     hashes.add(user.tokenHash);
   }
