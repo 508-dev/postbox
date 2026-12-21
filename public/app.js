@@ -948,7 +948,12 @@ function openAdaptation(idea, groups, previous) {
       await write('/draft-batch', { ideaId: idea.id, drafts }, () => {
         const message = 'Saved ' + drafts.length + (drafts.length === 1 ? ' draft.' : ' drafts.');
         const remaining = guard.afterSave();
-        if (remaining) {
+        if (remaining && !canComposeBatch()) {
+          // The source accepted the save but no longer offers batch drafting.
+          guard.showRecovery(message);
+          assistantGuard = guard;
+          updateGuard();
+        } else if (remaining) {
           openAdaptation(idea, groups, { ...remaining, message });
         } else {
           get('drawer').close();

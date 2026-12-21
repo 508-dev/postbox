@@ -411,12 +411,47 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     }
   }
 
+  function showRecovery(message) {
+    const recovery = node('section', null, 'adapt adapt-recovery');
+    const summary = node('p', message + ' ' + workspace +
+      ' no longer supports batch saves. Copy your skipped drafts and notes before closing.', 'notice');
+    summary.setAttribute('role', 'status');
+    recovery.append(summary);
+    const grid = node('div', null, 'adapt-grid');
+    function showText(parent, label, value) {
+      if (!value) return;
+      const caption = node('label', label);
+      const text = node('textarea');
+      text.readOnly = true;
+      text.value = value;
+      caption.append(text);
+      parent.append(caption);
+    }
+    for (const row of rows) {
+      const card = node('section', null, 'adapt-card');
+      const saved = row.saved || row.check.checked;
+      card.append(brandIdentity(row.section.brand), node('h3', destinationLabel(row.destination)),
+        node('strong', saved ? 'Saved' : 'Skipped'));
+      showText(card, 'Draft copy', row.copy.value);
+      if (!saved) {
+        showText(card, 'Generation note', row.note.value);
+        showText(card, 'Brand angle', row.section.angle.value);
+      }
+      grid.append(card);
+    }
+    recovery.append(grid);
+    showText(recovery, 'Main post', main.value);
+    form.replaceWith(recovery);
+    summary.tabIndex = -1;
+    summary.focus();
+  }
+
   groups.forEach(addSection);
   form.addEventListener('input', sync);
   form.addEventListener('change', sync);
   sync();
   return {
-    isPending: () => pending, isDirty: changed,
+    isPending: () => pending, isDirty: changed, showRecovery,
     drafts: () => !pending && !save.disabled ? selected().map(r => ({
       ideaId: r.section.version.id, channel: r.destination.id, text: r.copy.value,
     })) : null,

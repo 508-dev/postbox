@@ -1032,6 +1032,37 @@ test('pair workspaces, schedule across a shared brand slug, revoke and unlink', 
   assert.match(await page.innerText('.history'), /Alex via River House/);
   await capture('workspaces-scheduled');
   await page.click('#close-drawer');
+
+  // The receipt is authoritative even if the source rolls back before the next read.
+  await page.click('#new-idea');
+  await page.fill('#idea-title', 'Weekend service update');
+  await page.click('#drawer-form button.primary');
+  await page.fill('#main-post', 'Extra crossings on Saturday.');
+  await page.fill('#variant-0', 'We added a Saturday crossing.');
+  await page.fill('#variant-1', 'Catch an extra ferry this Saturday!');
+  await page.fill('#adjust-1', 'Mention the new stop.');
+  await page.getByRole('switch', { name: /Include Tide Atlas.*Threads/ }).uncheck();
+  await page.route('**/workspaces/*/state', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    delete json.user.canBatch;
+    await route.fulfill({ response, json });
+  }, { times: 1 });
+  await page.click('#save-variants');
+  await page.getByText(/Saved 1 draft.*no longer supports batch saves/).waitFor();
+  assert.match(await page.locator('.adapt-card').first().innerText(), /Saved/);
+  assert.equal(await page.locator('#drawer-form form').count(), 0);
+  assert.equal(await page.getByLabel('Draft copy').last().inputValue(), 'Catch an extra ferry this Saturday!');
+  assert.equal(await page.getByLabel('Generation note').inputValue(), 'Mention the new stop.');
+  await capture('remote-recovery');
+  const discard = page.waitForEvent('dialog').then(dialog => dialog.dismiss());
+  await page.keyboard.press('Escape');
+  await discard;
+  assert.ok(await page.isVisible('#drawer[open]'));
+  page.once('dialog', dialog => dialog.accept());
+  await page.click('#close-drawer');
+  await page.locator('#drawer-form .adapt').waitFor({ state: 'detached' });
+  assert.equal(mutations.filter(name => name === 'draft-batch').length, 3);
   await select('All workspaces');
   assert.equal(await page.locator('#brand-filter option').filter({ hasText: 'Tide Atlas' }).count(), 2);
   assert.ok(await page.isDisabled('#new-idea'));
