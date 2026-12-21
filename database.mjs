@@ -6,9 +6,10 @@ export class StorageError extends Error {
 }
 
 const nativeDraftColumns = ['imageUrl', 'postId'];
-const additions = { ideas: ['groupId', 'angle'], drafts: nativeDraftColumns };
+const ideaColumns = ['groupId', 'angle', 'mainPost', 'brandPost', 'ideaRevision'];
+const additions = { ideas: ideaColumns, drafts: nativeDraftColumns };
 const tables = {
-  ideas: 'id brandId title body source externalId expiresAt createdAt groupId angle',
+  ideas: `id brandId title body source externalId expiresAt createdAt ${ideaColumns.join(' ')}`,
   drafts: `id ideaId channel text status version scheduledAt updatedAt bufferId note ${nativeDraftColumns.join(' ')}`,
   activity: 'id draftId action actor at',
   accounts: 'id name provider plan remoteId archived targets',
@@ -26,7 +27,7 @@ function schema(postgres) {
       ${order}
       id TEXT PRIMARY KEY, brandId TEXT NOT NULL, title TEXT NOT NULL, body TEXT,
       source TEXT, externalId TEXT, expiresAt TEXT, createdAt TEXT NOT NULL,
-      groupId TEXT, angle TEXT,
+      groupId TEXT, angle TEXT, mainPost TEXT, brandPost TEXT, ideaRevision TEXT,
       UNIQUE (brandId, source, externalId)
     );
     CREATE TABLE IF NOT EXISTS drafts (

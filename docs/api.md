@@ -89,9 +89,13 @@ For a single brand, `POST /api/v1/ideas` requires a title (160 characters maximu
 
 `POST /api/v1/drafts` accepts `{"ideaId":"…","channel":"threads","text":"…"}` and returns `{draft}` (201). Use a destination ID from the idea brand's `channels` in state. Built-ins retain `instagram`, `threads`, `facebook_page`, `linkedin`, `facebook_group`, `reddit`, and `email`. Multiple independent variants are allowed. Only external idea intake deduplicates by key. Check state before repeating draft creation after a lost response.
 
+## Edit an idea
+
+The local owner can send `POST /api/v1/ideas/{id}/edit` for a manual, unexpired idea. Send `{"ideaRevision":null,"title":"Island weekend","body":"Studios open at noon","mainPost":"Join us on Sunday.","versions":[{"id":"…","angle":"Day trip","brandPost":"Catch the morning ferry."}]}`. Include every version in the idea group once. Use the current `ideaRevision` from state, initially null. A stale revision returns 409. The response contains `ideas` with a new shared revision. Title, body and mainPost apply to every version. Each angle (1,000 characters) and brandPost (8,000 characters) belongs to its own brand. Use empty strings to clear optional text. No channel drafts change.
+
 ## Save a batch of drafts
 
-Local owners and human delegates with **Draft** permission can save reviewed copies in one transaction with `POST /api/v1/draft-batch` and `{"ideaId":"…","drafts":[{"channel":"…","text":"…"}]}`. Supply 1–32 entries, up to 8,000 characters per draft and 1 MiB total. Each entry defaults to the top-level idea. Set an entry’s optional `ideaId` to another accessible version with the same nonempty `groupId` to include that brand. Each destination must be active for its version and appear only once per version. The same network can appear across brands. Returns `{drafts}` (201). An invalid entry rolls back the batch. This creates drafts only. Check state before repeating an unconfirmed save.
+Local owners and human delegates with **Draft** permission can save reviewed copies in one transaction with `POST /api/v1/draft-batch` and `{"ideaId":"…","drafts":[{"channel":"…","text":"…"}]}`. Supply 1–32 entries, up to 8,000 characters per draft and 1 MiB total. Each entry defaults to the top-level idea. Set an entry’s optional `ideaId` to another accessible version with the same nonempty `groupId` to include that brand. Each destination must be active for its version and appear only once per version. The same network can appear across brands. Returns `{drafts}` (201). An invalid entry rolls back the batch. The local owner may include the [idea edit](#edit-an-idea) as `ideaEdit` in the batch to commit both atomically. In that case the response also includes `ideas`. No drafts are approved or scheduled. Check state before repeating an unconfirmed save.
 
 ## Manage destinations
 

@@ -375,7 +375,7 @@ input[aria-invalid=true] { border-color: #aa452a; }
 .adapt-settings { padding-top: .35rem; overflow-wrap: anywhere; }
 .adapt-settings select { margin-top: .45rem; }
 .adapt-settings p { margin: .65rem 0 .9rem; }
-.adapt-settings #adapt-preview { min-width: 12rem; }
+.adapt-settings #generate-brand-posts { min-width: 12rem; }
 .adapt-overview { margin: 1rem 0 .75rem; }
 .adapt-overview h3 { margin-right: 0; }
 .adapt-overview .subtle { margin-right: auto; }
@@ -438,4 +438,31 @@ input[aria-invalid=true] { border-color: #aa452a; }
   .adapt-strip .brand-identity, .adapt-brand > .adapt-line .brand-identity { width: 100%; }
   .adapt-brand .adapt-angle { height: 5rem; }
   .adapt-footer { font-size: .8rem; margin: 0; padding-inline: .25rem; }
+}
+
+.original-idea { margin-bottom: 1rem; }
+.original-idea summary { width: fit-content; font-weight: 650; color: var(--accent); cursor: pointer; }
+.original-idea[open] { padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); }
+.original-idea label, .brand-post label { display: block; margin: .7rem 0 .3rem; font-size: .87rem; font-weight: 600; }
+.original-idea :is(textarea,input), .brand-post textarea { width: 100%; line-height: 1.45; field-sizing: content; max-height: 18rem; }
+.brand-directions { font-size: .9rem; margin: 0; }
+.adapt-overview { scroll-margin-top: 6rem; }
+.adapt-overview .subtle { flex: 1 1 18rem; }
+.brand-post p[role=status] { color: #8b2f16; }
+.brand-post { min-width: 0; padding: .95rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .85rem; }
+.brand-post .brand-identity { font-size: 1rem; color: var(--ink); font-weight: 650; overflow-wrap: anywhere; }
+.brand-post textarea { min-height: 5.5rem; }
+.brand-post .adapt-angle { min-height: 3.4rem; }
+.brand-post p:empty { display: none; }
+.adapt-footer > div:first-child { margin-right: auto; }
+.adapt-footer .idea-feedback { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.adapt-footer .idea-feedback:empty { display: none; }
+.adapt-footer button { flex-shrink: 0; }
+@media (max-width: 780px) {
+  .brand-posts { grid-template-columns: minmax(0, 1fr); }
+  .adapt-footer { flex-wrap: wrap; gap: .45rem; }
+  .adapt-footer > div:first-child { width: 100%; }
+  .adapt-footer .idea-feedback { flex-basis: 100%; }
+  .adapt-footer button { flex: 1; padding-inline: .4rem; }
+  .compose-stage #drawer-form :is(textarea,input,button,select,summary) { scroll-margin-bottom: 10rem; }
 }
