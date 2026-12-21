@@ -330,7 +330,16 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   }
 
   function createIdea(user, body) {
-    const brand = brandFor(user, body.brandId);
+    const shared = body.variants !== undefined;
+    if (shared && (!Array.isArray(body.variants) || !body.variants.length || body.brandId !== undefined ||
+        body.source != null || body.externalId != null || body.angle != null)) {
+      invalid('Provide brand versions for a manual idea, or a single brandId.');
+    }
+    const versions = (shared ? body.variants : [body]).map(version => ({
+      brandId: brandFor(user, version?.brandId).id,
+      angle: version.angle == null ? null : string(version.angle, 'angle', 1000, false).trim() || null,
+    }));
+    if (new Set(versions.map(v => v.brandId)).size !== versions.length) invalid('Choose each brand only once.');
     const title = string(body.title, 'title', 160);
     const content = body.body == null ? null : string(body.body, 'body', 8000, false);
     const source = body.source == null ? null : string(body.source, 'source', 160);
@@ -341,13 +350,19 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const at = now();
       if (source !== null) {
         const existing = await sql('SELECT * FROM ideas WHERE brandId = ? AND source = ? AND externalId = ?')
-          .get(brand.id, source, externalId);
+          .get(versions[0].brandId, source, externalId);
         if (existing) return { idea: viewIdea(existing, at), duplicate: true };
       }
-      const row = { id: randomUUID(), brandId: brand.id, title, body: content, source, externalId, expiresAt, createdAt: at };
-      await sql('INSERT INTO ideas (id, brandId, title, body, source, externalId, expiresAt, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(row.id, brand.id, title, content, source, externalId, expiresAt, at);
-      return { idea: viewIdea(row, at), duplicate: false };
+      const groupId = versions.length > 1 ? randomUUID() : null;
+      const ideas = [];
+      const insert = sql(`INSERT INTO ideas (id, brandId, title, body, source, externalId, expiresAt, createdAt, groupId, angle)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const { brandId, angle } of versions) {
+        const row = { id: randomUUID(), brandId, title, body: content, source, externalId, expiresAt, createdAt: at, groupId, angle };
+        await insert.run(row.id, brandId, title, content, source, externalId, expiresAt, at, groupId, angle);
+        ideas.push(viewIdea(row, at));
+      }
+      return { idea: ideas[0], duplicate: false, ...(shared && { ideas }) };
     });
   }
 

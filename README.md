@@ -58,6 +58,8 @@ Open [Postbox](http://127.0.0.1:3080). Choose **Set up owner login** and enter t
 3. [Schedule in the brand’s timezone](docs/images/schedule-local.png). The preview shows the corresponding UTC time. If the clocks go back, choose the earlier or later occurrence. Postbox rejects skipped times.
 4. Copy the text into the channel's own tools. After passing it on, confirm manual handoff. [The recorded handoff and activity](docs/images/handoff.png) show who handled it. Copying alone leaves the status unchanged.
 
+In [New idea](docs/images/idea-desktop.png), select brands in one workspace and write a shared brief. Give each brand its own optional angle. Only the shared title and brief go to everyone selected. Use the [brand switcher](docs/images/idea-variants.png) on the saved idea to write separate drafts. Each draft has its own approval and schedule. The [mobile editor](docs/images/idea-mobile.png) keeps Save in reach as you scroll.
+
 Use **Previous week**, **Today** and **Next week** to browse. An open slot means a brand has no qualifying item that day. Start an idea there to prefill the brand and suggest that date when scheduling in the same session. Select a reminder to filter the draft queue and **Clear filter** to see all variants.
 
 A schedule is a reminder. Nothing is sent automatically. With direct publishing enabled, the owner can explicitly publish approved posts. Email stays manual. Reminders live in the dashboard. Each brand has its own rolling seven days, which can span eight dates in the combined view. [See the phone layout](docs/images/mobile.png).

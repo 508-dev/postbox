@@ -507,3 +507,17 @@ test('damaged storage leaves local drafts usable but blocks delegated access and
     assert.equal((await remote(hub, link)('state')).instanceId, source.instanceId);
   }
 });
+
+test('shared idea versions stay within one delegated workspace and its grant', async t => {
+  const { hub, invite, connect, source } = await fixture(t);
+  const { code } = await invite(['draft'], { body: {
+    name: grantName, brandIds: ['studio', 'hidden'], permissions: ['draft'],
+  } });
+  const api = remote(hub, (await connect(code)).link);
+  const variants = [{ brandId: 'studio', angle: 'Weekend' }, { brandId: 'hidden', angle: 'Midweek' }];
+  await api('ideas', { status: 403, body: { title: 'Trip', variants: [...variants, { brandId: 'hub' }] } });
+  assert.equal((await source.api('state')).ideas.length, 0);
+  const { ideas } = await api('ideas', { status: 201, body: { title: 'Trip', variants } });
+  assert.deepEqual(ideas.map(({ brandId, angle }) => ({ brandId, angle })), variants);
+  assert.equal((await api('state')).ideas.filter(i => i.groupId === ideas[0].groupId).length, 2);
+});

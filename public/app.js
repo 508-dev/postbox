@@ -504,16 +504,24 @@ function render() {
   get('settings').textContent = owner ? 'Settings' : 'Account';
   get('system-health').hidden = !owner || state.outstandingAlerts === undefined;
   if (owner) healthCount(state.outstandingAlerts);
-  get('idea-count').textContent = ideas.length;
+  const groups = new Map();
+  for (const idea of ideas) {
+    const key = idea.groupId ?? idea.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(idea);
+  }
+  get('idea-count').textContent = groups.size;
   renderAgenda(ctx);
   for (const gap of agenda.querySelectorAll('.gap')) {
     const target = targets.get('brands:' + gap.dataset.focusKey.slice('gap:0000-00-00:'.length));
     if (combined ? !target || (target.workspace && !mayCreate(target.snapshot)) : !canCreate) gap.remove();
   }
-  get('ideas').replaceChildren(...ideas.map((idea) => {
+  get('ideas').replaceChildren(...[...groups.values()].map((versions) => {
+    const idea = versions[0];
     const card = button('', () => combined ? openWorkspaceItem('ideas', idea.id) : openIdea(idea.id), 'card');
     card.dataset.focusKey = 'idea:' + idea.id;
-    card.append(node('span', idea.title, 'card-title'), brandIdentity(brandFor(idea.brandId), idea.source));
+    card.append(node('span', idea.title, 'card-title'));
+    for (const version of versions) card.append(brandIdentity(brandFor(version.brandId), version.source));
     if (idea.expired) card.append(badge('Expired', 'attention'));
     return card;
   }));
@@ -598,6 +606,7 @@ function showPanel(type, id, title) {
   get('drawer-object').replaceChildren();
   get('drawer-form').replaceChildren();
   const drawer = get('drawer');
+  drawer.classList.toggle('idea-stage', type === 'new-idea');
   if (!drawer.open) drawer.showModal();
   drawer.scrollTop = 0;
   heading.focus({ preventScroll: true });
@@ -724,30 +733,68 @@ function openNewIdea(brandId = state.brands.find((brand) => inView(brand, get('b
   if (reading || workspaceView === combinedView || (workspaceView !== localView && !mayCreate(state))) return;
   if (!showPanel('new-idea', null, 'New idea')) return;
   const { form, finish } = makeForm('Save idea', () => {
-    write('/ideas', { brandId: brand.value, title: title.value.trim(), body: body.value }, ({ idea }) => {
-      const filter = get('brand-filter');
-      if (!inView(brandFor(idea.brandId), filter.value)) {
-        filter.value = idea.brandId;
-        render();
-      }
+    const variants = choices.filter(c => c.check.checked).map(c => ({ brandId: c.id, angle: c.angle.value.trim() }));
+    if (!variants.length || writing) return;
+    if (!title.value.trim()) return drawerError('Give your idea a title.');
+    const scope = variants.length === 1 && !variants[0].angle ? { brandId: variants[0].brandId } : { variants };
+    write('/ideas', { ...scope, title: title.value.trim(), body: body.value }, ({ idea }) => {
       openIdea(idea.id, false);
     }, ({ idea }) => {
       if (date && idea.brandId === brandId) workspaceGaps.set(workspaceKey(workspaceView, idea.id), date);
     });
   });
-  const brand = field(form, 'idea-brand', 'Brand', node('select'));
-  options(brand, state.brands.map(({ id, name }) => [id, name]), brandId);
-  const title = textField(form, 'idea-title', 'Title', 160);
-  const body = textField(form, 'idea-body', 'Brief (optional)', 8000, { multiline: true, required: false });
-  if (date) {
-    const hint = node('p', '', 'subtle');
-    hint.textContent = 'Planning for ' + dateLabel(date, { weekday: 'long', month: 'long', day: 'numeric' }) + '.';
-    const update = () => { hint.hidden = brand.value !== brandId; };
-    form.prepend(hint);
-    brand.addEventListener('change', update);
-    update();
-  }
+  const brief = node('section', null, 'idea-brief');
+  brief.append(node('h3', 'Shared brief'), node('p', 'Every selected brand gets this title and brief.', 'subtle'));
+  const title = textField(brief, 'idea-title', 'Title', 160);
+  title.placeholder = 'What’s the idea?';
+  const body = textField(brief, 'idea-body', 'Brief (optional)', 8000, { multiline: true, required: false });
+  body.placeholder = 'Collect the story, key facts and links here…';
+  const brands = node('fieldset', null, 'idea-brands');
+  brands.append(node('legend', 'Brands'), node('p', 'Choose one or more. Each angle stays with its brand.', 'subtle'));
+  const ordered = [...state.brands].sort((a, b) => Number(b.id === brandId) - Number(a.id === brandId));
+  const choices = ordered.map(brand => {
+    const row = node('div', null, 'idea-choice');
+    const label = node('label');
+    const check = node('input');
+    check.type = 'checkbox';
+    check.name = 'brand';
+    check.value = brand.id;
+    check.checked = brand.id === brandId;
+    label.append(check, brandIdentity(brand));
+    row.append(label);
+    const detail = node('div');
+    const angle = textField(detail, 'angle-' + brand.id, 'Angle (optional)', 1000, { multiline: true, required: false });
+    angle.setAttribute('aria-label', brand.name + ' angle (optional)');
+    angle.placeholder = 'What matters to this audience?';
+    detail.hidden = !check.checked;
+    row.append(detail);
+    brands.append(row);
+    check.addEventListener('change', () => {
+      if (!check.checked && angle.value.trim() && !window.confirm('Leave out ' + brand.name + ' and its angle when saving?')) {
+        check.checked = true;
+      }
+      detail.hidden = !check.checked;
+      update();
+    });
+    return { check, angle, id: brand.id };
+  });
+  form.append(brief, brands);
   finish();
+  const save = form.querySelector('.primary');
+  const footer = node('div', null, 'idea-footer');
+  const status = node('span', '', 'subtle');
+  status.setAttribute('role', 'status');
+  footer.append(status, save);
+  form.append(footer);
+  function update() {
+    const count = choices.filter(c => c.check.checked).length;
+    save.disabled = !count || writing;
+    save.textContent = count > 1 ? 'Save for ' + count + ' brands' : 'Save idea';
+    status.textContent = count ? 'Drafts and approvals stay separate.' : 'Select at least one brand.';
+    if (date && choices[0].check.checked) status.textContent = 'Planning for ' +
+      dateLabel(date, { weekday: 'long', month: 'long', day: 'numeric' }) + ' · ' + ordered[0].name;
+  }
+  update();
   focusForm(title);
 }
 
@@ -792,8 +839,30 @@ function openIdea(id, focusComposer = true) {
   const idea = state.ideas.find((item) => item.id === id);
   if (!idea || !showPanel('idea', id, idea.title)) return;
   const context = get('drawer-object');
-  context.append(brandIdentity(brandFor(idea.brandId)));
+  const filter = get('brand-filter');
+  if (!inView(brandFor(idea.brandId), filter.value)) {
+    filter.value = idea.brandId;
+    render();
+  }
+  const siblings = idea.groupId ? state.ideas.filter(item => item.groupId === idea.groupId) : [];
+  if (siblings.length > 1) {
+    const versions = node('div', null, 'idea-versions');
+    for (const version of siblings) {
+      const tab = button('', () => {
+        if (!writing && version.id !== id) openIdea(version.id, false);
+      });
+      tab.append(brandIdentity(brandFor(version.brandId)));
+      tab.setAttribute('aria-pressed', String(version.id === id));
+      versions.append(tab);
+    }
+    context.append(node('strong', 'Brand version'), versions);
+  } else context.append(brandIdentity(brandFor(idea.brandId)));
   if (idea.body) context.append(node('p', idea.body, 'prose'));
+  if (idea.angle) {
+    const angle = node('div', null, 'idea-angle');
+    angle.append(node('strong', brandFor(idea.brandId).name + ' angle'), node('p', idea.angle, 'prose'));
+    context.append(angle);
+  }
   if (idea.expiresAt) context.append(node('p', (idea.expired ? 'Expired ' : 'Expires ') + displayTime(idea.expiresAt, brandFor(idea.brandId).timezone), 'subtle'));
   if (idea.expired || (workspaceView !== localView && !mayCreate(state))) return;
   const destinations = brandFor(idea.brandId).channels.filter(configured);
@@ -2329,7 +2398,7 @@ get('drawer').addEventListener('cancel', (event) => {
 });
 get('drawer').addEventListener('close', () => {
   if (get('drawer').open) return;
-  get('drawer').classList.remove('first-brand');
+  get('drawer').classList.remove('first-brand', 'idea-stage');
   clearFormGuard();
   panel = undefined;
   // Drop file inputs, image previews and credential fields as soon as the panel closes.

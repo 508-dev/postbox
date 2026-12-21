@@ -751,3 +751,31 @@ test('only new milestones reach the project after explicit opt-in', async t => {
   assert.equal(JSON.parse(requests[0].body).event, 'draft_created');
   assert.doesNotMatch(requests[0].body, /fictional|tide|threads/);
 });
+
+test('manual idea versions are all-or-nothing, independently scoped and durable', async t => {
+  const { api, start, stop, approved } = await fixture(t);
+  const tide = { brandId: 'tide', angle: 'Sailing times' };
+  const fern = { brandId: 'fern', angle: 'Seasonal flowers' };
+  const body = { title: 'Island weekend', body: 'A shared trip', variants: [tide, fern] };
+  await api('ideas', { body, role: 'editor', status: 404 });
+  for (const fields of [{ variants: [] }, { variants: [tide, tide] }, { brandId: 'fern' },
+    { source: 'external', externalId: 'event' }, { variants: [tide, { ...fern, angle: 'x'.repeat(1001) }] }]) {
+    await api('ideas', { body: { ...body, ...fields }, status: 400 });
+  }
+  assert.equal((await api('state')).ideas.length, 0);
+  const { idea, ideas } = await api('ideas', { body, status: 201 });
+  assert.deepEqual(ideas[0], idea);
+  assert.ok(idea.groupId);
+  assert.equal(ideas[1].groupId, idea.groupId);
+  assert.notEqual(ideas[1].id, idea.id);
+  await approved(idea);
+  await stop();
+  await start();
+  const scoped = await api('state', { role: 'editor' });
+  assert.deepEqual(scoped.ideas, [idea]);
+  assert.equal(idea.angle, tide.angle);
+  assert.ok(!JSON.stringify(scoped).includes(fern.angle));
+  const snapshot = await api('state');
+  assert.equal(snapshot.ideas.find(i => i.brandId === 'fern').angle, fern.angle);
+  assert.deepEqual(snapshot.drafts.map(d => d.ideaId), [idea.id]);
+});

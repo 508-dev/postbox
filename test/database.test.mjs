@@ -64,13 +64,14 @@ test('SQLite migrates legacy drafts in place and preserves native fields across 
   const legacy = await openDatabase({ dbPath, instanceId });
   try {
     await seed(legacy);
-    await legacy.exec('ALTER TABLE drafts DROP COLUMN imageUrl; ALTER TABLE drafts DROP COLUMN postId;');
+    await legacy.exec('ALTER TABLE ideas DROP COLUMN groupId; ALTER TABLE ideas DROP COLUMN angle; ALTER TABLE drafts DROP COLUMN imageUrl; ALTER TABLE drafts DROP COLUMN postId;');
   } finally {
     await legacy.close();
   }
 
   const migrated = await openDatabase({ dbPath, instanceId });
   try {
+    assert.deepEqual({ ...await migrated.prepare('SELECT groupId, angle FROM ideas LIMIT 1').get() }, { groupId: null, angle: null });
     const draft = await migrated.prepare('SELECT * FROM drafts WHERE id = ?').get('draft-1');
     assert.equal(draft.text, 'Example');
     assert.equal(draft.version, 1);
@@ -102,7 +103,7 @@ test('PostgreSQL imports SQLite offline, preserves ordering and enforces session
     await seed(sqlite);
     await sqlite.prepare('UPDATE drafts SET imageUrl = ? WHERE id = ?')
       .run('https://example.invalid/sample.jpg', 'draft-1');
-    await sqlite.exec('ALTER TABLE drafts DROP COLUMN postId');
+    await sqlite.exec('ALTER TABLE drafts DROP COLUMN postId; ALTER TABLE ideas DROP COLUMN groupId; ALTER TABLE ideas DROP COLUMN angle');
   } finally {
     await sqlite.close();
   }
@@ -115,6 +116,7 @@ test('PostgreSQL imports SQLite offline, preserves ordering and enforces session
     name: StorageError.name, message: /session is already in use/,
   });
   await verifyQueries(db);
+  assert.deepEqual(await db.prepare('SELECT groupId, angle FROM ideas LIMIT 1').get(), { groupId: null, angle: null });
   const draft = await db.prepare('SELECT * FROM drafts WHERE id = ?').get('draft-1');
   assert.equal(draft.imageUrl, 'https://example.invalid/sample.jpg');
   assert.equal(draft.postId, null);
