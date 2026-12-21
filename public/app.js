@@ -565,17 +565,20 @@ function drawerError(message) {
   if (message) error.scrollIntoView({ block: 'center' });
 }
 
+// Only the active settings form participates in discard prompts. A suspended
+// composer still protects the whole page from accidental reloads.
+let channelComposer;
 function hasEdits() {
   return formIsDirty?.() || assistantGuard?.isDirty() || assistantGuard?.isPending();
 }
 
 function updateGuard() {
-  if (writing || hasEdits()) window.addEventListener('beforeunload', warnBeforeUnload);
+  if (writing || hasEdits() || channelComposer?.snapshot.changed) window.addEventListener('beforeunload', warnBeforeUnload);
   else window.removeEventListener('beforeunload', warnBeforeUnload);
 }
 
 function warnBeforeUnload(event) {
-  if (!writing && !hasEdits()) return;
+  if (!writing && !hasEdits() && !channelComposer?.snapshot.changed) return;
   event.preventDefault();
   event.returnValue = true;
 }
@@ -625,6 +628,9 @@ function showPanel(type, id, title) {
   get('drawer-object').replaceChildren();
   get('drawer-form').replaceChildren();
   const drawer = get('drawer');
+  const close = get('close-drawer');
+  close.textContent = channelComposer ? 'Back to post' : '×';
+  close.setAttribute('aria-label', channelComposer ? 'Back to post' : 'Close panel');
   drawer.classList.toggle('idea-stage', type === 'new-idea');
   drawer.classList.toggle('compose-stage', type === 'adapt');
   if (!drawer.open) drawer.showModal();
@@ -728,6 +734,13 @@ async function write(path, payload, onSuccess, onSaved) {
         // Keep skipped edits available even if a confirmed save is followed by a failed read.
         onSuccess(result);
         notice('Drafts saved. Refresh the queue when you finish editing.');
+      } else if (channelComposer && workspace === localView && dialog.open) {
+        drawerError('Saved. Refresh channels before returning to your post.');
+        get('drawer-object').prepend(button('Refresh channels', async () => {
+          if (reading || writing) return;
+          try { await refresh(); if (channelComposer && dialog.open) manageChannels(); }
+          catch { drawerError('Could not refresh channels. Try again.'); }
+        }));
       } else if (handoffMessage && workspace === localView) {
         state.drafts = state.drafts.map((draft) => draft.id === result.draft.id ? result.draft : draft);
         render();
@@ -982,7 +995,12 @@ function openAdaptation(idea, groups, previous) {
     form, save, idea, groups, previous,
     single: () => openIdea(idea.id, false, true),
     workspace: link?.name,
-    chooseChannels: !link ? brandId => manageChannels('', brandId) : null,
+    chooseChannels: !link ? (brandId, snapshot) => {
+      if (reading || writing || panel !== current || token == null) return;
+      channelComposer = { idea, groups, brandId, snapshot, scroll: get('drawer').scrollTop };
+      clearFormGuard();
+      manageChannels('', brandId);
+    } : null,
     saveIdea: !link && !idea.source ? async edit => {
       const result = await api('/ideas/' + idea.id + '/edit', edit);
       if (current === panel && workspaceView === current.workspace && get('drawer').open) {
@@ -1476,11 +1494,13 @@ function connectionCount(account) {
   return account.targets.length + ' found in Buffer · ' + accountCapacity(account);
 }
 
-function manageChannels(message = '', brandId, firstAccount, background = false) {
+function manageChannels(message = '', brandId = channelComposer?.brandId, firstAccount, background = false) {
   if (workspaceView !== localView || state?.user.role !== 'owner') return;
   if (!showPanel('channels', null, 'Channels')) return;
   const context = get('drawer-object');
   const actions = node('div', null, 'actions');
+  if (channelComposer) context.append(node('p', 'Choose channels for ' + brandFor(brandId).name +
+    '. Your unsaved post is waiting here. Select Back to post when you’re done.', 'notice'));
   const addDestination = button('Add destination', () => openDestinationForm(brandId));
   addDestination.id = 'add-destination';
   addDestination.disabled = !state.brands.length;
@@ -1515,7 +1535,7 @@ function manageChannels(message = '', brandId, firstAccount, background = false)
             (destination.canPublish ? 'Public posting available' : 'Public posting unavailable')]
           .filter(Boolean).join(' · '), 'subtle'));
       row.append(detail);
-      if (!destination.archived && !Object.hasOwn(channelGuidance, destination.id)) {
+      if (!channelComposer && !destination.archived && !Object.hasOwn(channelGuidance, destination.id)) {
         const archive = button('Archive', () => confirmCatalogArchive('/channels', destination.id, destination.name));
         archive.dataset.archiveChannel = destination.id;
         archive.setAttribute('aria-label', 'Archive destination ' + destination.name);
@@ -2552,6 +2572,7 @@ get('sign-out').addEventListener('click', () => {
 });
 
 function clearSession() {
+  channelComposer = undefined;
   dismissed = false;
   get('security-panel').close();
   try {
@@ -2635,7 +2656,18 @@ get('refresh').addEventListener('click', async () => {
   }
 });
 function closeDrawer() {
-  if (!writing && canDiscardForm()) get('drawer').close();
+  if (writing || !canDiscardForm()) return;
+  if (!channelComposer) return get('drawer').close();
+  const { idea, groups, snapshot, scroll } = channelComposer;
+  channelComposer = undefined;
+  clearFormGuard();
+  // Refresh only destinations. Keep the original idea revision for conflict detection.
+  const updated = groups.map(group => {
+    const brand = brandFor(group.brand.id);
+    return { ...group, brand, destinations: brand.channels.filter(configured) };
+  });
+  openAdaptation(idea, updated, snapshot);
+  get('drawer').scrollTop = scroll;
 }
 get('close-drawer').addEventListener('click', closeDrawer);
 const drawer = get('drawer');
@@ -2651,10 +2683,12 @@ drawer.addEventListener('click', event => {
   clickedBackdrop = false;
 });
 get('drawer').addEventListener('cancel', (event) => {
-  if (writing || !canDiscardForm()) event.preventDefault();
+  event.preventDefault();
+  closeDrawer();
 });
 get('drawer').addEventListener('close', () => {
   if (get('drawer').open) return;
+  channelComposer = undefined;
   get('drawer').classList.remove('first-brand', 'idea-stage', 'compose-stage');
   clearFormGuard();
   panel = undefined;

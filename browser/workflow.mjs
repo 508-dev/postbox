@@ -119,6 +119,31 @@ test('claim with a code alone, create the owner login and add a first brand with
   await page.click('#close-drawer');
   await page.locator('#ideas .card').first().click();
   assert.equal(await page.inputValue('#brand-post-0'), 'Join us for opening weekend.');
+  await page.fill('#main-post', 'Our doors open this Saturday.');
+  await page.fill('#post-angle-0', 'Welcome the neighbours.');
+  await page.fill('#brand-post-0', 'Come meet our team this Saturday.');
+  const dialogs = [];
+  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); });
+  await page.getByText('Choose channels', { exact: true }).click();
+  await page.waitForSelector('#add-destination');
+  await capture('choose-channels');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#main-post'), 'Our doors open this Saturday.');
+  await page.getByText('Choose channels', { exact: true }).click();
+  await page.click('#add-destination');
+  assert.equal(await page.inputValue('#destination-brand'), 'brand-123');
+  await page.fill('#destination-name', 'Community updates');
+  await page.selectOption('#destination-network', 'threads');
+  await page.click('#drawer-form button.primary');
+  await page.waitForSelector('#add-destination');
+  await page.getByRole('button', { name: 'Back to post' }).click();
+  assert.equal(await page.inputValue('#variant-0'), 'Come meet our team this Saturday.');
+  assert.equal(await page.inputValue('#post-angle-0'), 'Welcome the neighbours.');
+  assert.equal(await page.inputValue('#main-post'), 'Our doors open this Saturday.');
+  assert.deepEqual(dialogs, []);
+  await capture('channels-return');
+  await page.click('#close-drawer');
+  assert.deepEqual(dialogs, ['Discard unsaved changes?']);
 });
 
 test('owner sees only the remote brands permitted by the peer reader', async t => {

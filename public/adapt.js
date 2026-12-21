@@ -223,13 +223,15 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const regen = button('Regenerate brand', () => run(selected(section)));
     regen.dataset.regenerateBrand = brand.id;
     heading.append(toggle, regen);
-    const section = { brand, version, angle, post, generatePost, postStatus, toggle, regen, rows: [] };
+    const section = { brand, version, angle, post, basis: previous?.postBasis?.[version.id], generatePost, postStatus, toggle, regen, rows: [] };
     sections.push(section);
     post.addEventListener('input', () => { section.basis = null; postStatus.textContent = ''; });
     if (!destinations.length) {
       block.hidden = true;
       panel.append(node('p', 'No enabled channels yet.', 'subtle'));
-      if (chooseChannels) panel.append(button('Choose channels', () => chooseChannels(brand.id)));
+      if (chooseChannels) panel.append(button('Choose channels', () => {
+        if (!pending && active()) chooseChannels(brand.id, { ...snapshot(), profileId: profile.value });
+      }));
       return;
     }
     const strip = node('div', null, 'adapt-strip');
@@ -316,12 +318,13 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       undo.hidden = true;
       edited();
     });
-    undo.hidden = true;
+    undo.hidden = !initial?.before;
+    if (initial?.before) undo.textContent = initial.undoLabel;
     actions.append(regen, reuse, undo);
     detail.append(notes, error, actions);
     card.append(heading, detail);
     const row = { section, key, saved, destination, network, card, check, state, detail, copy, count, note, notes,
-      error, regen, reuse, undo, clear, basis: initial?.basis, linked: initial?.linked };
+      error, regen, reuse, undo, clear, before: initial?.before, basis: initial?.basis, linked: initial?.linked };
     function edited() {
       error.textContent = '';
       count();
@@ -428,9 +431,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     for (const row of rows) {
       const saved = row.saved || (saving && row.check.checked);
       values[row.key] = { saved, enabled: !saved && row.check.checked, text: row.copy.value, note: row.note.value,
-        linked: row.linked, basis: row.basis };
+        linked: row.linked, basis: row.basis, before: row.before, undoLabel: row.undo.textContent };
     }
     return { main: main.value, title: ideaTitle.value, brief: brief.value, editing: original.open,
+      postBasis: Object.fromEntries(sections.map(s => [s.version.id, s.basis])),
       posts: Object.fromEntries(sections.map(s => [s.version.id, s.post.value])),
       values, changed: changed(), profileId: saving ? profile.value : undefined,
       angles: Object.fromEntries(sections.map(s => [s.version.id, s.angle.value])) };
@@ -511,7 +515,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     save.disabled = pending || !valid || !n || n > 32 || !!missing;
     const over = chosen.filter(r => r.card.querySelector('.over-limit')).length;
     const outdated = chosen.filter(stale).length;
-    if (!pending) status.textContent = !valid ? 'Give your idea a title.' : !hasChannels ? 'Save your idea before connecting channels.' : !n ? 'Turn on a channel to continue.' : n > 32 ? 'Choose up to 32 destinations per save.' :
+    if (!pending) status.textContent = !valid ? 'Give your idea a title.' : !hasChannels ? 'Choose channels to create drafts. Your edits will stay here.' : !n ? 'Turn on a channel to continue.' : n > 32 ? 'Choose up to 32 destinations per save.' :
       [brandCount + (brandCount === 1 ? ' brand' : ' brands'), missing ? missing + ' empty' : n + ' filled',
         p && copies && copies + ' unadapted', skipped && skipped + ' skipped', outdated && outdated + ' out of date', over && over + ' over limit', ideaEdit() ? 'Also saves idea edits' : 'Drafts only'].filter(Boolean).join(' · ');
     onGuardChange();
