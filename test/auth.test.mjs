@@ -55,6 +55,8 @@ test('owner adds email, rotates password and invalidates previous sessions witho
   await api('state', { cookie: old.cookie }, undefined, 401);
   await api('state', { ...old, cookie: '' }, undefined, 401);
   await api('state', { ...old, Authorization: 'Bearer invalid' }, undefined, 401);
+  const second = await api('auth/login', {}, login);
+  await api('state', { ...old, cookie: second.cookie }, undefined, 401);
   const state = await api('state', old);
   assert.equal(state.user.role, 'owner');
   assert.doesNotMatch(JSON.stringify(state), /studio@example|digest|inviteHash/);
@@ -62,6 +64,7 @@ test('owner adds email, rotates password and invalidates previous sessions witho
   await api('auth/account', old, { ...next, currentPassword: 'incorrect' }, 401);
   const updated = await api('auth/account', old, { ...next, currentPassword: login.password });
   await api('state', old, undefined, 401);
+  await api('state', second, undefined, 401);
   await api('auth/login', {}, login, 401);
   await api('auth/logout', updated, {});
   await api('state', updated, undefined, 401);

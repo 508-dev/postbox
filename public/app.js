@@ -481,7 +481,8 @@ function render() {
     openNewIdea: combined ? (id, date) => openWorkspaceItem('brands', id, date) : openNewIdea,
   };
   const { name, role } = state.user;
-  get('identity').textContent = name.trim().toLowerCase() === role ? name : name + ' · ' + role;
+  const invitedEditor = role === 'editor' && state.user.canManageLogin;
+  get('identity').textContent = invitedEditor ? 'Editor' : name.trim().toLowerCase() === role ? name : name + ' · ' + role;
   const empty = owner && state.settingsEnabled && !state.brands.length;
   get('empty-planner').hidden = !empty;
   get('brand-filter').parentElement.hidden = empty;

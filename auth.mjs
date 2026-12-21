@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { validEmail } from './config.mjs';
 
@@ -14,6 +14,10 @@ const cookieName = request => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(
 
 export function createLogins({ config, admin, HttpError, now = Date.now }) {
   const sessions = new Map();
+  // Sign each random tab selector with a key that never leaves this process.
+  // A valid signature still needs a live, unrevoked entry in the session map.
+  const signingKey = randomBytes(32);
+  const signature = id => createHmac('sha256', signingKey).update(id).digest('base64url');
   const attempts = new Map();
   const dummy = { salt: salt(), digest: salt() };
   let active = 0;
@@ -79,13 +83,12 @@ export function createLogins({ config, admin, HttpError, now = Date.now }) {
 
   function issue(request, response, user) {
     const id = randomUUID();
-    const token = secret();
     const at = now();
     for (const [key, item] of sessions) if (item.until <= at) sessions.delete(key);
     const existing = [...sessions].filter(([, item]) => item.user === user);
     if (existing.length >= 10) sessions.delete(existing[0][0]);
-    sessions.set(id, { hash: hash(token), user, until: at + lifetime });
-    cookie(request, response, token);
+    sessions.set(id, { user, until: at + lifetime });
+    cookie(request, response, signature(id));
     return { sessionId: id };
   }
 
@@ -96,7 +99,10 @@ export function createLogins({ config, admin, HttpError, now = Date.now }) {
     if (!entry || entry.until <= now() || !config.users.includes(entry.user)) return;
     const prefix = cookieName(request) + '=';
     const raw = request.headers.cookie?.split(';').map(value => value.trim()).find(value => value.startsWith(prefix));
-    if (raw && hash(raw.slice(prefix.length)) === entry.hash) return entry.user;
+    if (!raw) return;
+    const actual = Buffer.from(raw.slice(prefix.length));
+    const expected = Buffer.from(signature(id));
+    if (actual.length === expected.length && timingSafeEqual(actual, expected)) return entry.user;
   }
 
   async function signIn(request, response, body, joining) {

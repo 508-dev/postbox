@@ -1166,6 +1166,7 @@ test('email sign-in and invited editors share only chosen brands', async t => {
   await page.waitForSelector('#queue .card');
   assert.equal(await page.innerText('#brand-filter'), 'Tide Atlas');
   assert.ok(await page.isHidden('#manage-channels'));
+  assert.equal(await page.innerText('#identity'), 'Editor');
   await capture('editor-view');
   await Promise.all([page.waitForResponse('**/auth/logout'), page.click('#sign-out')]);
   await page.fill('#email', owner);
