@@ -67,7 +67,7 @@ export function combineStates(local, remotes) {
       ...register('brands', brand), name: brand.name + ' · ' + name,
     })));
     combined.ideas.push(...snapshot.ideas.map((idea) => ({
-      ...register('ideas', idea), brandId: key(idea.brandId),
+      ...register('ideas', idea), brandId: key(idea.brandId), groupId: idea.groupId && key(idea.groupId),
     })));
     combined.drafts.push(...snapshot.drafts.map((draft) => ({
       ...register('drafts', draft), brandId: key(draft.brandId), ideaId: key(draft.ideaId),

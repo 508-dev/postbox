@@ -9,6 +9,8 @@ const uuid = value => typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value)
 const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const day = value => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) && date(value);
 const idea = row => object(row) && uuid(row.id) && label(row.title) && label(row.brandId) &&
+  (row.groupId == null || uuid(row.groupId)) &&
+  (row.angle == null || (typeof row.angle === 'string' && row.angle.length <= 1000)) &&
   (row.expiresAt === null || date(row.expiresAt));
 const draft = row => object(row) && uuid(row.id) && uuid(row.ideaId) && label(row.brandId) &&
   label(row.channel) && label(row.status) && typeof row.text === 'string' &&
@@ -82,6 +84,9 @@ export function createWorkspaces({ dir, config, clock, HttpError, request = work
     const agent = user.role === 'agent';
     if (agent && route.startsWith('drafts/')) throw denied();
     const link = grants.access(user, id);
+    const variants = route === 'ideas' ? body?.variants : undefined;
+    if (variants !== undefined && (!Array.isArray(variants) || !variants.length ||
+        variants.some(v => !link.brandIds.includes(v?.brandId)))) throw denied();
     const unavailable = () => new HttpError(502, 'workspace_unavailable', body
       ? 'The workspace did not confirm this change. Check the original workspace before trying again.'
       : 'Workspace unavailable. Check the address and access in Settings.');
@@ -108,7 +113,11 @@ export function createWorkspaces({ dir, config, clock, HttpError, request = work
     try {
       if (route === 'state') output = snapshot(data, link, agent);
       else if (route === 'ideas') {
-        if (idea(data.idea) && data.idea.brandId === body.brandId && link.brandIds.includes(body.brandId)) {
+        if (variants && Array.isArray(data.ideas) && data.ideas.length === variants.length &&
+            (variants.length === 1 || uuid(data.ideas[0].groupId)) &&
+            data.ideas.every((row, i) => idea(row) && row.brandId === variants[i].brandId && row.groupId === data.ideas[0].groupId)) {
+          output = { idea: data.ideas[0], ideas: data.ideas, duplicate: false };
+        } else if (!variants && idea(data.idea) && data.idea.brandId === body.brandId && link.brandIds.includes(body.brandId)) {
           output = { idea: data.idea, duplicate: !!data.duplicate };
         }
       } else if (draft(data.draft) && link.brandIds.includes(data.draft.brandId) &&

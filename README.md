@@ -58,6 +58,8 @@ Open [Postbox](http://127.0.0.1:3080). Choose **Set up owner login** and enter t
 3. [Schedule in the brand’s timezone](docs/images/schedule-local.png). The preview shows the corresponding UTC time. If the clocks go back, choose the earlier or later occurrence. Postbox rejects skipped times.
 4. Copy the text into the channel's own tools. After passing it on, confirm manual handoff. [The recorded handoff and activity](docs/images/handoff.png) show who handled it. Copying alone leaves the status unchanged.
 
+In [New idea](docs/images/idea-desktop.png), select brands in one workspace and write a shared brief. Give each brand its own optional angle. Only the shared title and brief go to everyone selected. Use the [brand switcher](docs/images/idea-variants.png) on the saved idea to write separate drafts. Each draft has its own approval and schedule. The [mobile editor](docs/images/idea-mobile.png) keeps Save in reach as you scroll.
+
 Use **Previous week**, **Today** and **Next week** to browse. An open slot means a brand has no qualifying item that day. Start an idea there to prefill the brand and suggest that date when scheduling in the same session. Select a reminder to filter the draft queue and **Clear filter** to see all variants.
 
 A schedule is a reminder. Nothing is sent automatically. With direct publishing enabled, the owner can explicitly publish approved posts. Email stays manual. Reminders live in the dashboard. Each brand has its own rolling seven days, which can span eight dates in the combined view. [See the phone layout](docs/images/mobile.png).
@@ -149,7 +151,7 @@ Existing `brand.buffer` mappings for Threads and LinkedIn with `BUFFER_TOKEN` st
 
 The editor shows the remaining allowance while you type. Expand **Counting details** for the units and any link adjustments. You can save [over-limit work](docs/images/limit.png), but must shorten it before approval or delivery. Postbox applies [Buffer’s API counting rules](https://developers.buffer.com/guides/character-limits.html) for text drafts. Use explicit HTTP or HTTPS links with a full hostname. Bare domains and single-label names count as ordinary text. Postbox leaves URLs untouched and never visits them. The same LinkedIn and Bluesky estimates appear for manual destinations. Direct connections count the full text including links. These local checks are estimates. Providers can impose additional limits.
 
-For example, a 100-character link on [LinkedIn](docs/images/linkedin-links.png) uses 24 units. On [Bluesky](docs/images/bluesky-links.png) the host counts in full, plus up to 16 more graphemes for the path, query and fragment. The separate Bluesky byte check still uses the original text. Facebook and Threads count the full URL.
+For example, a 100-character link on [LinkedIn](docs/images/linkedin-links.png) uses 24 units. On [Bluesky](docs/images/bluesky-links.png) the host counts in full, plus up to 16 more graphemes for the path, query and fragment. The separate Bluesky byte check still uses the original text. Facebook and Threads count the full URL. For Mastodon through Buffer, each recognized link counts as 23 units and a federated mention such as `@pier@social.example` counts as `@pier`.
 
 | Network | Default limit | Handoff |
 | --- | --- | --- |
@@ -158,7 +160,7 @@ For example, a 100-character link on [LinkedIn](docs/images/linkedin-links.png) 
 | Facebook Pages | 5,000 UTF-16 units | Direct, Buffer draft or manual |
 | Bluesky | [300 graphemes and 3,000 UTF-8 bytes](https://github.com/bluesky-social/atproto/blob/main/packages/api/lexicons/app/bsky/feed/post.json) | Direct, Buffer draft or manual |
 | Instagram | 2,200 caption characters | Direct with one public JPEG URL for professional accounts, or manual |
-| Mastodon | 500 characters | Direct or manual |
+| Mastodon | [Buffer’s server limit](https://developers.buffer.com/guides/character-limits.html) up to the 8,000-unit editor cap, 500 by default. Direct and manual use 500 characters. | Direct, [Buffer draft](docs/images/mastodon-buffer.png) or manual |
 | Facebook Groups | 5,000 UTF-16 units | Manual |
 | Reddit, email, custom | Set an optional local limit | Manual |
 

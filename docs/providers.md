@@ -40,7 +40,9 @@ For Facebook Groups, Reddit, email or any other manual workflow, choose **Add de
 
 **Do I need another key for each brand?** Reuse a connection with **Edit brand → Assign channels**. Choose a different channel for each mapping. Each active Buffer target belongs to one destination. Repeat Connect Buffer for another organization. Postbox allows three active destinations for each Free account. Buffer enforces its own [plan and API limits](https://developers.buffer.com/guides/api-limits.html).
 
-**Why is my channel missing?** Check the organization and permissions of the person who created the key. Confirm the channel is connected and unlocked in Buffer, then use **Refresh** again. Choose the matching network. The picker shows unassigned Threads, LinkedIn, Facebook Pages and Bluesky targets. Instagram needs media, so choose direct or manual handoff for it.
+**How do I add Mastodon through Buffer?** In Channels, refresh your Buffer connection, choose the brand beside the [Mastodon account](images/mastodon-assigned.png), then select **Assign**. You can now choose it in the [draft composer](images/mastodon-buffer.png). After approval, **Send to Buffer drafts** saves a draft for you to review in Buffer. This path uses the existing Buffer key. It does not need a direct Mastodon token or a server allowlist entry.
+
+**Why is my channel missing?** Check the organization and permissions of the person who created the key. Confirm the channel is connected and unlocked in Buffer, then use **Refresh** again. Choose the matching network. The picker shows unassigned Threads, LinkedIn, Facebook Pages, Bluesky and Mastodon targets. Instagram needs media, so choose direct or manual handoff for it.
 
 **Where do I replace a key?** In **Channels**, open **Manage connection** and choose **Manage token** or **Set token**. A configured environment variable takes precedence. Update it on the server if necessary. Check discovery again, then [revoke the old key](https://developers.buffer.com/guides/authentication.html) at the provider.
 

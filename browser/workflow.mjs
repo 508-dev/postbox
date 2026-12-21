@@ -15,6 +15,10 @@ let fixtureNumber = 0;
 const ownerEmail = 'owner@example.test';
 const ownerPassword = 'fictional long test phrase';
 
+function selectedIdeaBrands(page) {
+  return page.locator('.idea-choice input:checked').evaluateAll(checked => checked.map(input => input.value));
+}
+
 async function desk(t, { passkey, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
@@ -101,7 +105,7 @@ test('claim with a code alone, create the owner login and add a first brand with
   await page.waitForSelector('#new-idea:enabled');
   assert.equal(await page.inputValue('#brand-filter'), 'brand-123');
   await page.click('#new-idea');
-  assert.equal(await page.inputValue('#idea-brand'), 'brand-123');
+  assert.deepEqual(await selectedIdeaBrands(page), ['brand-123']);
 });
 
 test('owner sees only the remote brands permitted by the peer reader', async t => {
@@ -142,14 +146,14 @@ test('owner plans, approves and hands off a manual idea in the browser', async t
   await page.click('.wordmark');
   await capture('week');
   await page.click('#agenda .gap');
-  assert.equal(await page.inputValue('#idea-brand'), 'fern');
+  assert.deepEqual(await selectedIdeaBrands(page), ['fern']);
   await page.click('#close-drawer');
   await page.click('#reminders .due-reminder');
   assert.match(await page.locator(':focus').innerText(), /Fare alert/);
   await page.selectOption('#brand-filter', 'tide');
   assert.equal(await page.locator('#queue .card').count(), 4);
   await page.click('#new-idea');
-  assert.equal(await page.inputValue('#idea-brand'), 'tide');
+  assert.deepEqual(await selectedIdeaBrands(page), ['tide']);
   await page.fill('#idea-title', 'Islands by night');
   await page.fill('#idea-body', 'Interview the crew of the last ferry.');
   await page.click('#drawer-form button.primary');
@@ -233,7 +237,7 @@ test('overview excludes busy brands until deliberately selected', async t => {
   await page.click('#week-title');
   await capture('overview');
   await page.click('#new-idea');
-  assert.equal(await page.inputValue('#idea-brand'), 'fern');
+  assert.deepEqual(await selectedIdeaBrands(page), ['fern']);
   await page.click('#close-drawer');
   await filter.selectOption('tide');
   assert.equal(await queue.count(), 4);
@@ -582,7 +586,8 @@ test('owner verifies six direct destinations and confirms posts through mocked p
   }
   assert.deepEqual(writes, providers.map(([id]) => id));
   await page.click('#new-idea');
-  await page.selectOption('#idea-brand', 'tide');
+  await page.check('.idea-choice input[value="tide"]');
+  await page.uncheck('.idea-choice input[value="fern"]');
   await page.fill('#idea-title', 'Meet the ferry crew');
   await confirm();
   const notes = page.locator('#draft-channel option').filter({ hasText: 'Trip notes posts' });
@@ -626,7 +631,7 @@ test('plan from a future gap, protect unsaved work and schedule in the brand tim
   await click('#week-today');
   await click('#week-next');
   await click('[data-focus-key="gap:2030-06-14:tide"]');
-  assert.equal(await page.inputValue('#idea-brand'), 'tide');
+  assert.deepEqual(await selectedIdeaBrands(page), ['tide']);
   await page.fill('#idea-title', 'Night boats return');
   await confirm();
   await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
@@ -1267,4 +1272,98 @@ test('owner adds a passkey, signs out and verifies with a resident credential', 
   await page.click('#use-passkey');
   await page.waitForSelector('#queue .card');
   assert.ok(await page.isHidden('#security-nudge'));
+});
+
+test('a single brief branches into separate brand angles and drafts', async t => {
+  const { page, capture } = await desk(t);
+  const title = 'The island maker weekend';
+  await page.selectOption('#brand-filter', 'tide');
+  await page.click('#new-idea');
+  assert.ok((await page.locator('#drawer').boundingBox()).width > 1100);
+  await page.uncheck('.idea-choice input[value="tide"]');
+  assert.ok(await page.isDisabled('.idea-footer button'));
+  await page.fill('#idea-title', title);
+  await page.fill('#idea-body', 'On 14 June, the first ferry arrives just before the waterfront studios open.\n\nVisitors can meet the printmakers, try a botanical ink workshop and take the last boat home.');
+  await page.check('.idea-choice input[value="tide"]');
+  await page.check('.idea-choice input[value="fern"]');
+  await page.fill('#angle-tide', 'Plan a day trip around the ferry timetable. Include the walk from the pier.');
+  await page.fill('#angle-fern', 'Introduce the artists behind the inks and invite readers to the workshop.');
+  await page.locator('#idea-title').focus();
+  await capture('idea-desktop');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('#drawer').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await capture('idea-mobile');
+  await page.click('.idea-footer button');
+  await page.waitForSelector('#draft-channel');
+  assert.match(await page.innerText('.idea-angle'), /day trip/);
+  await page.fill('#draft-text', 'Take the first ferry on 14 June.');
+  const fern = page.locator('.idea-versions button').filter({ hasText: 'Fern' });
+  page.once('dialog', dialog => dialog.dismiss());
+  await fern.click();
+  assert.match(await page.inputValue('#draft-text'), /first ferry/);
+  page.once('dialog', dialog => dialog.accept());
+  await fern.click();
+  assert.equal(await page.inputValue('#draft-text'), '');
+  assert.match(await page.innerText('.idea-angle'), /artists/);
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await page.fill('#draft-text', 'Meet our printmakers on 14 June and mix your own botanical inks.');
+  assert.equal(await page.inputValue('#brand-filter'), 'fern');
+  await capture('idea-variants');
+  const created = page.waitForResponse('**/api/v1/drafts');
+  await page.click('#drawer-form button.primary');
+  assert.equal((await (await created).json()).draft.brandId, 'fern');
+  await page.waitForSelector('[data-action="submit"]');
+  await page.click('#close-drawer');
+  await page.selectOption('#brand-filter', '@all');
+  const card = page.locator('#ideas .card').filter({ hasText: title });
+  assert.equal(await card.count(), 1);
+  assert.equal(await card.locator('.brand-identity').count(), 2);
+  await page.selectOption('#brand-filter', 'tide');
+  assert.equal(await card.locator('.brand-identity').count(), 1);
+  await card.click();
+  assert.match(await page.innerText('.idea-angle'), /day trip/);
+});
+
+test('Buffer Mastodon discovery, brand assignment, instance limits and draft handoff', async t => {
+  let delivery;
+  const { page, capture } = await desk(t, {
+    discover: async ({ organizations }) => organizations ? [{ id: 'bay', name: 'Bay Club' }] :
+      [{ id: 'pier', name: '@pier@social.example', network: 'mastodon', limit: 750 }],
+    sendBuffer: async ({ channelId, network, limit, text }) => {
+      delivery = { channelId, network, limit, text };
+      return { status: 'success', id: 'example-pier' };
+    },
+  });
+  const submit = () => page.click('#drawer-form button.primary');
+  await page.click('#manage-channels');
+  await page.click('#add-account');
+  await page.fill('#buffer-key', 'fictional-mastodon-key');
+  await submit();
+  await page.waitForSelector('#buffer-organization');
+  await submit();
+  await page.getByLabel('Brand for Mastodon · @pier@social.example').selectOption('tide');
+  await page.click('[data-assign-target="pier"]');
+  await page.getByText('Mastodon assigned to Tide Atlas.').waitFor();
+  const archive = page.getByLabel('Archive destination @pier@social.example');
+  assert.ok(await archive.evaluate(button => button.clientHeight < 48));
+  await capture('mastodon-assigned');
+  await page.click('#close-drawer');
+  await page.locator('#ideas .card').filter({ hasText: 'Port Vale' }).click();
+  const option = page.locator('#draft-channel option').filter({ hasText: 'Mastodon' });
+  await page.selectOption('#draft-channel', await option.getAttribute('value'));
+  const text = 'Walk the cliffs with @pier@social.example this Saturday. Meet at the lighthouse at 9.\n\nRoute and ferry times https://island.example/port-vale/walk';
+  await page.fill('#draft-text', text);
+  await page.click('.copy-usage summary');
+  assert.match(await page.innerText('.copy-usage'), /750 UTF-16 units/);
+  assert.match(await page.innerText('#channel-guidance'), /Buffer drafts/);
+  await capture('mastodon-buffer');
+  await submit();
+  for (const name of ['submit', 'approve', 'buffer']) {
+    await page.click('[data-action="' + name + '"]');
+    await submit();
+    await page.locator('#drawer-form button.primary').waitFor({ state: 'detached' });
+  }
+  await page.getByText(/Buffer draft ID.*example-pier/).waitFor();
+  assert.deepEqual(delivery, { channelId: 'pier', network: 'mastodon', limit: 750, text });
 });

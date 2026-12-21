@@ -10,7 +10,7 @@ export const networks = [
   { id: 'reddit', name: 'Reddit', limit: null, unit: 'characters', buffer: false },
   { id: 'email', name: 'Email', limit: null, unit: 'characters', buffer: false },
   { id: 'bluesky', name: 'Bluesky', limit: 300, unit: 'graphemes', buffer: true, maxBytes: 3000 },
-  { id: 'mastodon', name: 'Mastodon', limit: 500, unit: 'characters', buffer: false },
+  { id: 'mastodon', name: 'Mastodon', limit: 500, unit: 'characters', buffer: true, bufferUnit: 'UTF-16 units' },
   { id: 'custom', name: 'Custom', limit: null, unit: 'characters', buffer: false },
 ];
 
@@ -25,6 +25,7 @@ const FIND_CHANNELS = `
       type
       isLocked
       isDisconnected
+      metadata { ... on MastodonMetadata { maxCharacters } }
     }
   }
 `;
@@ -83,7 +84,11 @@ export async function discoverTargets({ provider, token, remoteId, organizations
           ? 'facebook_page'
           : channel.service;
         if (channel.service === 'facebook_page' || !supportsBuffer(network)) return [];
-        return [target(channel.id, channel.displayName?.trim() || channel.name?.trim(), network, token)];
+        const entry = target(channel.id, channel.displayName?.trim() || channel.name?.trim(), network, token);
+        const max = channel.metadata?.maxCharacters;
+        // Buffer reads the instance limit. Postbox stores up to 8,000 units per draft.
+        if (network === 'mastodon' && Number.isSafeInteger(max) && max > 0) entry.limit = Math.min(8000, max);
+        return [entry];
       });
     }
     if (provider === 'metricool' && /^\d+$/.test(String(remoteId))) {
@@ -141,7 +146,7 @@ function uncertain() {
   return { status: 'uncertain', message: 'Buffer did not confirm the draft outcome. Check Buffer before retrying.' };
 }
 
-export async function sendBufferDraft({ token, channelId, text, network, fetchImpl = globalThis.fetch } = {}) {
+export async function sendBufferDraft({ token, channelId, text, network, limit, fetchImpl = globalThis.fetch } = {}) {
   if (![token, channelId, text].every(value => typeof value === 'string' && value.trim())) {
     return { status: 'rejected', message: 'Buffer token, channel, and draft text are required.' };
   }
@@ -152,9 +157,10 @@ export async function sendBufferDraft({ token, channelId, text, network, fetchIm
   }
   const { count, bytes } = measureText(text, {
     network,
-    unit: destination.bufferUnit ?? destination.unit,
+    provider: 'buffer', unit: destination.bufferUnit ?? destination.unit,
   });
-  if (count > destination.limit) {
+  const max = network === 'mastodon' && Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 8000) : destination.limit;
+  if (count > max) {
     return { status: 'rejected', message: 'Draft text exceeds the network limit.' };
   }
   if (destination.maxBytes !== undefined && bytes > destination.maxBytes) {

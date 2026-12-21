@@ -174,6 +174,7 @@ button.public-action { background: var(--wash); color: #852b19; border-color: #c
   gap: .6rem; padding-top: .45rem; border-top: 1px solid var(--line);
 }
 .catalog-row strong { font-weight: 650; }
+.catalog-group .catalog-row button { flex-shrink: 0; }
 .catalog-row button, .account-card .actions button { font-size: .8rem; }
 .account-card ul { margin: .25rem 0; padding-left: 1.2rem; }
 .account-card code { overflow-wrap: anywhere; }
@@ -290,4 +291,52 @@ input[aria-invalid=true] { border-color: #aa452a; }
   .buffer-targets .catalog-row { flex-wrap: wrap; }
   .buffer-targets .catalog-row:has(select) > div { flex-basis: 100%; }
   .buffer-targets select { flex: 1; max-width: none; font-size: 16px; }
+}
+
+/* Give the shared brief and brand angles room to sit side by side. */
+#drawer.idea-stage {
+  inset: 0; margin: auto; width: min(94vw, 86rem); height: 92dvh;
+  padding: clamp(1.25rem, 3vw, 3rem) clamp(1.25rem, 4vw, 4rem) 0;
+  border: 0; border-radius: 1rem; overscroll-behavior: contain;
+}
+.idea-stage #drawer-title { font: 2.4rem Georgia, serif; margin: 0; }
+.idea-stage #drawer-object:empty { display: none; }
+.idea-stage form {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start;
+  gap: 1.5rem clamp(2rem, 4vw, 5rem); margin-top: 2rem;
+}
+.idea-stage h3, .idea-stage legend { font: 1.65rem Georgia, serif; margin: 0; padding: 0; }
+.idea-stage p.subtle { margin: .4rem 0 1.35rem; }
+.idea-brief label { display: block; margin: 1.2rem 0 .4rem; }
+.idea-stage #idea-title { font: 1.45rem/1.4 Georgia, serif; }
+.idea-stage #idea-body { line-height: 1.7; min-height: clamp(15rem, 35dvh, 32rem); }
+.idea-stage :is(input, textarea) { background: white; padding: .85rem; }
+.idea-brands { border: 0; min-width: 0; padding: 0; margin: 0; }
+.idea-choice { border: 1px solid var(--line); border-radius: .75rem; margin-bottom: .8rem; }
+.idea-choice:has(:checked) { background: var(--paper); }
+.idea-choice > label { display: flex; gap: .75rem; padding: 1rem; align-items: center; cursor: pointer; }
+.idea-choice input { width: 1.2rem; height: 1.2rem; accent-color: var(--accent); flex: none; }
+.idea-choice .brand-identity, .idea-versions .brand-identity { font-size: 1rem; color: var(--ink); overflow-wrap: anywhere; }
+.idea-choice > div { padding: 0 1rem .75rem; }
+.idea-choice > div label { color: var(--muted); font-size: .86rem; }
+.idea-choice textarea { min-height: 6rem; margin-top: .35rem; }
+.idea-footer {
+  grid-column: 1/-1; position: sticky; bottom: 0; background: var(--surface);
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 1.1rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere;
+}
+.idea-footer button { flex: none; padding: .7rem 1.4rem; }
+.idea-stage #drawer-form :is(input, textarea) { scroll-margin-bottom: 6rem; }
+.idea-versions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.idea-versions [aria-pressed=true] { border-color: var(--accent); background: var(--wash); }
+.idea-angle { border-left: 3px solid var(--accent); background: var(--paper); padding: .85rem 1rem; }
+.idea-angle .prose { margin: .35rem 0 0; }
+@media (max-width: 760px) {
+  #drawer.idea-stage { width: 100%; height: 100dvh; border-radius: 0; padding: 1rem 1.1rem 0; }
+  .idea-stage #drawer-title { font-size: 1.9rem; }
+  .idea-stage form { grid-template-columns: minmax(0, 1fr); margin-top: 1.2rem; gap: 1rem; }
+  .idea-stage #idea-body { min-height: 8rem; }
+  .idea-stage p.subtle { margin-bottom: .8rem; }
+  .idea-footer { padding: .8rem 0 max(.8rem, env(safe-area-inset-bottom)); }
+  .idea-footer button { padding-inline: .8rem; }
 }

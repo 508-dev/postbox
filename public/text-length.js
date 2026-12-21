@@ -34,10 +34,15 @@ function trimUrlEnd(candidate) {
 // Use the URL parser for validation and the typed text for length, including Unicode hostnames.
 export function measureText(text, { network, unit, provider }) {
   const bytes = countText(text, 'bytes');
-  if (provider === network || (network !== 'linkedin' && network !== 'bluesky')) {
+  const mastodon = provider === 'buffer' && network === 'mastodon';
+  if (!mastodon && (provider === network || (network !== 'linkedin' && network !== 'bluesky'))) {
     return { count: unit === 'bytes' ? bytes : countText(text, unit), bytes, links: 0 };
   }
 
+  // Count the local part of federated mentions only, outside recognized links.
+  const plain = value => countText(mastodon
+    ? value.replace(/(?<![\p{L}\p{N}_@])(@[a-z0-9_]+)@(?:[a-z0-9-]+\.)+[a-z]{2,}\b/giu, '$1')
+    : value, unit);
   let count = 0;
   let links = 0;
   let cursor = 0;
@@ -54,13 +59,13 @@ export function measureText(text, { network, unit, provider }) {
 
     const host = authority.slice(authority.lastIndexOf('@') + 1);
     const remainder = address.slice(authority.length);
-    count += countText(text.slice(cursor, match.index), unit);
-    count += network === 'linkedin'
+    count += plain(text.slice(cursor, match.index));
+    count += mastodon ? 23 : network === 'linkedin'
       ? 24
       : countText(host, unit) + Math.min(16, countText(remainder, unit));
     links += 1;
     cursor = match.index + candidate.length;
   }
-  count += countText(text.slice(cursor), unit);
+  count += plain(text.slice(cursor));
   return { count, bytes, links };
 }
