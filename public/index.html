@@ -62,6 +62,20 @@
       <p class="eyebrow">Social media</p>
       <h1 id="signin-title">Plan your social posts.</h1>
       <p id="join-guide" class="subtle" hidden>Enter the email address you were invited with and choose a password.</p>
+      <label id="remember-choice" hidden>
+        <input type="checkbox" id="remember-device" autocomplete="off">
+        <span id="remember-label"></span>
+      </label>
+      <div id="passkey-choice" hidden>
+        <button type="button" id="use-passkey">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <circle cx="8" cy="7" r="3.5"/><path d="M2 20v-1a6 6 0 0 1 10-4.5"/>
+            <circle cx="18" cy="11" r="3"/><path d="M18 14v7m0-3h2"/>
+          </svg>
+          Sign in with a passkey
+        </button>
+        <span id="email-divider" hidden>or use email</span>
+      </div>
       <form id="email-form">
         <label for="email">Email</label>
         <input id="email" type="email" required autocomplete="username" maxlength="254">
@@ -84,7 +98,7 @@
       <p id="signin-error" class="error" role="alert"></p>
       <div class="actions signin-options">
         <button type="button" id="use-email" hidden>Use email</button>
-        <button type="button" id="use-passkey" hidden>Sign in with a passkey</button>
+        <button type="button" id="use-code" hidden>Use a code</button>
         <button type="button" id="use-reset" hidden>Forgot password?</button>
         <button type="button" id="use-token" hidden>Editor or agent token</button>
         <button type="button" id="use-setup" hidden>Set up owner login</button>

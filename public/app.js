@@ -2189,7 +2189,25 @@ function openProviderToken(account, clearing = false) {
   }
 }
 
-function rememberSession({ sessionId }) {
+const canUsePasskey = !!window.PublicKeyCredential?.parseRequestOptionsFromJSON &&
+  !/^(?:[\d.]+|\[.*\])$/.test(location.hostname);
+const savedDevice = 'postbox-device';
+const preferPasskey = 'postbox-passkey';
+
+function defaultLogin() {
+  try { if (canUsePasskey && localStorage.getItem(preferPasskey)) return 'passkey'; } catch { /* Private browsing. */ }
+  return 'email';
+}
+
+function rememberSession({ sessionId, remembered, passkey }) {
+  get('remember-device').checked = false;
+  try {
+    if (passkey) localStorage.setItem(preferPasskey, '1');
+    else localStorage.removeItem(preferPasskey);
+    // This selector alone cannot authenticate. Its proof stays in an HttpOnly cookie.
+    if (remembered) localStorage.setItem(savedDevice, sessionId);
+    else localStorage.removeItem(savedDevice);
+  } catch { /* Keep the session in this tab if persistent storage is unavailable. */ }
   token = { sessionId };
   try { sessionStorage.setItem('postbox-session', sessionId); } catch { /* Tab-only without storage. */ }
 }
@@ -2208,7 +2226,7 @@ get('secure-account').onclick = () => openSecurity();
 get('security-later').onclick = () => { dismissed = get('security-nudge').hidden = true; };
 
 let features = {};
-let mode;
+let mode = 'email';
 let invitation;
 function takeInvitation() {
   if (!location.hash.startsWith('#invite=')) return;
@@ -2231,21 +2249,30 @@ function visibleField(id, visible) {
   const input = get(id);
   input.labels[0].hidden = input.hidden = input.disabled = !visible;
 }
-function loginMode(next, email = '') {
+function loginMode(next, email = '', preferEmail = false) {
   mode = next;
   const creating = mode === 'invite' || mode === 'reset';
   get('signin-error').textContent = get('signin-info').textContent = '';
   get('signin-form').hidden = mode !== 'token';
-  get('email-form').hidden = mode === 'token';
+  get('email-form').hidden = mode === 'token' || mode === 'passkey';
+  get('use-code').hidden = true;
+  const signingIn = mode === 'passkey' || mode === 'email';
+  get('remember-choice').hidden = !signingIn || !features.rememberDays;
+  get('remember-label').textContent = 'Keep me signed in for ' + features.rememberDays + (features.rememberDays === 1 ? ' day' : ' days');
+  if (!signingIn) get('remember-device').checked = false;
   get('use-email').hidden = mode === 'email';
-  get('use-token').hidden = !features.scopedTokens || mode !== 'email';
+  get('use-token').hidden = !features.scopedTokens || !signingIn;
   if (mode !== 'invite') invitation = undefined;
-  get('signin-title').textContent = mode === 'invite' ? 'Join your team.' : 'Plan your social posts.';
+  get('signin-title').textContent = mode === 'invite' ? 'Join your team.' : 'Sign in to Postbox';
   get('join-guide').hidden = mode !== 'invite';
-  get('use-email').textContent = mode === 'invite' ? 'Back to sign in' : 'Use email';
+  get('use-email').textContent = mode === 'invite' ? 'Back to sign in' : 'Use email and password';
   get('use-reset').hidden = !features.smtp || mode !== 'email';
   get('use-setup').hidden = !features.ownerSetup || mode !== 'email';
-  get('use-passkey').hidden = !window.PublicKeyCredential?.parseRequestOptionsFromJSON || mode !== 'email';
+  get('passkey-choice').hidden = !canUsePasskey || !signingIn;
+  const firstChoice = mode === 'passkey' || (canUsePasskey && mode === 'email' && !email && !features.ownerSetup && !preferEmail);
+  get('use-passkey').classList.toggle('primary', firstChoice);
+  get('email-form').querySelector('button').classList.toggle('primary', !firstChoice);
+  get('email-divider').hidden = mode !== 'email';
   get('email-form').reset();
   get('signin-form').reset();
   get('email').value = email;
@@ -2258,18 +2285,31 @@ function loginMode(next, email = '') {
   checkPassword();
   get('email-form').querySelector('button').textContent =
     ({ invite: 'Join team', forgot: 'Request reset code', reset: 'Reset password' })[mode] || 'Sign in';
-  get(mode === 'token' ? 'token' : 'email').focus();
+  get(mode === 'token' ? 'token' : firstChoice ? 'use-passkey' : 'email').focus();
 }
-for (const kind of ['token', 'email']) get('use-' + kind).onclick = () => loginMode(kind);
+get('use-token').onclick = () => loginMode('token');
+get('use-email').onclick = () => loginMode('email', '', true);
 get('use-reset').onclick = () => loginMode('forgot', get('email').value);
+get('use-code').onclick = () => {
+  get('email-form').hidden = false;
+  get('use-code').hidden = get('use-email').hidden = true;
+  get('use-passkey').classList.remove('primary');
+  get('email-form').querySelector('button').classList.add('primary');
+  get('signin-info').textContent = '';
+  visibleField('factor', true);
+  get('factor').focus();
+};
 get('use-passkey').onclick = async () => {
+  if (reading || get('email-form').inert) return;
   const parent = get('signin');
   parent.inert = true;
   try {
-    rememberSession(await localApi('/auth/passkey-login', await passkeyRequest(localApi)));
+    rememberSession(await localApi('/auth/passkey-login', {
+      ...await passkeyRequest(localApi), remember: get('remember-device').checked,
+    }));
     get('email-form').reset();
     await signIn(token);
-  } catch { get('signin-error').textContent = 'Passkey sign-in did not finish. Try again or use your password and a recovery code.'; }
+  } catch { get('signin-error').textContent = 'Passkey sign-in didn’t finish. Try again or use another sign-in method.'; }
   finally { parent.inert = false; }
 };
 
@@ -2278,12 +2318,13 @@ get('email-form').onsubmit = async event => {
   const form = event.currentTarget;
   if (reading || form.inert) return;
   form.inert = true;
-  get('signin').querySelector('.signin-options').inert = true;
+  get('passkey-choice').inert = get('remember-choice').inert = get('signin').querySelector('.signin-options').inert = true;
   get('signin-error').textContent = '';
   const email = get('email').value;
   try {
     const action = ({ email: 'login', invite: 'join' })[mode] || mode;
     const result = await localApi('/auth/' + action, { email,
+      remember: action === 'login' && get('remember-device').checked,
       password: get('password').disabled ? undefined : get('password').value,
       code: mode === 'invite' ? invitation : mode === 'reset' ? get('reset-code').value : undefined,
       factor: get('factor').disabled ? undefined : get('factor').value });
@@ -2294,8 +2335,20 @@ get('email-form').onsubmit = async event => {
       loginMode('email', email);
       get('signin-info').textContent = 'Password updated. Sign in again.';
     } else if (result.factorRequired) {
-      visibleField('factor', true);
-      get('signin-info').textContent = 'Enter your authenticator code or one unused recovery code.';
+      const hasApp = !result.passkey || result.totp;
+      get('factor').labels[0].textContent = hasApp ? 'Authenticator or recovery code' : 'Recovery code';
+      if (result.passkey && canUsePasskey) {
+        get('email-form').hidden = get('email-divider').hidden = true;
+        get('use-passkey').classList.add('primary');
+        get('use-code').textContent = hasApp ? 'Use authenticator or recovery code' : 'Use a recovery code';
+        get('use-code').hidden = get('use-email').hidden = false;
+        get('use-email').textContent = 'Start over';
+      } else {
+        get('use-passkey').classList.remove('primary');
+        get('email-form').querySelector('button').classList.add('primary');
+        visibleField('factor', true);
+        get('signin-info').textContent = hasApp ? 'Enter your authenticator code or one unused recovery code.' : 'Enter an unused recovery code.';
+      }
     } else {
       form.reset();
       invitation = undefined;
@@ -2310,7 +2363,8 @@ get('email-form').onsubmit = async event => {
         ? 'Check your password and enter a fresh code.' : error.message;
   } finally {
     form.inert = false;
-    get('signin').querySelector('.signin-options').inert = false;
+    get('passkey-choice').inert = get('remember-choice').inert = get('signin').querySelector('.signin-options').inert = false;
+    if (!get('use-code').hidden) get('use-passkey').focus();
     if (!get('factor').disabled) get('factor').focus();
   }
 };
@@ -2362,9 +2416,20 @@ async function checkSetup() {
       });
       const incoming = takeInvitation() ?? code;
       if (incoming !== undefined) return openInvitation(incoming);
-      if (!mode && !get('email').value && !get('password').value) loginMode('email');
-      const sessionId = sessionStorage.getItem('postbox-session');
-      if (sessionId && !get('email-form').inert) await signIn({ sessionId });
+      if (mode === 'email' && !get('email-form').inert) {
+        // Preserve password-manager autofill that completed while status was loading.
+        const email = get('email').value;
+        const password = get('password').value;
+        loginMode(email || password ? 'email' : defaultLogin(), email);
+        get('password').value = password;
+      }
+      let sessionId;
+      try { sessionId = sessionStorage.getItem('postbox-session') || localStorage.getItem(savedDevice); }
+      catch { /* Sign in normally when storage is disabled. */ }
+      if (sessionId && !get('email-form').inert && !get('signin').inert) {
+        get('signin').inert = true;
+        try { await signIn({ sessionId }); } finally { get('signin').inert = false; }
+      }
       return;
     }
     get('signin').hidden = true;
@@ -2459,6 +2524,7 @@ get('setup-login').onsubmit = async event => {
       email: get('setup-email').value, password: get('setup-password').value,
     });
     rememberSession(result);
+    if (features.required) features = await localApi('/setup/status').catch(() => features);
     features.ownerSetup = false;
     form.reset();
     window.removeEventListener('beforeunload', warnDuringClaim);
@@ -2478,7 +2544,9 @@ get('sign-out').addEventListener('click', () => {
   if (token.sessionId) {
     const form = get('signin');
     form.inert = true;
-    void localApi('/auth/logout', {}).catch(() => {}).finally(() => { form.inert = false; });
+    void localApi('/auth/logout', {}).catch(() => {
+      get('signin-error').textContent = 'Could not confirm sign-out. Clear site data on this device or sign out other devices from Account security.';
+    }).finally(() => { form.inert = false; });
   }
   clearSession();
 });
@@ -2486,7 +2554,10 @@ get('sign-out').addEventListener('click', () => {
 function clearSession() {
   dismissed = false;
   get('security-panel').close();
-  try { sessionStorage.removeItem('postbox-session'); } catch { /* Storage disabled. */ }
+  try {
+    sessionStorage.removeItem('postbox-session');
+    if (localStorage.getItem(savedDevice) === token?.sessionId) localStorage.removeItem(savedDevice);
+  } catch { /* Storage disabled. */ }
   clearFormGuard();
   resetPlanner();
   token = '';
@@ -2514,8 +2585,13 @@ function clearSession() {
   get('workspace').hidden = true;
   get('account').hidden = true;
   get('signin').hidden = false;
-  loginMode('email');
+  get('remember-device').checked = false;
+  loginMode(defaultLogin());
 }
+
+window.addEventListener('storage', event => {
+  if (event.key === savedDevice && event.oldValue === token?.sessionId && event.newValue !== event.oldValue) clearSession();
+});
 
 function healthCount(count) {
   if (state && workspaceView === localView) state.outstandingAlerts = count;

@@ -134,7 +134,7 @@ export function loginSecurity({ config, now, mailer, invalid, denied, limited, r
     } }).catch(denied);
     if (!result.verified) denied();
     const next = replace(user, { ...user.login, passkey: { ...key, counter: result.authenticationInfo.newCounter } }, true);
-    return issue(request, response, next);
+    return issue(request, response, next, body.remember);
   }
 
   async function manage(request, response, user, body) {
@@ -176,7 +176,7 @@ export function loginSecurity({ config, now, mailer, invalid, denied, limited, r
         if (user.role !== 'owner' || typeof body.required !== 'boolean' || !protectedLogin(login)) denied();
         admin.saveUsers(config.users, body.required);
         return { ok: true };
-      } else if (action === 'codes' && protectedLogin(login)) {
+      } else if (action === 'sign-out-others' || (action === 'codes' && protectedLogin(login))) {
         updated = { ...login };
       } else if (action === 'remove-totp' || action === 'remove-passkey') {
         updated = { ...login };

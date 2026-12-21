@@ -16,10 +16,32 @@ const cookieName = request => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(
 
 export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), now = Date.now }) {
   const sessions = new Map();
-  // Sign each random tab selector with a key that never leaves this process.
-  // A valid signature still needs a live, unrevoked entry in the session map.
+  const day = 24 * 60 * minute;
+  const setting = process.env.POSTBOX_REMEMBER_DAYS ?? '30';
+  const rememberDays = /^(?:[0-9]|[12][0-9]|30)$/.test(setting) ? Number(setting) : 0;
+  // The process key only mints proofs. Restart recovery compares the combined
+  // digest and requires both the original selector and its HttpOnly signature.
   const signingKey = randomBytes(32);
   const signature = id => createHmac('sha256', signingKey).update(id).digest('base64url');
+  // Only hashes of the two parts ever reach disk. Apply the
+  // current operator limit even when loading an older, longer-lived session.
+  const started = now();
+  let trimmed = false;
+  const users = config.users.map(user => {
+    const saved = user.login?.devices;
+    if (!saved?.length) return user;
+    const devices = saved.map(({ digest, created, until }) =>
+      ({ digest, created, until: Math.min(until, created + rememberDays * day) }))
+      .filter(({ created, until }) => created <= started && started < until);
+    if (devices.length !== saved.length || devices.some((device, i) => device.until !== saved[i].until)) {
+      trimmed = true;
+      user = { ...user, login: { ...user.login, devices } };
+    }
+    for (const { digest, created, until } of devices) sessions.set(digest, { user, until, created });
+    return user;
+  });
+  // Persist shorter lifetimes so relaxing policy later cannot revive a revoked login.
+  if (trimmed) admin.saveUsers(users);
   const attempts = new Map();
   const dummy = { salt: salt(), digest: salt() };
   let active = 0;
@@ -70,6 +92,7 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
     if (config.users.some(other => other !== user && other.login?.email === login.email)) {
       invalid('That email is already in use.');
     }
+    if (!preserveSessions) login = { ...login, devices: undefined };
     // Burn setup credentials in the same atomic write as the first login.
     const next = { ...user, login, tokenHash: user.login ? user.tokenHash : hash(secret()) };
     admin.saveUsers(config.users.map(existing => existing === user ? next : existing));
@@ -79,34 +102,49 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
     return next;
   }
 
-  function cookie(request, response, value) {
+  function cookie(request, response, value, days = 0) {
     const name = cookieName(request);
     response.setHeader('Set-Cookie', name + '=' + value + '; Path=/; HttpOnly; SameSite=Strict' +
-      (name.startsWith('__Host-') ? '; Secure' : '') + (value ? '' : '; Max-Age=0'));
+      (name.startsWith('__Host-') ? '; Secure' : '') + (days || !value ? '; Max-Age=' + days * 86400 : ''));
   }
 
-  function issue(request, response, user) {
+  function saveDevices(user, entries) {
+    const devices = entries.filter(([, entry]) => entry.created !== undefined)
+      .map(([digest, { created, until }]) => ({ digest, created, until }));
+    return replace(user, { ...user.login, devices }, true);
+  }
+
+  function issue(request, response, user, remember = false) {
     const id = randomUUID();
+    const proof = signature(id);
     const at = now();
-    for (const [key, item] of sessions) if (item.until <= at) sessions.delete(key);
+    const enroll = !!config.requireMfa && !protectedLogin(user.login);
+    const days = remember === true && !enroll ? rememberDays : 0;
+    const entry = { user, until: at + (days ? days * day : lifetime), created: days ? at : undefined };
+    const key = hash(id + ':' + proof);
+    for (const [digest, item] of sessions) if (item.until <= at) sessions.delete(digest);
     const existing = [...sessions].filter(([, item]) => item.user === user);
-    if (existing.length >= 10) sessions.delete(existing[0][0]);
-    sessions.set(id, { user, until: at + lifetime });
-    cookie(request, response, signature(id));
-    return { sessionId: id, enroll: !!config.requireMfa && !protectedLogin(user.login) };
+    const evicted = existing.length >= 10 ? existing.shift() : null;
+    if (days || evicted?.[1].created !== undefined) {
+      entry.user = saveDevices(user, [...existing, [key, entry]]);
+    }
+    if (evicted) sessions.delete(evicted[0]);
+    sessions.set(key, entry);
+    cookie(request, response, proof, days);
+    return { sessionId: id, enroll, remembered: !!days, passkey: !!user.login.passkey };
   }
 
-  // A tab needs both its session selector and the server-issued HttpOnly cookie.
-  function session(request) {
+  function sessionKey(request) {
     const id = request.headers['x-postbox-session'];
-    const entry = sessions.get(id);
-    if (!entry || entry.until <= now() || !config.users.includes(entry.user)) return;
+    if (!id || id.length !== 36) return;
     const prefix = cookieName(request) + '=';
     const raw = request.headers.cookie?.split(';').map(value => value.trim()).find(value => value.startsWith(prefix));
-    if (!raw) return;
-    const actual = Buffer.from(raw.slice(prefix.length));
-    const expected = Buffer.from(signature(id));
-    if (actual.length === expected.length && timingSafeEqual(actual, expected)) return entry.user;
+    if (raw) return hash(id + ':' + raw.slice(prefix.length));
+  }
+
+  function session(request) {
+    const entry = sessions.get(sessionKey(request));
+    if (entry && entry.until > now() && config.users.includes(entry.user)) return entry.user;
   }
 
   async function signIn(request, response, body, joining) {
@@ -125,14 +163,16 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
       await verify(body.password, user?.login);
       if (!config.users.includes(user)) denied();
       if (protectedLogin(user.login)) {
-        if (!body.factor) return { factorRequired: true };
+        if (!body.factor) return { factorRequired: true, ...(user.login.passkey && {
+          passkey: true, totp: !!user.login.totp,
+        }) };
         const login = consumeFactor(user.login, body.factor, now());
         if (!login) denied();
         user = replace(user, login, true);
       }
     }
     attempts.delete(email);
-    return issue(request, response, user);
+    return issue(request, response, user, !joining && body.remember === true);
   }
 
   const list = () => ({ members: config.users.filter(user => user.role === 'editor' && user.login)
@@ -237,12 +277,17 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
   }
 
   function logout(request, response) {
-    if (session(request)) {
-      sessions.delete(request.headers['x-postbox-session']);
+    const user = session(request);
+    if (user) {
+      const key = sessionKey(request);
+      if (sessions.get(key).created !== undefined) {
+        saveDevices(user, [...sessions].filter(([digest, entry]) => digest !== key && entry.user === user && entry.until > now()));
+      }
+      sessions.delete(key);
       cookie(request, response, '');
     }
     return { ok: true };
   }
 
-  return { account, team, publicAction, session, manage: security.manage, smtp: !!mailer };
+  return { account, team, publicAction, session, manage: security.manage, rememberDays, smtp: !!mailer };
 }

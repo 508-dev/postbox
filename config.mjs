@@ -74,6 +74,10 @@ export function validate(config) {
       check(login.verified === undefined || typeof login.verified === 'boolean', 'Invalid email verification');
       check(login.totp === undefined || (typeof login.totp === 'string' && /^[A-Z2-7]{32}$/.test(login.totp)
         && Number.isSafeInteger(login.lastStep)), 'Invalid authenticator');
+      check(login.devices === undefined || (digest(login.digest) && Array.isArray(login.devices)
+        && login.devices.length <= 10 && login.devices.every(device => digest(device?.digest)
+          && Number.isSafeInteger(device.created) && Number.isSafeInteger(device.until)
+          && device.until > device.created && device.until - device.created <= 30 * 86400000)), 'Invalid remembered devices');
       const key = login.passkey;
       const encoded = value => typeof value === 'string' && /^[a-zA-Z0-9_-]+$/.test(value);
       check(key === undefined || (encoded(key?.id) && encoded(key.handle) && encoded(key.publicKey)

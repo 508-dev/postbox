@@ -15,6 +15,7 @@ services:
       PGDATABASE: postbox
       PGUSER: postbox
       POSTBOX_DB_PASSWORD_FILE: /run/postbox/password
+      POSTBOX_REMEMBER_DAYS: ${POSTBOX_REMEMBER_DAYS:-30}
       POSTBOX_SMTP_HOST:
       POSTBOX_SMTP_PORT:
       POSTBOX_SMTP_FROM:

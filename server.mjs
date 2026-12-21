@@ -655,7 +655,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (!logins || !admin.claimed()) return { required: !!admin && !admin.claimed() };
       return { required: false, ownerSetup: config.users.some(u => u.role === 'owner' && !u.login),
         scopedTokens: config.users.some(u => u.role === 'agent' || (u.role === 'editor' && !u.login && !config.requireMfa)),
-        smtp: logins.smtp };
+        smtp: logins.smtp, rememberDays: logins.rememberDays };
     }
     if (request.method === 'POST' && path === '/api/v1/setup') {
       if (!admin) missing();

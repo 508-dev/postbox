@@ -35,6 +35,8 @@ See [Health and telemetry](docs/monitoring.md) for in-app alerts, optional OpenT
 
 ## Sign in and invite editors
 
+Use [a passkey](docs/images/passkey-mobile.png) for direct sign-in. On a personal device, **Keep me signed in** lets your session survive restarts and deployments. [Configure the duration or revoke remembered devices](docs/hosting.md#session-duration-and-trusted-devices).
+
 Already signed in with email? Keep using that login. An old owner key only works under **Set up owner login** before the first password is saved. It cannot sign in, read data or change an existing password.
 
 Open [Account security](docs/images/account-security.png) in Settings to add a passkey or authenticator app. Keep recovery codes private. Two-factor sign-in is optional until the owner requires it. See [SMTP and account recovery](docs/hosting.md#users-and-recovery).

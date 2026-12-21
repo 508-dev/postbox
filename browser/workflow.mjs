@@ -44,11 +44,12 @@ async function desk(t, { mailer = null, passkey, getBufferStatus, monitoring, re
   app.server.listen(0, '127.0.0.1');
   await once(app.server, 'listening');
   browser = await chromium.launch();
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width: 1440, height: 1024 },
     locale: 'en-US', timezoneId: 'Asia/Tokyo',
     permissions: ['clipboard-read', 'clipboard-write'],
   });
+  const page = await context.newPage();
   if (timers) await page.clock.install({ time: now });
   else await page.clock.setFixedTime(now);
   page.setDefaultTimeout(12000);
@@ -1437,15 +1438,50 @@ test('owner adds a passkey, signs out and verifies with a resident credential', 
   await page.fill('#security-password', ownerPassword);
   await page.click('#security-body form button.primary');
   await page.waitForSelector('.recovery-list');
+  const code = (await page.innerText('.recovery-list')).split('\n')[0];
   await page.getByText('I saved my codes').click();
   await page.waitForSelector('[data-security=policy]');
+  await page.locator('[data-security=sign-out-others]').evaluate(button => button.scrollIntoView({ block: 'center' }));
   await capture('account-security');
+  await page.click('[data-security=sign-out-others]');
+  await page.fill('#security-password', ownerPassword);
+  await page.click('#security-body form button.primary');
+  await page.getByText('Security settings saved.').waitFor();
   await page.click('#security-close');
   await page.waitForSelector('#security-nudge', { state: 'hidden' });
-  await page.click('#sign-out');
+  await Promise.all([page.waitForResponse('**/auth/logout'), page.click('#sign-out')]);
+  await page.reload();
+  await page.waitForSelector('#use-passkey.primary');
+  assert.ok(await page.isHidden('#email-form'));
+  assert.ok(!await page.isChecked('#remember-device'));
+  await page.check('#remember-device');
+  await capture('passkey-first');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture('passkey-mobile');
   await page.click('#use-passkey');
   await page.waitForSelector('#queue .card');
   assert.ok(await page.isHidden('#security-nudge'));
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(8000);
+  await other.goto(page.url());
+  await other.waitForSelector('#queue .card');
+  await Promise.all([other.waitForResponse('**/auth/logout'), other.click('#sign-out')]);
+  await page.waitForSelector('#use-passkey.primary');
+  await other.close();
+  await page.click('#use-email');
+  await capture('passkey-email');
+  await page.fill('#email', ownerEmail);
+  await page.fill('#password', ownerPassword);
+  await page.click('#email-form button');
+  await page.waitForSelector('#use-code');
+  assert.ok(await page.isHidden('#factor'));
+  assert.ok(await page.isVisible('#use-passkey.primary'));
+  await capture('passkey-fallback');
+  await page.click('#use-code');
+  await page.fill('#factor', code);
+  await page.click('#email-form button');
+  await page.waitForSelector('#queue .card');
+  assert.ok(await page.evaluate(() => localStorage.getItem('postbox-device') === null));
 });
 
 test('a single brief branches into separate brand angles and drafts', async t => {

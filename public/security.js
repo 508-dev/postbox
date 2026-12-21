@@ -81,6 +81,8 @@ export function securityPanel({ api, remember, done, exit, get, node, button, fi
     if (!required) section('Password recovery', !info.smtp ? 'Email delivery is off. The server operator can configure SMTP.'
       : info.emailVerified ? 'Verified. You can request a password reset at sign-in. Your second factor stays active.'
       : 'Confirm your email before using it to reset your password.', info.smtp && !info.emailVerified ? [['Verify email', 'verify-email']] : []);
+    if (!required) section('Signed-in devices', 'End all other sessions, including remembered devices. This tab will stay signed in for up to 12 hours.',
+      [['Sign out other devices', 'sign-out-others']]);
     if (info.owner) section('Workspace policy', info.required
       ? 'Everyone needs two-factor sign-in. Scoped editor tokens are blocked.'
       : 'Optional for now. Require a passkey or authenticator for every member, including yourself. This blocks editor token access. Agent and reader integrations stay active.',
