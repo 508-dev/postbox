@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createPageLibrary } from '../facebook-pages.mjs';
-import { readFacebookPages, sendBufferDraft } from '../buffer.mjs';
+import { readBufferPages, sendBufferDraft } from '../buffer.mjs';
 import { annotate, occurrences } from '../public/page-mentions.js';
 
 const page = { id: '1234', name: 'Port Vale' };
@@ -15,7 +15,7 @@ test('request just the first 20 draft annotations and keep distinct matching Pag
   const tag = { type: 'mention', content: page.id, text: page.name };
   const edge = (channelId, annotations) => ({ node: { channelId, metadata: { annotations } } });
   let calls = 0;
-  const result = await readFacebookPages({ ...destination, fetchImpl: async (url, options) => {
+  const result = await readBufferPages({ ...destination, fetchImpl: async (url, options) => {
     calls++;
     const { query, variables } = JSON.parse(options.body);
     assert.equal(options.redirect, 'error');
@@ -31,7 +31,34 @@ test('request just the first 20 draft annotations and keep distinct matching Pag
   } });
   assert.equal(calls, 1);
   assert.deepEqual(result, [page]);
-  await assert.rejects(readFacebookPages({ ...destination, fetchImpl: async () => Response.json({ errors: [{}] }) }));
+  await assert.rejects(readBufferPages({ ...destination, fetchImpl: async () => Response.json({ errors: [{}] }) }));
+});
+
+test('LinkedIn scans and rebuilds only company Page annotations for the confirmed selection', async () => {
+  const channel = { ...destination, network: 'linkedin' };
+  const tag = { type: 'annotation', content: 'urn:li:organization:1234', text: 'Port Vale',
+    url: 'https://www.linkedin.com/company/port-vale/' };
+  const pages = await readBufferPages({ ...channel, fetchImpl: async (_, options) => {
+    const { query } = JSON.parse(options.body);
+    assert.match(query, /LinkedInPostMetadata { annotations { type content text url } }/);
+    assert.equal(query.match(/\btext\b/g).length, 1);
+    const annotations = [null, { ...tag, content: 'urn:li:person:99' },
+      { ...tag, content: 'urn:li:organization:42', url: 'https://example.test/company/port-vale' }, tag];
+    return Response.json({ data: { posts: { edges: [{ node: { channelId: channel.channelId, metadata: { annotations } } }] } } });
+  } });
+  assert.deepEqual(pages, [{ ...page, vanityName: 'port-vale' }]);
+  const tagged = annotate('🌊 @Port Vale', pages, [{ ...page, start: 3, vanityName: 'ignored' }], 'linkedin');
+  const result = await sendBufferDraft({ ...channel, ...tagged, fetchImpl: async (_, options) => {
+    const { variables: { input } } = JSON.parse(options.body);
+    assert.equal(input.saveToDraft, true);
+    assert.equal(input.text, '🌊 Port Vale');
+    assert.deepEqual(input.metadata.linkedin.annotations, [{
+      id: '1234', entity: tag.content, start: 3, length: 9, link: 'https://www.linkedin.com/company/port-vale',
+      localizedName: 'Port Vale', vanityName: 'port-vale',
+    }]);
+    return Response.json({ data: { createPost: { __typename: 'PostActionSuccess', post: { id: 'abc' } } } });
+  } });
+  assert.equal(result.status, 'success');
 });
 
 test('only exact selections become draft annotations, adjusting ranges after @ and emoji', async () => {

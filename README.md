@@ -64,6 +64,8 @@ In [New idea](docs/images/idea-desktop.png), select brands and give each its own
 
 With a writing profile, [generate a main post per brand](docs/images/brand-posts.png), revise one, then adapt the posts for selected channels. You can also skip generation and type your own copy. Saving the idea leaves existing channel drafts, approvals and schedules unchanged. See the [mobile editor](docs/images/brand-posts-mobile.png).
 
+Copy the address bar link to reopen an idea, a draft or settings. These URLs identify the workspace and item. Recipients still need their own access. [Reopening an idea](docs/images/saved-idea.png) shows the latest saved copy per channel. Choose **Open draft** to edit or review it and **Create another draft** for a separate version.
+
 Use **Previous week**, **Today** and **Next week** to browse. An open slot means a brand has no qualifying item that day. Start an idea there to prefill the brand and suggest that date when scheduling in the same session. Select a reminder to filter the draft queue and **Clear filter** to see all variants.
 
 A schedule is a reminder. Nothing is sent automatically. With direct publishing enabled, the owner can explicitly publish approved posts. Email stays manual. Reminders live in the dashboard. Each brand has its own rolling seven days, which can span eight dates in the combined view. [See the phone layout](docs/images/mobile.png).
@@ -143,7 +145,7 @@ Public posting is **off by default**. With `POSTBOX_ENABLE_PUBLISH=1`, the owner
 
 ### Buffer drafts
 
-Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for discovery and `posts:write` for new drafts. Add `posts:read` for [optional status checks](docs/images/buffer-status.png) and [reusable Facebook Page mentions](docs/providers.md#reuse-facebook-page-mentions).
+Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for discovery and `posts:write` for new drafts. Add `posts:read` for [optional status checks](docs/images/buffer-status.png) and [reusable Facebook and LinkedIn Page mentions](docs/providers.md#reuse-facebook-page-mentions).
 
 After approval, the owner or a delegate with delivery permission can choose [**Send to Buffer drafts**](docs/images/buffer.png) immediately or after scheduling. Postbox sends one text draft to the chosen account via the [official draft mutation](https://developers.buffer.com/examples/create-draft-post.html) with `saveToDraft: true`. A [successful response](docs/images/saved.png) records its Buffer ID. No automatic posting, thread splitting, retries or account switching.
 

@@ -20,6 +20,18 @@ Postbox works without an AI account. The owner can add several profiles, pick a 
 
 A profile can combine different text and image models. To use Claude for copy and OpenRouter for artwork, for example, add a Claude profile and an OpenRouter profile with only an image model. The profile menu shows profiles that have the corresponding model configured. Changing the provider or server requires a new profile. To rotate a key, edit its profile and enter a replacement. Removing a profile deletes the local entry. Revoke unwanted keys at the provider as well.
 
+## Tidy an idea or try a fresh version
+
+With a text profile, use **Tidy** under the [new idea brief](images/rewrite-idea.png), the saved idea’s editable brief or the [shared main post](images/rewrite-main.png) to correct grammar and improve flow. **Regenerate** tries a different opening and structure. An empty field can start from the title, or from the brief for an empty main post.
+
+Each click sends the title and the text being rewritten to the selected provider. A blank main post uses the brief if available. Review private notes before sending. These requests leave out brand angles and channel drafts.
+
+[Compare versions](images/rewrite-preview.png) or [review on mobile](images/rewrite-mobile.png). **Keep original** or Escape dismisses the suggestion. **Use suggestion** changes the field in the editor. Save the idea when ready. Existing brand posts and independently edited drafts stay intact.
+
+### Give feedback on one version
+
+Choose **Revise…** on a brief, shared post, brand post or channel card. Enter a direction such as “Open with the ferry ride and keep the date.” Select [Revise with feedback](images/writing-feedback.png) to review the result. Each follow-up works from the latest suggestion. Closing the review clears the feedback. Channel notes, in contrast, apply to future generations until you clear them.
+
 ## Write one post for several channels
 
 1. In **New idea**, select one or more brands. Open a saved idea from the planner or choose **Open idea & all channels** on a draft. The full editor works before any channels are connected.
@@ -28,13 +40,19 @@ A profile can combine different text and image models. To use Claude for copy an
 4. Select channels using the switches. Each channel uses its brand’s main post if filled, otherwise the shared main post. With **Manual copies**, linked drafts follow their source until you edit them. For a brand with no channels, use **Choose channels** and **Back to post** to add a destination without losing unsaved work.
 5. Choose **Adapt** to generate the selected drafts. Typing or leaving a field never sends a request. Each request includes the main post, one brand’s name and angle, and the network, length rules and adjustments for up to three of that brand’s channels. Requests run in sequence. Four channels for one brand and two for another use three requests. Providers may charge for each.
 6. [Compare the drafts](images/shared-review.png). Check facts, links and counters. Change an angle and update that brand, or [add a channel adjustment](images/shared-mobile.png) and regenerate just that card. Regeneration starts from the main post. Adjustments apply until cleared. **Out of date** flags generated copies whose inputs changed. A missing result leaves the previous copy intact. Retry the affected channel or edit it yourself.
-7. Save up to 32 selected drafts together. For editable ideas this also saves any changes to the idea and brand posts in the same transaction. [Skipped drafts](images/shared-skipped.png) keep their edits while this composer stays open, including after you save other drafts. Switch them back on to finish and save them. Closing or reloading loses unsaved channel edits and adjustment notes. Saving new drafts leaves earlier drafts and their schedules unchanged.
+7. [Save up to 32 filled drafts](images/partial-save.png) together. Empty cards and failed generations stay in the composer. Reopen the idea later to [review saved drafts](images/saved-idea.png) and finish the remaining channels. For editable ideas this also saves any changes to the idea and brand posts in the same transaction. [Skipped drafts](images/shared-skipped.png) keep their edits while this composer stays open, including after you save other drafts. Switch them back on to finish and save them. Closing or reloading loses unsaved channel edits and adjustment notes. Saving new drafts leaves earlier drafts and their schedules unchanged.
+
+[Keep editing while Postbox writes](images/brand-writing.png). If you change a source, angle, note or draft during generation, Postbox skips affected results and keeps your edits. **Stop generating** keeps completed work, ignores the current result and skips remaining requests. The provider may still finish and bill the current request. Wait for completion or stop before saving or starting another batch.
+
+[Progress](images/writing-progress.png) counts individual results as each batch returns. For [failed items](images/writing-errors.png), expand **Details** on the affected card to see the profile, model and elapsed time. Provider errors and missing drafts have separate messages. Select **Retry** in the footer to retry only failed, unchanged items in the selection. Channel retries run one at a time so a malformed batch does not have to be repeated. Nothing retries automatically. Each retry or revision can incur a charge.
 
 Each draft still needs its own approval and schedule. Attach any required Instagram image by editing that draft before approval.
 
 ### Adapt the call to action
 
 Name the Page and give the main website URL in the shared post. When there are several links, say which one to feature in the brand angle. For example, “I’m the founder. Invite people to follow Tide Atlas. The main website is https://tide.example/.”
+
+The writer is asked to avoid tagging the posting account. Name any related brand you want to introduce in the copy or angle. Postbox does not send a directory of your brands to the model. A suggested name is plain text until you confirm a tag on a supported channel.
 
 When you ask for a call to action or include one in the post, **Adapt** gives the writer different instructions for each destination.
 

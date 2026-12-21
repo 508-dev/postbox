@@ -16,7 +16,12 @@ export function occurrences(text, name) {
 }
 
 // Rebuild indices after removing only the @ markers the owner explicitly selected.
-export function annotate(text, pages, choices) {
+function pageUrl(page, network) {
+  return network === 'linkedin' ? 'https://www.linkedin.com/company/' + page.vanityName :
+    'https://www.facebook.com/' + page.id;
+}
+
+export function annotate(text, pages, choices, network = 'facebook_page') {
   if (!Array.isArray(choices) || !choices.length || choices.length > 10) return null;
   const annotations = [];
   let output = '', offset = 0;
@@ -28,14 +33,16 @@ export function annotate(text, pages, choices) {
     output += text.slice(offset, range.start);
     const start = output.length;
     output += page.name;
+    if (network === 'linkedin' && !page.vanityName) return null;
     annotations.push({ text: page.name, indices: [start, output.length], content: page.id,
-      url: 'https://www.facebook.com/' + page.id });
+      url: pageUrl(page, network), ...(network === 'linkedin' && { vanityName: page.vanityName }) });
     offset = range.end;
   }
   return { text: output + text.slice(offset), annotations };
 }
 
-export function mountPages({ container, node, button, request, input, draft, save, onChange }) {
+export function mountPages({ container, node, button, request, input, draft, save, onChange, network }) {
+  const site = network === 'linkedin' ? 'LinkedIn' : 'Facebook';
   const root = node('div', null, 'page-tags');
   const status = node('p', '', 'subtle');
   status.setAttribute('role', 'status');
@@ -43,7 +50,7 @@ export function mountPages({ container, node, button, request, input, draft, sav
   const preview = node('div', null, 'page-preview');
   const controls = node('div', null, 'actions');
   const help = node('p', '', 'subtle');
-  if (draft) root.append(node('strong', 'Facebook Page mentions'));
+  if (draft) root.append(node('strong', site + ' Page mentions'));
   root.append(help, list, preview, status, controls);
   container.append(root);
   let data, busy = false;
@@ -52,7 +59,7 @@ export function mountPages({ container, node, button, request, input, draft, sav
 
   function update() {
     if (!draft) return;
-    const tagged = selected.size && annotate(draft.text, data.pages, choices());
+    const tagged = selected.size && annotate(draft.text, data.pages, choices(), network);
     for (const control of controls.querySelectorAll('button')) control.disabled = !!selected.size;
     save.disabled = busy || !!selected.size && !tagged;
     preview.replaceChildren();
@@ -78,18 +85,19 @@ export function mountPages({ container, node, button, request, input, draft, sav
       failed ? 'Refresh failed. Showing saved Pages.' :
       checked == null ? '' : 'Last scanned ' + new Date(checked).toLocaleDateString() + ' · ' + pages.length + ' saved';
     help.textContent = checked == null
-      ? 'Scan up to 20 saved Buffer drafts on this channel for Page tags. Saves names and IDs only. Requires posts:read.'
-      : !pages.length ? 'Tag a Page in a saved Facebook draft in Buffer, then scan again.' :
+      ? 'Scan up to 20 saved Buffer drafts on this channel for Page tags. Saves Page names and IDs' + (network === 'linkedin' ? ' and company slugs' : '') + '. Requires posts:read.'
+      : !pages.length ? 'Tag a Page in a saved ' + site + ' draft in Buffer, then scan again.' :
         input ? 'Insert a name here. Confirm tags when sending to Buffer.' :
           'Check the names to tag. Unchecked names stay plain text. A leading @ is removed for selected tags.';
     list.replaceChildren();
-    for (const { name, id } of pages) {
+    for (const page of pages) {
+      const { name, id } = page;
       const item = node('div', null, 'page-option');
       const link = node('a', 'View Page ↗');
-      link.href = 'https://www.facebook.com/' + id;
+      link.href = pageUrl(page, network);
       link.rel = 'noopener noreferrer';
       link.target = '_blank';
-      link.setAttribute('aria-label', 'View ' + name + ' on Facebook, Page ' + id);
+      link.setAttribute('aria-label', 'View ' + name + ' on ' + site + ', Page ' + id);
       if (input) {
         item.append(button(name, () => {
           if (input.disabled || input.readOnly) return;

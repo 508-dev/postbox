@@ -10,7 +10,7 @@ Sign in as the local owner. Open [Settings → Edit brand](images/edit-brand.png
    | --- | --- |
    | `account:read` | List your organizations and [channels](https://developers.buffer.com/guides/team-members.html). |
    | `posts:write` | Create an approved text draft using [saveToDraft](https://developers.buffer.com/examples/create-draft-post.html). |
-   | `posts:read` | Optional. Check a saved post’s [current status](https://developers.buffer.com/types/PostStatus.html) in Buffer or scan saved drafts for Facebook Page tags. |
+   | `posts:read` | Optional. Check a saved post’s [current status](https://developers.buffer.com/types/PostStatus.html) in Buffer or scan saved drafts for Facebook and LinkedIn Page tags. |
 
    Read access includes posts and the queue. Status checks request only the saved post ID, channel ID and status. Page scans request only channel IDs and Facebook annotations. Leave the other permissions off. Buffer's write permission is broader than saving drafts. Treat the key as sensitive across every organization it can access.
 2. Open [Connect Buffer](images/buffer-connect.png). Paste the key in **Buffer API key**, then select **Find organizations**. Postbox sends the key to Buffer for lookup without saving it. Choose your organization by name and select your existing plan.
@@ -20,11 +20,13 @@ Sign in as the local owner. Open [Settings → Edit brand](images/edit-brand.png
 
 ### Reuse Facebook Page mentions
 
-1. In Buffer, tag each Page once using its Page picker. Save the Facebook draft on the channel you want to use.
-2. As the local Postbox owner, open that channel’s draft. Expand **@ Mention a Facebook Page** and choose **Scan once**. This makes one request for annotations from up to 20 saved drafts. Postbox never requests the post body. [Choose a saved name](images/page-scan.png) to insert it at the cursor, or type the exact name with or without a leading `@`.
+The same flow works for [LinkedIn company Pages](images/linkedin-tags). Each destination has its own list. Personal profiles are excluded.
+
+1. In Buffer, tag each Page once using its Page picker. Save the Facebook or LinkedIn draft on the channel you want to use.
+2. As the local Postbox owner, open that channel’s draft. Type `@` after a space or at the start of the draft, or expand **@ Mention**. Choose **Scan once**. This makes one request for annotations from up to 20 saved drafts. Postbox never requests the post body. [Choose a saved name](images/page-scan.png) to insert it at the cursor, or type the exact name with or without a leading `@`.
 3. After approval, choose **Send to Buffer drafts**. [Check each occurrence to tag](images/facebook-mentions.png) and review the highlighted preview. Use **View Page** to distinguish similar names. Unchecked names stay plain text. Only the Buffer copy loses the leading `@` for selected mentions. Choose up to ten tags.
 
-Postbox remembers up to 100 Page names and IDs per connected destination in the private `facebook-pages.json` file. **Scan again** merges new tags with saved ones. Removing the original draft from Buffer does not clear the saved list. **Forget Pages** clears it and disables automatic refresh. Archiving the destination also clears it.
+Postbox remembers up to 100 Page names and IDs per connected destination, including the company URL slug for LinkedIn, in the private `facebook-pages.json` file. **Scan again** merges new tags with saved ones. Removing the original draft from Buffer does not clear the saved list. **Forget Pages** clears it and disables automatic refresh. Archiving the destination also clears it.
 
 Automatic refresh is off by default. **Enable daily refresh** lets Postbox check in the background when you open the picker or Buffer handoff, at most once every 24 hours. The existing list stays available if the check fails. No idle polling, account-wide search or automatic tagging.
 

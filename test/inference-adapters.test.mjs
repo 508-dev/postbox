@@ -22,6 +22,8 @@ function assertPlainCopy(instruction) {
   assert.match(instruction, /literal URLs/);
   assert.match(instruction, /requested keys with plain text values/);
   assert.match(instruction, /Never invent a handle/);
+  assert.match(instruction, /Never tag the posting account itself/);
+  assert.match(instruction, /another brand only when relevant and supplied/);
 }
 
 test('strict image data URLs enforce media type, magic bytes, canonical base64 and decoded size', () => {
@@ -177,6 +179,9 @@ test('sanitizes failures, blocks redirects and remote images, and never retries'
     [{}, () => { throw new Error(leaked); }, /check the endpoint/i],
     [{}, () => new Response(leaked, { status: 401 }), /check the API key/i],
     [{}, () => new Response(leaked, { status: 429 }), /rate limit/i],
+    [{}, () => new Response(leaked, { status: 503 }), /HTTP 503/],
+    [{}, () => new Response(leaked, { status: 504 }), /timed out.*504/],
+    [{}, () => Response.json({ choices: [{ finish_reason: 'length', message: { content: leaked } }] }), /output limit/],
     [{}, () => Response.redirect(remote), /redirected/i],
     [{}, () => new Response(leaked), /invalid JSON/i],
     [{}, () => Response.json({ error: { message: leaked } }), /generation error/i],

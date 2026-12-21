@@ -165,7 +165,7 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
     if (!row) return null;
     const token = credentials({ provider: 'buffer', id: row.accountId }).token;
     return token ? { token, channelId: row.targetId, network: row.network,
-      ...(row.network === 'facebook_page' && { organizationId: (await getAccount(row.accountId)).remoteId }),
+      ...(['facebook_page', 'linkedin'].includes(row.network) && { organizationId: (await getAccount(row.accountId)).remoteId }),
       ...(row.network === 'mastodon' && { limit: channel.limit }) } : null;
   }
 
