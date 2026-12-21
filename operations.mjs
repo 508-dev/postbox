@@ -149,9 +149,9 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
         if (a.plan === 'free' && a.provider === 'buffer' && a.count >= 3) {
           items.push(alert(a.id, 'capacity', 'warning', a.name + ' · All three channels are assigned.'));
         }
-        const expiry = Date.parse(cfg.expires?.[a.id]);
+        const expiry = Date.parse(a.expiresOn || cfg.expires?.[a.id]);
         if (expiry <= time + 7 * 24 * hour) items.push(alert(a.id, 'expiry', expiry <= time ? 'critical' : 'warning',
-          a.name + ' · Check the token dated ' + new Date(expiry).toISOString().slice(0, 10) + '.'));
+          a.name + (expiry <= time ? ' · Key renewal due ' : ' · Key expires ') + new Date(expiry).toISOString().slice(0, 10) + '.'));
       }
     } catch {
       healthy = false;

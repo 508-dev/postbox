@@ -1,3 +1,4 @@
+import { fixtureAdmin, ownerSession } from './session.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -26,7 +27,7 @@ function user(role, token, brandIds = []) {
 }
 
 async function listen(t, config, intercept) {
-  const app = await createApp({ dbPath: ':memory:', config, clock: () => new Date(now) });
+  const app = await createApp({ dbPath: ':memory:', config, admin: fixtureAdmin(config), clock: () => new Date(now) });
   t.after(async () => {
     try {
       await new Promise((resolve, reject) => app.server.close(error => error ? reject(error) : resolve()));
@@ -118,9 +119,10 @@ test('owner federation reads a separate instance using its scoped reader', async
     else process.env.POSTBOX_PEERS_FILE = previousFile;
   });
 
+  const session = await ownerSession(home, ownerToken);
   async function get(origin, path, token, status) {
     const response = await fetch(origin + '/api/v1/' + path, {
-      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      headers: token === ownerToken && origin === home ? session : token ? { Authorization: 'Bearer ' + token } : {},
     });
     assert.equal(response.status, status);
     return response.json();

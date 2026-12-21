@@ -27,6 +27,13 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
     throw new HttpError(409, 'conflict', message);
   }
 
+  function expiryDate(value) {
+    if (value == null || value === '') return null;
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value))
+        || new Date(value).toISOString().slice(0, 10) !== value) invalid('Use a valid key expiry date.');
+    return value;
+  }
+
   function label(value) {
     if (typeof value !== 'string' || !value.trim() || value.length > 80 || /[\x00-\x1f]/.test(value)) {
       invalid('Provide a name of up to 80 characters.');
@@ -61,7 +68,10 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
   }
 
   async function accounts() {
-    const assigned = await mappedBufferTargets();
+    const assignments = new Map(config.brands.flatMap(brand =>
+      Object.values(brand.buffer || {}).map(id => [id, brand.id])));
+    for (const entry of await sql(`SELECT d.targetId, d.brandId FROM destinations d JOIN accounts a ON d.accountId=a.id
+      WHERE a.provider='buffer' AND d.archived=0`).all()) assignments.set(entry.targetId, entry.brandId);
     const rows = await sql(`SELECT a.*, (SELECT count(*) FROM destinations d
       WHERE d.accountId=a.id AND d.archived=0) AS count FROM accounts a ORDER BY a.rowid`).all();
     const nativeAssignments = new Map();
@@ -75,8 +85,10 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
       return {
         ...row, archived: !!row.archived, env: variable(row),
         ready: !row.archived && !!token, tokenSource: source,
+        expiresOn: row.provider === 'buffer' ? admin?.expiry?.(row.id, token) : undefined,
         targets: JSON.parse(row.targets).map(t => ({
-          ...t, assigned: row.provider === 'buffer' ? assigned.has(t.id) : !!nativeAssignments.get(row.provider)?.has(t.id),
+          ...t, assigned: row.provider === 'buffer' ? assignments.has(t.id) : !!nativeAssignments.get(row.provider)?.has(t.id),
+          ...(row.provider === 'buffer' && assignments.has(t.id) && { brandId: assignments.get(t.id) }),
         })),
       };
     });
@@ -176,7 +188,7 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
     if (!spec) invalid('Unknown network.');
     const title = label(name);
     if (/^(twitter|x)$/i.test(title)) invalid('Unsupported network.');
-    if ((await channels(brandId)).some(c => !c.archived && c.name.toLowerCase() === title.toLowerCase())) {
+    if ((await channels(brandId)).some(c => !c.archived && !(c.provider === 'manual' && builtins.includes(c.id)) && c.name.toLowerCase() === title.toLowerCase())) {
       conflict('Choose a distinct destination name for this brand.');
     }
     if (limit !== null && (!Number.isSafeInteger(limit) || limit < 1 || limit > (spec.limit ?? 8000))) {
@@ -214,12 +226,18 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
     return { channel: (await channels(brandId)).find(channel => channel.id === id) };
   }
 
+  const checked = new Map();
   const inFlight = new Set();
-  async function lookup(id) {
+  async function lookup(id, background) {
     const account = await getAccount(id);
     const { token } = credentials(account);
     if (!token) invalid('Set an account token before discovering destinations.');
+    if (background) {
+      if (account.provider !== 'buffer' || !JSON.parse(account.targets).length ||
+          checked.get(id) > Date.now() - 3600000 || inFlight.has(id)) return { cached: true };
+    }
     if (inFlight.has(id)) conflict('Discovery is already running for this account.');
+    checked.set(id, Date.now());
     inFlight.add(id);
     try {
       let targets, denied = false;
@@ -286,6 +304,7 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
       if (!token || token.length > 8192 || /[^!-~]/.test(token)) invalid('Enter a Buffer API key.');
       const organizations = route === 'accounts/buffer-organizations';
       const { remoteId, name, plan } = body;
+      const expiresOn = expiryDate(body.expiresOn);
       if (!organizations && (typeof remoteId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(remoteId) ||
         remoteId.includes(token) || label(name).includes(token))) invalid('Check the Buffer organization and account name.');
       let targets;
@@ -305,6 +324,8 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
           await sql('UPDATE accounts SET targets=? WHERE id=?').run(JSON.stringify(targets), id);
           admin.setToken('buffer', id, token, HttpError);
           written = true;
+          if (expiresOn) admin.expiry(id, token, expiresOn);
+          checked.set(id, Date.now());
           return { id };
         });
       } catch (error) {
@@ -313,19 +334,29 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
       }
     }
     const discovery = /^accounts\/([a-z0-9-]+)\/discover$/.exec(route);
-    if (discovery) return lookup(discovery[1]);
+    if (discovery) return lookup(discovery[1], body.background === true);
     const removal = /^(accounts|channels)\/([a-z0-9-]+)\/archive$/.exec(route);
+    const reminder = /^accounts\/([a-z0-9-]+)\/expiry$/.exec(route);
     const tokenUpdate = /^accounts\/([a-z0-9-]+)\/token$/.exec(route);
     return db.transaction(async () => {
       if (route === 'accounts') return addAccount(body);
       if (route === 'channels') return addChannel(body);
       if (removal) return archive(removal[1], removal[2]);
+      if (reminder && admin?.expiry) {
+        const account = await getAccount(reminder[1]);
+        const { token } = credentials(account);
+        if (account.provider !== 'buffer' || !token) invalid('Set a Buffer key first.');
+        admin.expiry(account.id, token, expiryDate(body.expiresOn));
+        return { ok: true };
+      }
       if (tokenUpdate && admin) {
         const account = await getAccount(tokenUpdate[1]);
         if (credentials(account).source === 'env') conflict('This account token is managed by an environment variable.');
         const { token } = body;
         if (token !== null && typeof token !== 'string') invalid('Provide a token or null.');
+        const expiresOn = expiryDate(body.expiresOn);
         admin.setToken(account.provider, account.id, token, HttpError);
+        if (account.provider === 'buffer' && token) admin.expiry?.(account.id, token.trim(), expiresOn);
         return { ok: true };
       }
       throw new HttpError(404, 'not_found', 'Resource not found.');

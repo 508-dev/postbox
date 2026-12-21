@@ -3,6 +3,7 @@
 !package-lock.json
 !admin.mjs
 !auth.mjs
+!login-security.mjs
 !buffer.mjs
 !catalog.mjs
 !cli.mjs

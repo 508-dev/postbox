@@ -6,7 +6,7 @@ Open **Health** in the local owner's planner. The number on the button counts it
 
 ## Internal checks
 
-Postbox checks once a minute and when opening or refreshing Health. It flags unconfirmed or rejected delivery, scheduled work at least 15 minutes overdue, seven empty brand-local days, missing tokens, failed account discovery, access denied by a provider, full Buffer Free accounts and three failed AI requests in 15 minutes. Token presence alone cannot prove that an account still works. Discovery checks use the last attempt in this process. Set known expiry dates separately. The app makes no extra calls to social providers.
+Postbox checks once a minute and when opening or refreshing Health. It flags unconfirmed or rejected delivery, scheduled work at least 15 minutes overdue, seven empty brand-local days, missing tokens, failed account discovery, access denied by a provider, full Buffer Free accounts and three failed AI requests in 15 minutes. Token presence alone cannot prove that an account still works. Discovery checks use the last attempt in this process. For Buffer use **Channels → Manage connection** to set a reminder seven days before key expiry. A saved date takes precedence over operator expiry settings. Health itself makes no extra calls to social providers.
 
 In-app monitoring is on. External reporting, heartbeat requests, remote polling and scraping are off by default. Alert identities, acknowledgements and preferences persist in `alerts.json`. Health counters and recent failure samples restart with the process.
 

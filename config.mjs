@@ -20,7 +20,7 @@ export function provision(config, name, role, brandIds) {
 const label = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 80 && !value.includes('\0');
 export const isInstanceId = label;
 export const validEmail = value => typeof value === 'string' && value.length <= 254 &&
-  value === value.toLowerCase() && /^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+\.[^\s@\p{Cc}]+$/u.test(value);
+  !/[<>,:;]/.test(value) && value === value.toLowerCase() && /^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+\.[^\s@\p{Cc}]+$/u.test(value);
 
 export function validate(config) {
   const check = (valid, message) => {
@@ -28,6 +28,7 @@ export function validate(config) {
   };
   const slug = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(value);
   check(isInstanceId(config?.instanceId), 'Missing instance ID');
+  check(config.requireMfa === undefined || typeof config.requireMfa === 'boolean', 'Invalid sign-in policy');
   check(Array.isArray(config.brands), 'Invalid brands list');
   const ids = new Set();
   const channels = new Set();
@@ -70,6 +71,15 @@ export function validate(config) {
       check(login.inviteHash !== undefined
         ? user.role === 'editor' && digest(login.inviteHash) && Number.isSafeInteger(login.expiresAt) && !login.digest
         : digest(login.digest) && digest(login.salt), 'Invalid sign-in credentials');
+      check(login.verified === undefined || typeof login.verified === 'boolean', 'Invalid email verification');
+      check(login.totp === undefined || (typeof login.totp === 'string' && /^[A-Z2-7]{32}$/.test(login.totp)
+        && Number.isSafeInteger(login.lastStep)), 'Invalid authenticator');
+      const key = login.passkey;
+      const encoded = value => typeof value === 'string' && /^[a-zA-Z0-9_-]+$/.test(value);
+      check(key === undefined || (encoded(key?.id) && encoded(key.handle) && encoded(key.publicKey)
+        && Number.isSafeInteger(key.counter) && typeof key.origin === 'string'), 'Invalid passkey');
+      check(login.recovery === undefined || ((!!login.totp || !!key) && Array.isArray(login.recovery)
+        && login.recovery.every(digest)), 'Invalid recovery codes');
       emails.add(login.email);
     }
     names.add(user.name);

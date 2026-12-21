@@ -12,8 +12,10 @@ import { createAdmin, issueSetupCode } from '../admin.mjs';
 import { discoverNative, publishNative } from '../native.mjs';
 
 let fixtureNumber = 0;
+const ownerEmail = 'owner@example.test';
+const ownerPassword = 'fictional long test phrase';
 
-async function desk(t, { monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
+async function desk(t, { passkey, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
   if (separate) config.brands[0].overview = false;
@@ -27,7 +29,7 @@ async function desk(t, { monitoring, reporter, unclaimed = false, workspaceReque
   const now = new Date('2030-06-03T17:00:00Z');
   if (!unclaimed) await seedDemo({ config, dbPath, databaseUrl, token, now });
   const admin = createAdmin({ dir, config });
-  const app = await createApp({ config, admin, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
+  const app = await createApp({ config, admin, getBufferStatus, authClock: Date.now, mailer: null, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -49,33 +51,44 @@ async function desk(t, { monitoring, reporter, unclaimed = false, workspaceReque
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const capture = async name => {
-    if ((process.env.POSTBOX_SCREENSHOTS ?? process.env.GROWTH_SCREENSHOTS) === '1') {
+    if (process.env.POSTBOX_CAPTURE?.split(',').includes(name) || (process.env.POSTBOX_SCREENSHOTS ?? process.env.GROWTH_SCREENSHOTS) === '1') {
       await page.screenshot({ path: 'docs/images/' + name + '.png', animations: 'disabled', fullPage: name === 'reminders' });
     }
   };
-  await page.goto('http://127.0.0.1:' + app.server.address().port);
+  await page.goto((passkey ? 'http://localhost:' : 'http://127.0.0.1:') + app.server.address().port);
   assert.equal(await page.title(), 'Postbox · Social calendar');
   assert.equal((await page.innerText('.wordmark')).trim(), 'Postbox');
   assert.equal(await page.getAttribute('link[rel="icon"]', 'href'), '/postbox.svg');
   assert.ok(await page.locator('.wordmark img').evaluate(img => img.naturalWidth > 0));
   t.after(() => assert.deepEqual(errors, []));
-  if (unclaimed) return { page, code: issueSetupCode(dir, config.instanceId) };
-  await page.click('#use-token');
-  await page.fill('#token', token);
-  await page.click('#signin-form button');
+  if (unclaimed) return { page, capture, code: issueSetupCode(dir, config.instanceId) };
+  await page.click('#use-setup');
+  await page.fill('#setup-token', token);
+  await page.fill('#setup-email', ownerEmail);
+  await page.fill('#setup-password', ownerPassword);
+  await page.fill('#setup-confirm', ownerPassword);
+  await page.click('#setup-finish');
   await page.waitForSelector('#queue .card');
   return { page, now, capture, token, reader, editor, dir };
 }
 
-test('claim with a code alone, save the token and add a first brand without an ID', async t => {
-  const { page, code } = await desk(t, { unclaimed: true });
+test('claim with a code alone, create the owner login and add a first brand without an ID', async t => {
+  const { page, code, capture } = await desk(t, { unclaimed: true });
   await page.fill('#setup-code', code);
   const claim = page.waitForRequest('**/api/v1/setup');
   await page.click('#setup-form button');
   assert.deepEqual(Object.keys((await claim).postDataJSON()), ['code']);
-  await page.waitForSelector('#setup-token');
-  assert.ok(await page.isDisabled('#setup-finish'));
-  await page.check('#setup-saved');
+  await page.waitForSelector('#setup-email');
+  assert.ok(await page.isHidden('#setup-token'));
+  await page.fill('#setup-email', ownerEmail);
+  await page.fill('#setup-password', 'short');
+  await page.fill('#setup-confirm', 'mismatch');
+  assert.match(await page.innerText('#setup-password-hint'), /10 more/);
+  assert.match(await page.innerText('#setup-confirm-hint'), /do not match/);
+  await capture('password-feedback');
+  await page.fill('#setup-password', ownerPassword);
+  await page.fill('#setup-confirm', ownerPassword);
+  assert.match(await page.innerText('#setup-confirm-hint'), /Passwords match/);
   await page.click('#setup-finish');
   await page.waitForSelector('#setup-skip');
   assert.ok(!(await page.inputValue('#setup-token')));
@@ -140,7 +153,7 @@ test('owner plans, approves and hands off a manual idea in the browser', async t
   await page.fill('#idea-title', 'Islands by night');
   await page.fill('#idea-body', 'Interview the crew of the last ferry.');
   await page.click('#drawer-form button.primary');
-  await page.selectOption('#draft-channel', 'linkedin');
+  await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
   const copy = 'Meet the crew who keep the islands connected long after sunset.';
   await page.fill('#draft-text', copy);
   await page.click('#drawer-form button.primary');
@@ -233,11 +246,12 @@ test('overview excludes busy brands until deliberately selected', async t => {
   await page.click('#view-all-brands');
   assert.equal(await filter.inputValue(), '@all');
   assert.equal(await queue.count(), 7);
-  await page.click('#sign-out');
-  await page.click('#use-token');
-  await page.fill('#token', token);
-  await page.click('#signin-form button');
-  await page.waitForSelector('#queue .card');
+  await Promise.all([page.waitForResponse('**/auth/logout'), page.click('#sign-out')]);
+  await page.fill('#email', ownerEmail);
+  await page.fill('#password', ownerPassword);
+  await page.click('#email-form button');
+  await page.waitForSelector('#queue .card, #signin-error:not(:empty)');
+  assert.equal(await page.innerText('#signin-error'), '');
   assert.equal(await filter.inputValue(), '@overview');
 });
 
@@ -251,6 +265,11 @@ test('configure accounts and hand an approved draft to the chosen Buffer channel
   });
   const sent = [];
   const { page, capture } = await desk(t, {
+    getBufferStatus: async ({ bufferId, channelId }) => {
+      assert.equal(bufferId, 'example-581');
+      assert.equal(channelId, 'bay');
+      return 'scheduled';
+    },
     discover: async ({ provider, remoteId, token }) => {
       if (provider === 'metricool') {
         if (token !== 'fixture-' + remoteId) throw new Error('Wrong profile');
@@ -268,7 +287,8 @@ test('configure accounts and hand an approved draft to the chosen Buffer channel
   const confirm = () => page.click('#drawer-form button.primary');
   async function add(provider, id, name, remoteId) {
     await page.click('#add-account');
-    await page.selectOption('#account-provider', provider);
+    if (provider === 'buffer') await page.click('#buffer-manual');
+    else await page.selectOption('#account-provider', provider);
     await page.click('.account-fields > summary');
     await page.fill('#account-id', id);
     await page.fill('#account-name', name);
@@ -277,13 +297,14 @@ test('configure accounts and hand an approved draft to the chosen Buffer channel
     assert.ok((await page.innerText('#account-env-guide')).includes(variable));
     await confirm();
     await page.waitForSelector('#add-account');
-    assert.ok((await page.textContent('#drawer-object')).includes(variable));
+    assert.ok(await page.isVisible('[data-connection="' + id + '"]'));
   }
   await add('buffer', 'harbour', 'Harbour desk', 'org-harbour');
   for (const [id, name, remoteId, brand] of [
     ['print', 'Print studio', '123', 'fern'], ['walks', 'Walking tours', '456', 'tide'],
   ]) {
     await add('metricool', id, name, remoteId);
+    await page.click('[data-connection="' + id + '"]');
     await page.click('[data-account-token="' + id + '"]');
     await page.fill('#provider-token', 'fixture-' + remoteId);
     await confirm();
@@ -361,6 +382,9 @@ Bookmark this route for your next coastal getaway.`);
   await confirm();
   await page.getByText(/Buffer draft ID.*example-581/).waitFor();
   await capture('saved');
+  await page.getByText('Check Buffer status').click();
+  await page.getByText(/In Buffer now · scheduled/).waitFor();
+  await capture('buffer-status');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].channelId, 'bay');
   assert.equal(sent[0].network, 'threads');
@@ -379,7 +403,7 @@ test('the composer counts links per destination and preserves the original copy'
 
   const intro = 'A weekend on foot in Port Vale. Follow the blue trail from the pier to the old lighthouse.\n\nRead the guide at ';
   const url = 'https://tide.example/guides/port-vale/lighthouse-walk?season=summer&route=coastal';
-  await page.selectOption('#draft-channel', 'linkedin');
+  await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
   await page.fill('#draft-text', intro + url);
   await page.click('#drawer-form .copy-usage summary');
   const counter = page.locator('#drawer-form .copy-usage details p');
@@ -481,7 +505,8 @@ test('owner verifies six direct destinations and confirms posts through mocked p
   for (const [provider, remoteId, name] of providers) {
     const id = 'direct-' + provider.replace('_', '-');
     await page.click('#add-account');
-    await page.selectOption('#account-provider', provider);
+    if (provider === 'buffer') await page.click('#buffer-manual');
+    else await page.selectOption('#account-provider', provider);
     await page.click('.account-fields > summary');
     await page.fill('#account-id', id);
     await page.fill('#account-name', name);
@@ -491,6 +516,7 @@ test('owner verifies six direct destinations and confirms posts through mocked p
       await capture('direct-account');
     }
     await confirm();
+    await page.click('[data-connection="' + id + '"]');
     await page.click('[data-account-token="' + id + '"]');
     await page.fill('#provider-token', 'fictional-' + id);
     await confirm();
@@ -603,7 +629,7 @@ test('plan from a future gap, protect unsaved work and schedule in the brand tim
   assert.equal(await page.inputValue('#idea-brand'), 'tide');
   await page.fill('#idea-title', 'Night boats return');
   await confirm();
-  await page.selectOption('#draft-channel', 'linkedin');
+  await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
   const copy = 'The night ferry returns on Friday. Meet us at the north pier.';
   await page.fill('#draft-text', copy);
   const dismiss = async trigger => {
@@ -643,7 +669,9 @@ test('plan from a future gap, protect unsaved work and schedule in the brand tim
   await click('#close-drawer');
   await page.locator('#agenda .slot').filter({ hasText: 'Night boats return' }).waitFor();
   assert.ok(await page.locator('#queue .queue-snippet').filter({ hasText: 'jacket' }).count());
-  const res = await fetch(page.url() + 'api/v1/state', { headers: { Authorization: 'Bearer ' + token } });
+  const res = await page.request.get(page.url() + 'api/v1/state', { headers: {
+    'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')),
+  } });
   const saved = (await res.json()).drafts.find(draft => draft.text.includes('jacket'));
   assert.equal(saved.scheduledAt, '2030-06-15T01:30:00.000Z');
   assert.equal(saved.scheduledDate, '2030-06-14');
@@ -739,7 +767,7 @@ test('owner configures optional inference, previews text and edits a generated i
   await click('#close-drawer');
   assert.equal(requests.length, 0);
   await page.locator('#ideas .card').filter({ hasText: 'Port Vale' }).click();
-  await page.selectOption('#draft-channel', 'linkedin');
+  await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
   await click('#assistant-panel > summary');
   await page.fill('#assistant-prompt', 'Invite readers to walk the coastal path from Port Vale pier to the lighthouse.');
   await run();
@@ -933,7 +961,7 @@ test('pair workspaces, schedule across a shared brand slug, revoke and unlink', 
   assert.equal(await page.innerText('#drawer-workspace'), 'Harbour Studio · ' + origin);
   await page.fill('#idea-title', title);
   await page.click('#drawer-form button.primary');
-  await page.selectOption('#draft-channel', 'linkedin');
+  await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
   await page.fill('#draft-text', 'Our last sailing leaves the old pier at eight. Bring a jacket for the ride home.');
   await page.click('#drawer-form button.primary');
   for (const action of ['submit', 'approve', 'schedule']) {
@@ -1095,10 +1123,17 @@ test('brand picker, backdrop and guided Buffer connection keep the chosen brand'
     if (token !== 'fictional-buffer') throw new Error('Incorrect key');
     if (organizations) return [{ id: 'studio', name: 'Pine Studio' }, { id: 'bay', name: 'Bay Club' }];
     if (remoteId !== 'bay') throw new Error('Incorrect organization');
-    return [{ id: 'bay-thread', name: 'Bay weekend', network: 'threads' }];
+    return [{ id: 'bay-thread', name: 'Bay weekend', network: 'threads' },
+      { id: 'bay-linked', name: 'Bay Club', network: 'linkedin' },
+      { id: 'bay-blue', name: 'Bay Club', network: 'bluesky' }];
   } });
   const click = name => page.getByRole('button', { name, exact: true }).click();
   const submit = () => page.click('#drawer-form button.primary');
+  await page.click('#manage-channels');
+  await page.click('#add-account');
+  await page.waitForSelector('#buffer-key');
+  assert.equal(await page.locator('#account-remote-id').count(), 0);
+  await page.click('#close-drawer');
   await page.click('#settings');
   await capture('settings');
   await page.mouse.click(20, 200);
@@ -1122,14 +1157,42 @@ test('brand picker, backdrop and guided Buffer connection keep the chosen brand'
   await submit();
   await page.selectOption('#buffer-organization', 'bay');
   assert.equal(await page.inputValue('#buffer-name'), 'Bay Club');
+  assert.ok(await page.isHidden('#buffer-name'));
+  await page.fill('#buffer-expiry', '2030-06-08');
+  await capture('buffer-expiry');
   await submit();
-  await page.waitForSelector('#destination-target');
-  assert.equal(await page.inputValue('#destination-brand'), 'bay-club');
-  assert.equal(await page.inputValue('#destination-network'), 'threads');
-  assert.equal(await page.inputValue('#destination-target'), 'bay-thread');
-  await capture('buffer-destination');
+  const assign = id => page.locator('[data-assign-target="' + id + '"]');
+  await assign('bay-thread').waitFor();
+  const chooser = page.getByLabel('Brand for Threads · Bay weekend');
+  assert.equal(await chooser.inputValue(), 'bay-club');
+  await assign('bay-thread').click();
+  await page.getByText('Threads assigned to Bay Club.').waitFor();
+  await page.getByText(/3 found in Buffer · 1 of 3/).waitFor();
+  assert.doesNotMatch(await page.innerText('#drawer-object'), /Instagram · Manual|Reddit · Manual/);
+  assert.ok(await page.isHidden('[data-account-token]'));
+  await capture('channel-assignment');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture('channel-assignment-mobile');
+  assert.ok(await page.evaluate(() => document.querySelector('#drawer').scrollWidth <= document.querySelector('#drawer').clientWidth));
+  await page.getByLabel('Brand for LinkedIn · Bay Club').selectOption('tide');
+  await assign('bay-linked').click();
+  await page.getByText('LinkedIn assigned to Tide Atlas.').waitFor();
+  await assign('bay-blue').click();
+  await page.getByText('Bluesky assigned to Bay Club.').waitFor();
+  await page.getByText(/3 found in Buffer · 3 of 3/).waitFor();
+  await page.getByLabel('Archive destination Bay weekend').click();
   await submit();
-  await page.getByText('Bay weekend added.').waitFor();
+  await assign('bay-thread').waitFor();
+  await page.click('[data-connection]');
+  assert.equal(await page.inputValue('#connection-expiry'), '2030-06-08');
+  await capture('connection-settings');
+  await page.click('#close-drawer');
+  await page.click('#new-idea');
+  await page.fill('#idea-title', 'Bay Club weekend');
+  await submit();
+  await page.waitForSelector('#draft-channel');
+  assert.equal(await page.locator('#draft-channel option').count(), 1);
+  assert.match(await page.innerText('#draft-channel'), /Bluesky/);
 });
 
 test('email sign-in and invited editors share only chosen brands', async t => {
@@ -1142,6 +1205,7 @@ test('email sign-in and invited editors share only chosen brands', async t => {
   await page.click('#settings');
   await click('Email & password');
   await page.fill('#login-email', owner);
+  await page.fill('#login-current', ownerPassword);
   await page.fill('#login-new', password);
   await page.fill('#login-confirm', password);
   await submit();
@@ -1160,6 +1224,7 @@ test('email sign-in and invited editors share only chosen brands', async t => {
   await page.fill('#email', editor);
   await page.fill('#invite-code', code);
   await page.fill('#password', password);
+  await page.fill('#password-confirm', password);
   await page.click('#email-form button');
   await page.waitForSelector('#queue .card');
   await page.reload();
@@ -1178,4 +1243,28 @@ test('email sign-in and invited editors share only chosen brands', async t => {
   page.once('dialog', dialog => dialog.accept());
   await click('Revoke access');
   await page.getByText(editor).waitFor({ state: 'detached' });
+});
+
+test('owner adds a passkey, signs out and verifies with a resident credential', async t => {
+  const { page, capture } = await desk(t, { passkey: true });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+    protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+    hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+  await page.click('#secure-account');
+  await page.click('[data-security=passkey]');
+  await page.fill('#security-password', ownerPassword);
+  await page.click('#security-body form button.primary');
+  await page.waitForSelector('.recovery-list');
+  await page.getByText('I saved my codes').click();
+  await page.waitForSelector('[data-security=policy]');
+  await capture('account-security');
+  await page.click('#security-close');
+  await page.waitForSelector('#security-nudge', { state: 'hidden' });
+  await page.click('#sign-out');
+  await page.click('#use-passkey');
+  await page.waitForSelector('#queue .card');
+  assert.ok(await page.isHidden('#security-nudge'));
 });

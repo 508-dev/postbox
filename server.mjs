@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { protectedLogin } from './login-security.mjs';
 import { createLogins } from './auth.mjs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -6,7 +7,7 @@ import { publishMessage, validInstagramImage } from './native-policy.mjs';
 import { isNative, publishNative } from './native.mjs';
 import { openDatabase } from './database.mjs';
 import { readFederation } from './federation.mjs';
-import { sendBufferDraft } from './buffer.mjs';
+import { sendBufferDraft, readBufferStatus } from './buffer.mjs';
 import { measureText } from './public/text-length.js';
 import { createCatalog } from './catalog.mjs';
 import { createInference } from './inference.mjs';
@@ -28,6 +29,8 @@ const staticFiles = new Map([
   ['/workspace-settings.css', ['workspace-settings.css', 'text/css; charset=utf-8']],
   ['/workspaces.js', ['workspaces.js', 'text/javascript; charset=utf-8']],
   ['/workspaces.css', ['workspaces.css', 'text/css; charset=utf-8']],
+  ['/password.js', ['password.js', 'text/javascript; charset=utf-8']],
+  ['/security.js', ['security.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 
@@ -161,9 +164,9 @@ function viewIdea(row, now) {
 }
 
 export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir,
-  monitoring, reporter, inferenceFetch, workspaceRequest, clock = () => new Date(), sendBuffer = sendBufferDraft, publish = publishNative, discover }) {
+  monitoring, reporter, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
-  const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, now: () => clock().getTime() });
+  const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, now: authClock ?? (() => clock().getTime()) });
   const workspaces = admin && dataDir && createWorkspaces({ dir: dataDir, config, clock, HttpError,
     request: workspaceRequest });
   const db = await openDatabase({ dbPath, databaseUrl, onDisconnect, requireExisting, instanceId: config.instanceId });
@@ -309,6 +312,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     } : {};
     const identity = { name: user.name, role: user.role };
     if (logins && !user.delegated && (user.role === 'owner' || user.login)) identity.canManageLogin = true;
+    if (identity.canManageLogin && user.login?.digest) identity.protected = protectedLogin(user.login);
     if (user.role === 'delegate') identity.permissions = user.permissions;
     if (user.role === 'owner' && workspaces) {
       try {
@@ -523,12 +527,15 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     });
   }
 
-  function authenticate(request) {
+  function authenticate(request, bootstrap = false) {
     const match = /^Bearer ([^\s]{1,1024})$/i.exec(request.headers.authorization ?? '');
     const hash = match && createHash('sha256').update(match[1]).digest('hex');
     const user = request.headers.authorization === undefined ? logins?.session(request)
       : hash && (config.users.find(user => user.tokenHash === hash) ?? workspaces?.authenticate(hash));
-    if (!user) throw new HttpError(401, 'unauthorized', 'A valid bearer token is required.');
+    const ownerKey = user?.role === 'owner' && request.headers.authorization !== undefined;
+    if (!user || (ownerKey && (!bootstrap || user.login))) {
+      throw new HttpError(401, 'unauthorized', 'Sign in with email or use a valid scoped access token.');
+    }
     const brands = config.brands.filter(brand => user.role === 'owner' || user.brandIds.includes(brand.id));
     if (user.delegated && brands.length === 0) {
       throw new HttpError(403, 'forbidden', 'This token has no available brands.');
@@ -564,7 +571,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       return { ok: true };
     }
     if (request.method === 'GET' && path === '/api/v1/setup/status') {
-      return { required: !!admin && !admin.claimed() };
+      if (!logins || !admin.claimed()) return { required: !!admin && !admin.claimed() };
+      return { required: false, ownerSetup: config.users.some(u => u.role === 'owner' && !u.login),
+        scopedTokens: config.users.some(u => u.role === 'agent' || (u.role === 'editor' && !u.login && !config.requireMfa)),
+        smtp: logins.smtp };
     }
     if (request.method === 'POST' && path === '/api/v1/setup') {
       if (!admin) missing();
@@ -575,19 +585,26 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
     if (admin && !admin.claimed()) throw new HttpError(403, 'setup_required', 'Set up this instance first.');
     const method = request.method;
-    if (logins && method === 'POST' && ['/api/v1/auth/login', '/api/v1/auth/join', '/api/v1/auth/logout'].includes(path)) {
-      const body = await readJson(request, 4096);
-      if (path.endsWith('/logout')) return logins.logout(request, response);
-      return logins.signIn(request, response, body, path.endsWith('/join'));
+    const actionName = path.match(/^\/api\/v1\/auth\/(login|join|logout|passkey-options|passkey-login|forgot|reset)$/)?.[1];
+    if (logins && method === 'POST' && actionName) {
+      return logins.publicAction(request, response, actionName, await readJson(request, 16384));
     }
     if (method === 'POST' && ['/api/v1/workspaces/inspect', '/api/v1/workspaces/redeem'].includes(path)) {
       if (!workspaces) missing();
-      if (request.headers.authorization !== undefined) {
+      if (request.headers.authorization !== undefined || request.headers['x-postbox-session'] !== undefined) {
         throw new HttpError(403, 'forbidden', 'Pairing requires an invitation code.');
       }
       return workspaces.handle({ path, method, body: await readJson(request), response });
     }
-    const user = authenticate(request);
+    const bootstrap = method === 'POST' && path === '/api/v1/auth/account' && !!logins;
+    const user = authenticate(request, bootstrap);
+    function enforcePolicy() {
+      if (!user.delegated && config.requireMfa && ['owner', 'editor'].includes(user.role) && !protectedLogin(user.login)
+          && !(bootstrap && !user.login && user.role === 'owner') && path !== '/api/v1/auth/security') {
+        throw new HttpError(403, 'enrollment_required', 'Set up two-factor sign-in before continuing.');
+      }
+    }
+    enforcePolicy();
     if (user.delegated) {
       const state = method === 'GET' && path === '/api/v1/state';
       const create = method === 'POST' && ['/api/v1/ideas', '/api/v1/drafts'].includes(path);
@@ -600,10 +617,16 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     // A team member can be revoked or sign out while uploading a request.
     async function readAuthorized(maxBytes) {
       const data = await readJson(request, maxBytes);
+      enforcePolicy();
       if (!request.headers.authorization && logins?.session(request)?.tokenHash !== user.tokenHash) {
         throw new HttpError(401, 'unauthorized', 'Your session ended. Sign in again.');
       }
       return data;
+    }
+    if (logins && path === '/api/v1/auth/security' && ['GET', 'POST'].includes(method)) {
+      const body = method === 'POST' ? await readAuthorized() : undefined;
+      if (request.headers.authorization !== undefined) throw new HttpError(403, 'forbidden', 'Use a signed-in account.');
+      return logins.manage(request, response, logins.session(request), body);
     }
     if (logins && (path === '/api/v1/auth/account' || path === '/api/v1/team') && ['GET', 'POST'].includes(method)) {
       if (path.endsWith('/team') && user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can manage the team.');
@@ -667,7 +690,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const discovery = /^\/api\/v1\/accounts\/([^/]+)\/discover$/.exec(path);
       try {
         const result = await catalog.handle(path, await readAuthorized());
-        if (discovery) operations?.discovery(discovery[1], true);
+        if (discovery && !result.cached) operations?.discovery(discovery[1], true);
         return result;
       } catch (error) {
         if (discovery && error.code === 'discovery_failed') operations?.discovery(discovery[1], false, error.denied);
@@ -685,6 +708,20 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       operations?.milestone('draft_created');
       response.statusCode = 201;
       return result;
+    }
+    const statusCheck = /^\/api\/v1\/drafts\/([a-f0-9-]{36})\/buffer-status$/.exec(path);
+    if (statusCheck) {
+      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can check Buffer.');
+      await readAuthorized();
+      const row = await sql(joinedDrafts + ' WHERE d.id=?').get(statusCheck[1]);
+      if (!row?.bufferId || row.status !== 'buffer_draft') missing();
+      const destination = await catalog.delivery(row.brandId, row.channel);
+      if (!destination) throw new HttpError(409, 'unavailable', 'Check the Buffer connection for this destination.');
+      try {
+        return { status: await getBufferStatus({ ...destination, bufferId: row.bufferId }) };
+      } catch {
+        throw new HttpError(502, 'status_unavailable', 'Could not check Buffer. Check posts:read, channel access and request limits.');
+      }
     }
     const action = /^\/api\/v1\/drafts\/([a-f0-9-]{36})\/([a-z_]+)$/.exec(path);
     if (!action) missing();

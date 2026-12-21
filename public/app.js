@@ -1,3 +1,5 @@
+import { passwordPair } from './password.js';
+import { passkeyRequest, securityPanel } from './security.js';
 import { mountHealth } from './health.js';
 import { renderAgenda, renderQueue, scheduleFields, rememberGap, resetPlanner } from './calendar.js';
 import { mountAssistant, mountSettings } from './assistant.js';
@@ -110,7 +112,7 @@ async function localApi(path, payload, signal) {
     }
     const message = result?.error?.code === 'unauthorized' && current?.sessionId
       ? 'Your session ended. Sign in again.' : result?.error?.message;
-    throw Object.assign(new Error(typeof message === 'string' && message ? message : 'The request failed.'), { status: response.status });
+    throw Object.assign(new Error(typeof message === 'string' && message ? message : 'The request failed.'), { status: response.status, code: result?.error?.code });
   }
   if (!result || typeof result !== 'object') throw new Error('The server returned an unexpected response.');
   return result;
@@ -361,6 +363,11 @@ function destinationFor(draft) {
   return brandFor(draft.brandId).channels.find(({ id }) => id === draft.channel);
 }
 
+// Keep legacy network IDs readable on old drafts and through the API.
+function configured(destination) {
+  return !destination.archived && !(destination.provider === 'manual' && Object.hasOwn(channelGuidance, destination.id));
+}
+
 function destinationLabel(destination, compact = false) {
   const provider = { manual: 'Manual', buffer: 'Buffer', metricool: 'Metricool manual' }[destination.provider] || (isDirect(destination.provider) ? 'Direct publishing' : destination.provider);
   const network = state.networks.find(({ id }) => id === destination.network)?.name;
@@ -368,7 +375,7 @@ function destinationLabel(destination, compact = false) {
     ? [destination.provider !== 'manual' && provider]
     : [network !== destination.name && network, provider, destination.accountName,
       destination.targetName !== destination.name && destination.targetName];
-  return [destination.name, ...context, destination.archived && 'Archived'].filter(Boolean).join(' · ');
+  return [...new Set([destination.name, ...context, destination.archived && 'Archived'].filter(Boolean))].join(' · ');
 }
 
 function textUsage(text, destination) {
@@ -491,6 +498,7 @@ function render() {
   document.querySelector('.agenda-section').hidden = empty;
   document.querySelector('.desk').hidden = empty;
   get('new-idea').disabled = combined || !canCreate || !state.brands.length;
+  get('security-nudge').hidden = !local || state.user.protected !== false || dismissed;
   get('manage-channels').hidden = !owner;
   get('settings').hidden = !owner && !(local && state.user.canManageLogin);
   get('settings').textContent = owner ? 'Settings' : 'Account';
@@ -788,9 +796,12 @@ function openIdea(id, focusComposer = true) {
   if (idea.body) context.append(node('p', idea.body, 'prose'));
   if (idea.expiresAt) context.append(node('p', (idea.expired ? 'Expired ' : 'Expires ') + displayTime(idea.expiresAt, brandFor(idea.brandId).timezone), 'subtle'));
   if (idea.expired || (workspaceView !== localView && !mayCreate(state))) return;
-  const destinations = brandFor(idea.brandId).channels.filter((destination) => !destination.archived);
+  const destinations = brandFor(idea.brandId).channels.filter(configured);
   if (!destinations.length) {
-    context.append(node('p', 'No active destinations for this brand.', 'empty'));
+    context.append(node('p', 'No destinations enabled for this brand yet.', 'empty'));
+    if (workspaceView === localView && state.user.role === 'owner') {
+      context.append(button('Choose channels', () => manageChannels('', idea.brandId), 'primary'));
+    }
     return;
   }
   const { form, finish } = makeForm('Create draft', () => {
@@ -871,7 +882,23 @@ function renderDraftContext(id) {
   if (draft.postId) target.append(node('p', 'Published post ID · ' + draft.postId, 'subtle'));
   const post = viewPostLink(draft, destination);
   if (post) target.append(post);
-  if (draft.bufferId) target.append(node('p', 'Buffer draft ID · ' + draft.bufferId, 'subtle'));
+  if (draft.bufferId) {
+    target.append(node('p', 'Buffer draft ID · ' + draft.bufferId, 'subtle'));
+    if (workspaceView === localView && state.user.role === 'owner' && draft.status === 'buffer_draft') {
+      const result = node('p', '', 'subtle');
+      result.setAttribute('role', 'status');
+      const check = button('Check Buffer status', async () => {
+        check.disabled = true;
+        result.textContent = 'Checking Buffer…';
+        try {
+          const { status } = await localApi('/drafts/' + draft.id + '/buffer-status', {});
+          result.textContent = 'In Buffer now · ' + status.replaceAll('_', ' ') + '. Postbox keeps the original handoff record.';
+        } catch (error) { result.textContent = error.message; }
+        finally { check.disabled = false; }
+      });
+      target.append(check, result);
+    }
+  }
   const actions = node('div', null, 'actions');
   const delivery = node('div', null, 'actions delivery-actions');
   const archive = node('div', null, 'actions archive-actions');
@@ -1032,18 +1059,18 @@ function providerName(provider) {
 
 function accountCapacity(account) {
   const count = account.count + (account.count === 1 ? ' active destination' : ' active destinations');
-  return account.provider === 'buffer' && account.plan === 'free' ? account.count + ' / 3 active destinations · Buffer Free' : count;
+  return account.provider === 'buffer' && account.plan === 'free' ? account.count + ' of 3 Postbox destinations assigned · Buffer Free' : count;
 }
 
 function bufferScopes() {
   const help = node('div', null, 'account-card buffer-scopes');
-  help.append(node('strong', 'Select only these two permissions'));
-  for (const [scope, purpose] of [['account:read', 'Find organizations and channels'], ['posts:write', 'Create drafts in Buffer']]) {
+  help.append(node('strong', 'Recommended Buffer permissions'));
+  for (const [scope, purpose] of [['account:read', 'Find organizations and channels'], ['posts:write', 'Create drafts in Buffer'], ['posts:read', 'Check a draft’s status (optional)']]) {
     const row = node('div');
     row.append(node('code', scope), ' ', purpose);
     help.append(row);
   }
-  help.append(node('p', 'Leave posts:read off. It only reads posts and the queue.', 'subtle'));
+  help.append(node('p', 'Status checks read one saved post at a time. Draft creation works without read access.', 'subtle'));
   return help;
 }
 
@@ -1067,9 +1094,9 @@ function openProviderGuide(brandId) {
   }
   const buffer = topic('Buffer · send text drafts', 'In Buffer, open Settings → API and create a dedicated key.');
   buffer.open = true;
-  buffer.append(bufferScopes(), node('p', 'Paste the key in Connect Buffer. Choose an organization and plan, then confirm the brand, network and channel. Save the destination. Choose it in a draft and approve the copy before sending it to Buffer.'));
+  buffer.append(bufferScopes(), node('p', 'Paste the key in Connect Buffer. Choose your organization and plan. Pick a brand beside each discovered channel and select Assign. Choose it in a draft and approve the copy before sending it to Buffer.'));
   if (state.settingsEnabled) buffer.append(button('Connect Buffer', () => openBuffer(brandId), 'primary'));
-  context.append(node('h3', 'Other providers'), node('p', 'Choose Add provider account and save its details. In Channels, choose Set token, then Discover targets. Use Add destination to pair a brand with a target.', 'subtle'));
+  context.append(node('h3', 'Other providers'), node('p', 'Choose Add provider account and save its details. In Channels, open Manage connection to save a token, then refresh the channels. Use Add destination to pair a brand with a target.', 'subtle'));
   topic('Metricool · manual handoff', 'Use your numeric user ID and an API token from Metricool’s API settings. Discovery lists brands. MCP access alone cannot authorize this API. Copy the draft to Metricool manually and record the handoff.');
   const permissions = {
     instagram: 'Request instagram_business_basic and instagram_business_content_publish. Use a Business or Creator account and a public JPEG URL.',
@@ -1081,18 +1108,27 @@ function openProviderGuide(brandId) {
   };
   for (const [id, [name, , hint]] of Object.entries(directAccounts)) topic(name + ' · direct', hint + ' ' + permissions[id]);
   context.append(button('Add provider account', () => openAccountForm(brandId)), node('h3', 'Common questions'));
-  topic('Where do I replace a key?', 'In Channels, find the account and update its token, then discover targets again. Server environment variables take precedence. Revoke the old key at the provider.');
+  topic('Where do I replace a key?', 'In Channels, choose Manage connection, update its token, then refresh. Server environment variables take precedence. Revoke the old key at the provider.');
   topic('Can I reuse an account?', 'Yes. Add another destination for each channel. Each Buffer channel can be assigned once. Postbox limits Free accounts to three active destinations. Connect another organization separately.');
   topic('Why is a channel missing?', 'Check the organization and your access in Buffer. Reconnect any disconnected or locked channels and rediscover targets. Only unassigned Threads, LinkedIn, Facebook Pages and Bluesky channels appear for the selected network.');
+  topic('What does Archive do?', 'It removes a destination from new drafts and stops provider delivery for that destination. Existing drafts stay in Postbox. Nothing is removed from Buffer. Assigning it again creates a new destination.');
   topic('Will this publish anything?', 'Connecting only looks up accounts and channels. Buffer gets drafts only. Direct publishing requires server approval and explicit human confirmation. Facebook Groups, Reddit and email use manual handoff.');
 }
 
-function openBuffer(brandId) {
+function expiryField(parent, id, value = '') {
+  const input = field(parent, id, 'Key expiry date (optional)', node('input'));
+  input.type = 'date';
+  input.value = value;
+  parent.append(node('p', 'Use the date shown in Buffer. Postbox warns you seven days before it expires.', 'subtle'));
+  return input;
+}
+
+function openBuffer(brandId, picker = false) {
   const setup = catalogForm('Connect Buffer', 'Find organizations', async () => {
     if (busy || writing) return;
     if (!choice.hidden && checkedKey === key.value) {
-      return write('/accounts/connect-buffer', { token: key.value, remoteId: org.value, name: name.value, plan: plan.value },
-        ({ id }) => openDestinationForm(brandId, id));
+      return write('/accounts/connect-buffer', { token: key.value, remoteId: org.value, name: name.value.trim() || org.selectedOptions[0].textContent.slice(0, 80), plan: plan.value, expiresOn: expiry.value },
+        ({ id }) => manageChannels('Buffer connected. Assign each channel to a brand.', brandId, id));
     }
     busy = true;
     key.readOnly = save.disabled = true;
@@ -1111,7 +1147,7 @@ function openBuffer(brandId) {
       if (form.isConnected) drawerError(error.message);
     } finally {
       key.readOnly = save.disabled = busy = false;
-      save.textContent = choice.hidden ? 'Find organizations' : 'Connect and choose channel';
+      save.textContent = choice.hidden ? 'Find organizations' : 'Connect and assign channels';
     }
   });
   if (!setup) return;
@@ -1122,6 +1158,15 @@ function openBuffer(brandId) {
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   const context = get('drawer-object');
+  if (picker) {
+    const provider = field(context, 'account-provider', 'Provider', node('select'));
+    options(provider, [['buffer', 'Buffer'], ['metricool', 'Metricool · manual handoff'],
+      ...Object.entries(directAccounts).map(([id, [name]]) => [id, name + ' · direct'])]);
+    provider.onchange = () => openAccountForm(brandId, provider.value);
+    const manual = button('Advanced · Enter Buffer organization ID', () => openAccountForm(brandId, 'buffer'), 'catalog-back');
+    manual.id = 'buffer-manual';
+    form.after(manual);
+  }
   context.append(node('p', 'Create a dedicated key in Buffer under Settings → API.'), link,
     bufferScopes(),
     node('p', 'The key can access multiple organizations and allows more than drafts. Postbox only sends approved text as drafts. Keep your key private.', 'subtle'));
@@ -1132,10 +1177,14 @@ function openBuffer(brandId) {
   choice.hidden = choice.disabled = true;
   form.append(choice);
   const org = field(choice, 'buffer-organization', 'Organization', node('select'));
-  const name = textField(choice, 'buffer-name', 'Account name in Postbox', 80);
+  const alias = node('details', null, 'account-fields');
+  alias.append(node('summary', 'Customize the display name'));
+  const name = textField(alias, 'buffer-name', 'Nickname in Postbox (optional)', 80, { required: false });
   org.onchange = () => { name.value = org.selectedOptions[0].textContent.slice(0, 80); };
   const plan = field(choice, 'buffer-plan', 'Buffer plan', node('select'));
   options(plan, [['free', 'Free · 3 active destinations'], ['paid', 'Paid']]);
+  const expiry = expiryField(choice, 'buffer-expiry');
+  choice.append(alias);
   form.append(node('p', 'Lookup does not save the key. Connecting saves it privately on this server and fetches available channels.', 'subtle'));
   finish();
   const save = form.querySelector('button.primary');
@@ -1146,12 +1195,112 @@ function openBuffer(brandId) {
   };
 }
 
-function manageChannels(message = '') {
+function connectionSettings(account) {
+  if (!showPanel('channels', null, 'Manage connection')) return;
+  const context = get('drawer-object');
+  context.append(button('← Channels', () => manageChannels(), 'catalog-back'),
+    node('h3', account.name), node('p', providerName(account.provider) + ' · ' + accountCapacity(account)));
+  if (account.tokenSource === 'env') {
+    context.append(node('p', 'This token is managed by the server. It overrides any saved token.'));
+  } else if (state.settingsEnabled) {
+    const edit = button(account.tokenSource === 'file' ? 'Manage token' : 'Set token', () => openProviderToken(account));
+    edit.dataset.accountToken = account.id;
+    context.append(edit);
+  }
+  if (account.provider === 'buffer' && account.ready && state.settingsEnabled) {
+    const card = node('form', null, 'account-card');
+    const date = expiryField(card, 'connection-expiry', account.expiresOn);
+    card.append(node('button', 'Save reminder', 'primary'));
+    card.onsubmit = event => {
+      event.preventDefault();
+      write('/accounts/' + account.id + '/expiry', { expiresOn: date.value },
+        () => manageChannels(date.value ? 'Expiry reminder saved.' : 'Expiry reminder removed.', undefined, account.id));
+    };
+    context.append(card);
+  }
+  const env = node('p', 'Server variable · ', 'subtle');
+  env.append(node('code', account.env));
+  context.append(env);
+  if (isDirect(account.provider)) context.append(node('p', directAccounts[account.provider][2], 'subtle'));
+  const archive = button('Archive connection', () => confirmCatalogArchive('/accounts', account.id, account.name));
+  archive.dataset.archiveAccount = account.id;
+  archive.disabled = account.count > 0;
+  context.append(node('p', archive.disabled ? 'Archive this account’s destinations first.' :
+    'Archiving removes the saved token from Postbox. It leaves your provider account unchanged.', 'subtle'), archive);
+}
+
+function bufferTargets(account, brandId) {
+  const group = node('div', null, 'buffer-targets');
+  const full = account.plan === 'free' && account.count >= 3;
+  for (const target of account.targets) {
+    const row = node('div', null, 'catalog-row');
+    const network = state.networks.find(item => item.id === target.network)?.name || target.network;
+    const detail = node('div');
+    detail.append(node('strong', network), node('p', target.name, 'subtle'));
+    row.append(detail);
+    if (target.assigned) {
+      row.append(badge('✓ ' + (brandFor(target.brandId)?.name || 'Assigned'), 'approved'));
+    } else if (!state.brands.length || full) {
+      row.append(node('span', full ? 'Free plan limit reached' : 'Add a brand first', 'subtle'));
+    } else {
+      const select = node('select');
+      select.setAttribute('aria-label', 'Brand for ' + network + ' · ' + target.name);
+      options(select, [['', 'Choose brand'], ...state.brands.map(item => [item.id, item.name])],
+        brandId || (state.brands.length === 1 ? state.brands[0].id : ''));
+      const assign = button('Assign', () => {
+        const brand = brandFor(select.value);
+        if (!brand) return;
+        const base = target.name.trim().slice(0, 56);
+        let name = base;
+        let suffix = 1;
+        while (/^(x|twitter)$/i.test(name) || brand.channels.some(c => configured(c) && c.name.toLowerCase() === name.toLowerCase())) {
+          name = base + ' · ' + network + (suffix > 1 ? ' ' + suffix : '');
+          suffix++;
+        }
+        write('/channels', { brandId: brand.id, name, network: target.network, accountId: account.id, targetId: target.id },
+          () => manageChannels(network + ' assigned to ' + brand.name + '.', brandId, account.id));
+      }, 'primary');
+      assign.dataset.assignTarget = target.id;
+      assign.disabled = !select.value;
+      select.onchange = () => { assign.disabled = !select.value; };
+      row.append(select, assign);
+    }
+    group.append(row);
+  }
+  return group;
+}
+
+async function refreshCachedChannels(account, row, brandId) {
+  const current = panel;
+  const active = () => row.isConnected && panel === current && !writing && workspaceView === localView;
+  try {
+    const result = await localApi('/accounts/' + encodeURIComponent(account.id) + '/discover', { background: true });
+    if (!active() || result.cached) return;
+    const snapshot = await localApi('/state');
+    if (!active()) return;
+    const latest = snapshot.accounts.find(item => item.id === account.id);
+    if (!latest || latest.archived) return;
+    if (row.contains(document.activeElement) || [...row.querySelectorAll('select')].some(item => item.dataset.edited)) {
+      row.append(node('p', 'Channels refreshed. Reopen Channels to see changes.', 'subtle'));
+      return;
+    }
+    row.querySelector('.buffer-targets')?.replaceWith(bufferTargets(latest, brandId));
+    row.querySelector('.connection-count').textContent = connectionCount(latest);
+  } catch {
+    if (active()) row.append(node('p', 'Showing saved channels. Refresh to try again.', 'subtle'));
+  }
+}
+
+function connectionCount(account) {
+  return account.targets.length + ' found in Buffer · ' + accountCapacity(account);
+}
+
+function manageChannels(message = '', brandId, firstAccount, background = false) {
   if (workspaceView !== localView || state?.user.role !== 'owner') return;
   if (!showPanel('channels', null, 'Channels')) return;
   const context = get('drawer-object');
   const actions = node('div', null, 'actions');
-  const addDestination = button('Add destination', () => openDestinationForm(), 'primary');
+  const addDestination = button('Add destination', () => openDestinationForm(brandId));
   addDestination.id = 'add-destination';
   addDestination.disabled = !state.brands.length;
   const addAccount = button('Add provider account', () => openAccountForm());
@@ -1165,14 +1314,16 @@ function manageChannels(message = '') {
   }
 
   const destinations = node('section', null, 'catalog-section');
-  destinations.append(node('h3', 'Brand destinations'));
+  destinations.append(node('h3', 'Enabled destinations'),
+    node('p', 'Archive stops new drafts and delivery here. Existing drafts and provider posts stay intact.', 'subtle'));
   for (const brand of state.brands) {
     const group = node('div', null, 'catalog-group');
     const title = node('h4');
     title.append(brandIdentity(brand));
     group.append(title);
-    if (!brand.channels.length) group.append(node('p', 'No destinations yet.', 'subtle'));
-    for (const destination of brand.channels) {
+    const enabled = brand.channels.filter(configured);
+    if (!enabled.length) continue;
+    for (const destination of enabled) {
       const row = node('div', null, 'catalog-row');
       const detail = node('div');
       const network = state.networks.find(({ id }) => id === destination.network);
@@ -1197,60 +1348,44 @@ function manageChannels(message = '') {
   const accounts = node('section', null, 'catalog-section');
   accounts.append(node('h3', 'Provider accounts'));
   if (!state.accounts.length) accounts.append(node('p', 'Add a provider account to verify a direct publishing destination, discover Buffer channels, or label manual Metricool destinations.', 'subtle'));
-  for (const account of state.accounts) {
+  const visible = state.accounts.filter(item => !item.archived);
+  visible.sort((a, b) => Number(b.id === firstAccount) - Number(a.id === firstAccount));
+  for (const account of visible) {
     const row = node('article', null, 'account-card');
     const title = node('div', null, 'meta');
     title.append(node('strong', account.name), badge(providerName(account.provider)),
       account.archived ? badge('Archived') : badge(account.ready ? 'Token configured' : 'Needs server token', account.ready ? 'approved' : 'attention'));
-    const advanced = node('details', null, 'account-advanced');
-    const env = node('p', 'Server token variable ', 'subtle');
-    env.append(node('code', account.env));
-    advanced.append(node('summary', 'Advanced account details'), env);
-    if (account.tokenSource === 'env') advanced.append(node('p', 'The environment token takes precedence over any saved token.', 'subtle'));
-    if (account.tokenSource === 'file') advanced.append(node('p', 'Using a token saved on the server.', 'subtle'));
-    if (isDirect(account.provider)) advanced.append(node('p', directAccounts[account.provider][2], 'subtle'));
-    row.append(title, node('p', accountCapacity(account), 'subtle'));
+    row.append(title);
+    const buffer = account.provider === 'buffer';
+    row.append(node('p', buffer ? connectionCount(account) : accountCapacity(account), 'subtle connection-count'));
+    if (buffer) {
+      if (account.expiresOn) {
+        const remaining = Date.parse(account.expiresOn) - Date.parse(state.now);
+        row.append(node('p', (remaining <= 0 ? 'Renew key · expiry date ' : 'Key expires ') + account.expiresOn,
+          remaining <= 7 * 86400000 ? 'badge attention' : 'subtle'));
+      }
+      row.append(bufferTargets(account, brandId));
+      row.onchange = e => { e.target.dataset.edited = 'true'; };
+      if (background && account.ready && account.targets.length) void refreshCachedChannels(account, row, brandId);
+    } else if (account.targets.length) {
+      row.append(node('p', account.targets.map(t => t.name).join(' · '), 'subtle'));
+    }
     if (account.provider === 'metricool') row.append(node('p', 'Metricool is for manual handoff. Discovery lists brands only.', 'subtle'));
-    if (isDirect(account.provider) && !account.archived) {
-      row.append(node('p', account.targets.length ? 'Target verified on last discovery.' :
-        'Run discovery to verify the target.', 'subtle'));
-    }
-    if (account.targets.length) {
-      const details = node('details');
-      const list = node('ul', null, 'subtle');
-      for (const target of account.targets) {
-        const network = state.networks.find(({ id }) => id === target.network);
-        list.append(node('li', target.name + (network ? ' · ' + network.name : '')));
-      }
-      details.append(node('summary', account.targets.length + (account.targets.length === 1 ? ' discovered target' : ' discovered targets')), list);
-      row.append(details);
-    }
-    if (!account.archived) {
-      const controls = node('div', null, 'actions');
-      const discover = button('Discover targets', () => {
-        write('/accounts/' + encodeURIComponent(account.id) + '/discover', {}, ({ targets }) =>
-          manageChannels(targets.length ? 'Discovered ' + targets.length + (targets.length === 1 ? ' target for ' : ' targets for ') + account.name + '.' : 'No compatible targets found for ' + account.name + '.'));
-      });
-      discover.dataset.discoverAccount = account.id;
-      discover.disabled = !account.ready;
-      const archive = button('Archive', () => confirmCatalogArchive('/accounts', account.id, account.name));
-      archive.dataset.archiveAccount = account.id;
-      archive.setAttribute('aria-label', 'Archive account ' + account.name);
-      archive.disabled = account.count > 0;
-      controls.append(discover);
-      if (state.settingsEnabled && account.tokenSource !== 'env') {
-        const tokenControl = button(account.tokenSource === 'file' ? 'Manage token' : 'Set token', () => openProviderToken(account));
-        tokenControl.dataset.accountToken = account.id;
-        controls.append(tokenControl);
-      }
-      row.append(controls);
-      advanced.append(archive);
-      if (archive.disabled) advanced.append(node('p', 'Archive this account’s destinations first.', 'subtle'));
-    }
-    row.append(advanced);
+    const controls = node('div', null, 'actions connection-links');
+    const discover = button('↻ Refresh', () => {
+      write('/accounts/' + encodeURIComponent(account.id) + '/discover', {}, ({ targets }) =>
+        manageChannels(targets.length ? 'Discovered ' + targets.length + (targets.length === 1 ? ' target for ' : ' targets for ') + account.name + '.' : 'No compatible targets found for ' + account.name + '.', brandId, account.id));
+    });
+    discover.dataset.discoverAccount = account.id;
+    discover.disabled = !account.ready;
+    const settings = button('Manage connection', () => connectionSettings(account));
+    settings.dataset.connection = account.id;
+    controls.append(discover, settings);
+    row.append(controls);
     accounts.append(row);
   }
-  context.append(accounts, destinations);
+  context.append(accounts);
+  if (destinations.querySelector('.catalog-group')) context.append(destinations);
 }
 
 function catalogForm(title, submitLabel, submit) {
@@ -1271,14 +1406,15 @@ function confirmCatalogArchive(path, id, name) {
   finish();
 }
 
-function openAccountForm(brandId) {
+function openAccountForm(brandId, initial) {
+  if (state.settingsEnabled && !initial) return openBuffer(brandId, true);
   const setup = catalogForm('Add provider account', 'Save account', () => {
     const payload = { id: id.value, name: name.value.trim(), provider: provider.value, remoteId: remoteId.value.trim() };
     if (provider.value === 'buffer') payload.plan = plan.value;
     write('/accounts', payload, ({ account }) => {
       const next = state.settingsEnabled && !account.ready
-        ? ' Set the token, then discover targets.'
-        : account.ready ? ' Discover targets when ready.' : ' Configure the server token, then discover targets.';
+        ? ' Open Manage connection to set a token.'
+        : account.ready ? ' Refresh to find channels.' : ' Configure the server token, then discover targets.';
       manageChannels(account.name + ' added.' + next);
     });
   });
@@ -1288,6 +1424,7 @@ function openAccountForm(brandId) {
   const provider = field(form, 'account-provider', 'Provider', node('select'));
   options(provider, [['buffer', 'Buffer'], ['metricool', 'Metricool · manual handoff'],
     ...Object.entries(directAccounts).map(([id, [name]]) => [id, name + ' · direct'])]);
+  provider.value = initial || 'buffer';
   const name = textField(form, 'account-name', 'Account name', 80);
   const plan = field(form, 'account-plan', 'Buffer plan', node('select'));
   options(plan, [['free', 'Free · 3 active destinations'], ['paid', 'Paid']]);
@@ -1330,7 +1467,10 @@ function openAccountForm(brandId) {
       buffer ? 'Use the ID for your Buffer organization.' : 'Use your Metricool user ID for manual handoff.';
     guidance.textContent = ['Use a lowercase ID beginning with a letter.', tokenHint, ...credentialHints].join(' ');
   };
-  provider.addEventListener('change', update);
+  provider.addEventListener('change', () => {
+    if (provider.value === 'buffer' && state.settingsEnabled) openBuffer(brandId, true);
+    else update();
+  });
   id.addEventListener('input', update);
   name.addEventListener('input', update);
   update();
@@ -1528,8 +1668,8 @@ async function openLogin() {
   if (panel !== current || !get('drawer').open) return;
   const context = get('drawer-object');
   if (info.owner) context.append(button('← Settings', () => openSettings(), 'catalog-back'));
-  context.append(node('p', info.email ? 'Saving a new password signs out your other sessions.' :
-    'Use email and a password for everyday sign-in. Keep your owner token in a password manager for recovery.', 'subtle'));
+  else context.append(securityButton());
+  context.append(node('p', 'Saving a new password signs out your other sessions.', 'subtle'));
   const { form, finish } = makeForm('Save sign-in', () => {
     if (password.value !== confirm.value) return drawerError('The passwords do not match.');
     write('/auth/account', { email: email.value, password: password.value, currentPassword: old?.value }, () => {
@@ -1542,14 +1682,15 @@ async function openLogin() {
   email.readOnly = !info.owner;
   email.autocomplete = 'username';
   const old = token.sessionId ? textField(form, 'login-current', 'Current password', 256) : null;
-  if (old) { old.type = 'password'; old.autocomplete = 'current-password'; }
+  if (old) { old.removeAttribute('maxlength'); old.type = 'password'; old.autocomplete = 'current-password'; }
   const password = textField(form, 'login-new', 'New password · 15 characters minimum', 256);
   const confirm = textField(form, 'login-confirm', 'Confirm new password', 256);
   for (const field of [password, confirm]) {
     field.type = 'password';
-    field.minLength = 15;
+    field.removeAttribute('maxlength');
     field.autocomplete = 'new-password';
   }
+  passwordPair(password, confirm);
   finish();
 }
 
@@ -1635,7 +1776,7 @@ function openSettings(message = '') {
   const federation = button('Connected Postbox instances', openFederation);
   federation.id = 'federation';
   if (state.inference) controls.append(button('Writing & images', () => openWriting()));
-  if (state.user.canManageLogin) controls.append(button('Email & password', openLogin), button('Team', () => openTeam()));
+  if (state.user.canManageLogin) controls.append(button('Email & password', openLogin), securityButton(), button('Team', () => openTeam()));
   controls.append(federation);
   if (state.outstandingAlerts !== undefined) controls.append(button('PostHog', () => openPostHog()));
   context.append(controls);
@@ -1689,7 +1830,7 @@ function openBrandForm(brand, onboarding = false, fromPicker = false) {
   }
   if (brand) {
     const actions = providerActions(brand.id);
-    actions.append(button('Use existing account', () => openDestinationForm(brand.id)), button('Add provider account', () => openAccountForm(brand.id)));
+    actions.append(button('Assign channels', () => manageChannels('', brand.id, undefined, true)), button('Add provider account', () => openAccountForm(brand.id)));
     get('drawer-object').append(node('h3', 'Channels for ' + brand.name), actions);
   }
   const { form, finish } = makeForm(onboarding ? 'Add brand' : 'Save brand', () => {
@@ -1802,7 +1943,7 @@ function openProviderToken(account, clearing = false) {
       drawerError('Enter a provider token.');
       return;
     }
-    write(path, { token: value }, () => manageChannels(clearing ? 'Server token cleared.' : 'Server token saved.'));
+    write(path, { token: value, expiresOn: expiry?.value }, () => manageChannels(clearing ? 'Server token cleared.' : 'Server token saved.'));
   });
   if (!setup) return;
   const { form, finish } = setup;
@@ -1817,6 +1958,7 @@ function openProviderToken(account, clearing = false) {
     input.autocomplete = 'off';
     input.required = true;
   }
+  const expiry = !clearing && account.provider === 'buffer' ? expiryField(form, 'provider-expiry') : null;
   finish();
   if (!clearing && account.tokenSource === 'file') {
     const clear = button('Clear saved token', () => openProviderToken(account, true));
@@ -1830,23 +1972,66 @@ function rememberSession({ sessionId }) {
   try { sessionStorage.setItem('postbox-session', sessionId); } catch { /* Tab-only without storage. */ }
 }
 
-function loginMode(mode) {
-  const invite = mode === 'invite';
-  get('signin-error').textContent = '';
+let dismissed = false;
+const openSecurity = securityPanel({ api: localApi, remember: rememberSession, get, node, button, field,
+  done: () => signIn(token), exit: () => get('sign-out').click() });
+function securityButton() {
+  return button('Account security', () => {
+    if (!canDiscardForm()) return;
+    get('drawer').close();
+    openSecurity();
+  });
+}
+get('secure-account').onclick = () => openSecurity();
+get('security-later').onclick = () => { dismissed = get('security-nudge').hidden = true; };
+
+let features = {};
+let mode;
+const checkPassword = passwordPair(get('password'), get('password-confirm'));
+passwordPair(get('setup-password'), get('setup-confirm'));
+function visibleField(id, visible) {
+  const input = get(id);
+  input.labels[0].hidden = input.hidden = input.disabled = !visible;
+}
+function loginMode(next, email = '') {
+  mode = next;
+  const creating = mode === 'invite' || mode === 'reset';
+  get('signin-error').textContent = get('signin-info').textContent = '';
   get('signin-form').hidden = mode !== 'token';
   get('email-form').hidden = mode === 'token';
-  for (const kind of ['token', 'email', 'invite']) get('use-' + kind).hidden = mode === kind;
-  const code = get('invite-code');
-  code.hidden = code.disabled = code.labels[0].hidden = !invite;
+  get('use-email').hidden = mode === 'email';
+  get('use-token').hidden = !features.scopedTokens || mode !== 'email';
+  get('use-invite').hidden = mode !== 'email';
+  get('use-reset').hidden = !features.smtp || mode !== 'email';
+  get('use-setup').hidden = !features.ownerSetup || mode !== 'email';
+  get('use-passkey').hidden = !window.PublicKeyCredential?.parseRequestOptionsFromJSON || mode !== 'email';
   get('email-form').reset();
   get('signin-form').reset();
-  get('password').labels[0].textContent = invite ? 'New password · 15 characters minimum' : 'Password';
-  get('password').autocomplete = invite ? 'new-password' : 'current-password';
-  get('password').minLength = invite ? 15 : 1;
-  get('email-form').querySelector('button').textContent = invite ? 'Join team' : 'Sign in';
+  get('email').value = email;
+  visibleField('invite-code', creating);
+  visibleField('password-confirm', creating);
+  visibleField('password', mode !== 'forgot');
+  visibleField('factor', false);
+  get('invite-code').labels[0].textContent = mode === 'reset' ? 'Email reset code' : 'Invitation code';
+  get('password').labels[0].textContent = creating ? 'New password' : 'Password';
+  get('password').autocomplete = creating ? 'new-password' : 'current-password';
+  checkPassword();
+  get('email-form').querySelector('button').textContent =
+    ({ invite: 'Join team', forgot: 'Request reset code', reset: 'Reset password' })[mode] || 'Sign in';
   get(mode === 'token' ? 'token' : 'email').focus();
 }
 for (const kind of ['token', 'email', 'invite']) get('use-' + kind).onclick = () => loginMode(kind);
+get('use-reset').onclick = () => loginMode('forgot', get('email').value);
+get('use-passkey').onclick = async () => {
+  const parent = get('signin');
+  parent.inert = true;
+  try {
+    rememberSession(await localApi('/auth/passkey-login', await passkeyRequest(localApi)));
+    get('email-form').reset();
+    await signIn(token);
+  } catch { get('signin-error').textContent = 'Passkey sign-in did not finish. Try again or use your password and a recovery code.'; }
+  finally { parent.inert = false; }
+};
 
 get('email-form').onsubmit = async event => {
   event.preventDefault();
@@ -1855,19 +2040,35 @@ get('email-form').onsubmit = async event => {
   form.inert = true;
   get('signin').querySelector('.signin-options').inert = true;
   get('signin-error').textContent = '';
+  const email = get('email').value;
   try {
-    const code = get('invite-code');
-    const result = await localApi(code.disabled ? '/auth/login' : '/auth/join', {
-      email: get('email').value, password: get('password').value, code: code.disabled ? undefined : code.value,
-    });
-    form.reset();
-    rememberSession(result);
-    await signIn(token);
+    const action = ({ email: 'login', invite: 'join' })[mode] || mode;
+    const result = await localApi('/auth/' + action, { email,
+      password: get('password').disabled ? undefined : get('password').value,
+      code: get('invite-code').disabled ? undefined : get('invite-code').value,
+      factor: get('factor').disabled ? undefined : get('factor').value });
+    if (mode === 'forgot') {
+      loginMode('reset', email);
+      get('signin-info').textContent = 'If this email is verified, a code will arrive shortly. It expires in 15 minutes.';
+    } else if (mode === 'reset') {
+      loginMode('email', email);
+      get('signin-info').textContent = 'Password updated. Sign in again.';
+    } else if (result.factorRequired) {
+      visibleField('factor', true);
+      get('signin-info').textContent = 'Enter your authenticator code or one unused recovery code.';
+    } else {
+      form.reset();
+      rememberSession(result);
+      await signIn(token);
+    }
   } catch (error) {
-    get('signin-error').textContent = error.message;
+    get('signin-error').textContent = mode === 'reset' && error.status === 401
+      ? 'Check the email and reset code or request a new code.' : !get('factor').disabled && error.status === 401
+        ? 'Check your password and enter a fresh code.' : error.message;
   } finally {
     form.inert = false;
     get('signin').querySelector('.signin-options').inert = false;
+    if (!get('factor').disabled) get('factor').focus();
   }
 };
 
@@ -1887,6 +2088,7 @@ async function signIn(value, onboarding = false) {
       if (onboarding) openBrandForm(undefined, true);
     }
   } catch (error) {
+    if (error.code === 'enrollment_required' && value.sessionId) return openSecurity(true);
     token = '';
     get('signin-error').textContent = error.message || 'Could not sign in.';
     get(value.sessionId ? 'email' : 'token').focus();
@@ -1906,9 +2108,11 @@ const setupError = get('setup-error');
 
 async function checkSetup() {
   try {
-    const { required } = await api('/setup/status');
+    features = await localApi('/setup/status');
+    const { required } = features;
     if (token || state) return;
     if (!required) {
+      if (!mode && !get('email').value && !get('password').value) loginMode('email');
       const sessionId = sessionStorage.getItem('postbox-session');
       if (sessionId && !get('email-form').inert) await signIn({ sessionId });
       return;
@@ -1918,7 +2122,7 @@ async function checkSetup() {
     get('setup').hidden = false;
     get('setup-code').focus();
   } catch {
-    // Older servers can still accept tokens through the normal sign-in form.
+    get('signin-error').textContent = 'Could not load sign-in options. Refresh to try again.';
   }
 }
 
@@ -1936,14 +2140,7 @@ setupForm.addEventListener('submit', async (event) => {
     const result = await api('/setup', payload);
     if (typeof result.token !== 'string' || !result.token) throw new Error('Postbox did not return an owner token.');
     setupForm.reset();
-    setupForm.hidden = true;
-    get('setup-step').textContent = 'Step 2 of 3 · Sign-in';
-    get('setup-title').textContent = 'Set up sign-in';
-    get('setup-instructions').hidden = true;
-    get('setup-command-status').textContent = '';
-    get('setup-token').value = result.token;
-    get('setup-reveal').hidden = false;
-    get('setup-token').focus();
+    ownerSetup(result.token);
   } catch (error) {
     window.removeEventListener('beforeunload', warnDuringClaim);
     setupError.textContent = error.message || 'Could not set up Postbox.';
@@ -1978,45 +2175,51 @@ for (const control of document.querySelectorAll('[data-copy-command]')) {
   });
 }
 
-get('setup-copy').addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText(get('setup-token').value);
-    get('setup-copy').textContent = 'Copied';
-  } catch {
-    setupError.textContent = 'Clipboard unavailable. Select and copy the owner token.';
-  }
-});
-
-get('setup-saved').addEventListener('change', () => {
-  get('setup-finish').disabled = !get('setup-saved').checked;
-});
-
-get('setup-login').addEventListener('submit', async event => {
-  event.preventDefault();
-  if (!get('setup-saved').checked || get('setup-login').inert) return;
+function ownerSetup(key = '') {
+  get('signin').hidden = true;
+  get('setup').hidden = false;
+  setupForm.hidden = true;
+  get('setup-instructions').hidden = true;
+  get('setup-command-status').textContent = '';
+  get('setup-step').textContent = key ? 'Step 2 of 3 · Sign-in' : 'Owner setup';
+  get('setup-title').textContent = 'Set up sign-in';
+  get('setup-reveal').hidden = false;
+  get('setup-back').hidden = !!key;
   const input = get('setup-token');
-  const ownerToken = input.value;
-  const email = get('setup-email').value;
-  const password = get('setup-password').value;
-  if (email || password) {
-    get('setup-login').inert = true;
-    token = ownerToken;
-    try { await localApi('/auth/account', { email, password }); }
-    catch (error) { setupError.textContent = error.message; return; }
-    finally { token = ''; get('setup-login').inert = false; }
-  }
+  input.labels[0].hidden = input.hidden = !!key;
+  input.value = key;
+  (key ? get('setup-email') : input).focus();
+}
+get('use-setup').onclick = () => ownerSetup();
+get('setup-back').onclick = () => {
   get('setup-login').reset();
-  window.removeEventListener('beforeunload', warnDuringClaim);
-  input.value = '';
   setupError.textContent = '';
-  get('setup-copy').textContent = 'Copy token';
-  get('setup-saved').checked = false;
-  get('setup-finish').disabled = true;
-  get('setup-reveal').hidden = true;
   get('setup').hidden = true;
   get('signin').hidden = false;
-  signIn(ownerToken, true);
-});
+  loginMode('email');
+};
+get('setup-login').onsubmit = async event => {
+  event.preventDefault();
+  const form = get('setup-login');
+  if (form.inert) return;
+  form.inert = true;
+  token = get('setup-token').value.trim();
+  try {
+    const result = await localApi('/auth/account', {
+      email: get('setup-email').value, password: get('setup-password').value,
+    });
+    rememberSession(result);
+    features.ownerSetup = false;
+    form.reset();
+    window.removeEventListener('beforeunload', warnDuringClaim);
+    get('setup').hidden = get('setup-reveal').hidden = true;
+    get('signin').hidden = false;
+    await signIn(token, true);
+  } catch (error) {
+    token = '';
+    setupError.textContent = error.message;
+  } finally { form.inert = false; }
+};
 
 checkSetup();
 
@@ -2031,6 +2234,8 @@ get('sign-out').addEventListener('click', () => {
 });
 
 function clearSession() {
+  dismissed = false;
+  get('security-panel').close();
   try { sessionStorage.removeItem('postbox-session'); } catch { /* Storage disabled. */ }
   clearFormGuard();
   resetPlanner();
@@ -2073,7 +2278,7 @@ get('system-health').addEventListener('click', () => {
 get('settings').addEventListener('click', () => openSettings());
 get('first-brand').addEventListener('click', () => openBrandForm());
 get('first-connection').addEventListener('click', openFederation);
-get('manage-channels').addEventListener('click', () => manageChannels());
+get('manage-channels').addEventListener('click', () => manageChannels('', undefined, undefined, true));
 get('brand-filter').addEventListener('change', ({ currentTarget: filter }) => {
   if (filter.value !== '@add-brand') return render();
   filter.value = filter.dataset.previous;

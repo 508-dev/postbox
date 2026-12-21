@@ -1,3 +1,4 @@
+import { fixtureAdmin, ownerSession } from './session.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -30,7 +31,7 @@ test('inbound workspace credentials enforce source permissions and brand scope',
     users: [{ role: 'owner', name: 'Owner', tokenHash: createHash('sha256').update('fixture-owner').digest('hex') }],
   };
   app = await createApp({
-    dbPath, dataDir: dir, config, admin: { claimed: () => true },
+    dbPath, dataDir: dir, config, admin: fixtureAdmin(config),
     clock: () => new Date(at),
     workspaceRequest: async () => assert.fail('Unexpected proxy request'),
     sendBuffer: async () => assert.fail('Unexpected Buffer request'),
@@ -40,9 +41,11 @@ test('inbound workspace credentials enforce source permissions and brand scope',
   await once(app.server, 'listening');
   const base = `http://127.0.0.1:${app.server.address().port}/api/v1`;
 
+  const session = await ownerSession(base.slice(0, -7), 'fixture-owner');
   async function api(path, { token = 'fixture-owner', body, status } = {}) {
     const headers = { 'content-type': 'application/json' };
-    if (token !== null) headers.authorization = `Bearer ${token}`;
+    if (token === 'fixture-owner') Object.assign(headers, session);
+    else if (token !== null) headers.authorization = `Bearer ${token}`;
     const response = await fetch(`${base}/${path}`, {
       method: body === undefined ? 'GET' : 'POST', headers, body: JSON.stringify(body),
     });

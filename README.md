@@ -18,7 +18,7 @@ docker compose exec app node cli.mjs setup-code
 Open [Postbox](http://127.0.0.1:3080) on the Docker host. No social account is required.
 
 1. [Claim Postbox](docs/images/setup.png) with your setup code. Run the command again if the code expires after 15 minutes or five attempts fail.
-2. [Save the owner token](docs/images/setup-token.png) in your password manager. Keep it for recovery. You can set an email and password on this screen or later in **Settings → Email & password**.
+2. [Create the owner login](docs/images/password-feedback.png) with your email and a password of 15–256 characters. Finish this step in the same tab.
 3. [Add your first brand](docs/images/setup-brand.png) with a name and timezone, or choose **Skip for now**. You can [start with an empty planner](docs/images/setup-empty.png) and connect another workspace instead. Postbox generates the brand ID for you.
 
 Compose creates a private PostgreSQL 17 database and generates its passwords. Only the app port is published, on loopback. Keep the database, connection and configuration volumes together. **Do not run `docker compose down -v` on a real installation.** This deletes the volumes.
@@ -27,7 +27,7 @@ Compose creates a private PostgreSQL 17 database and generates its passwords. On
 - Open **Edit brand → Connect Buffer** or use the [provider guides and FAQs](docs/providers.md) for Metricool, direct connections and manual destinations.
 - Optionally, open **Settings → Writing & images** to [connect an assistant](docs/assistant.md) for drafting, rewriting and image work.
 - [Connect another Postbox](docs/hosting.md#connect-instances) to plan across installations. Pick a workspace to act on its drafts or view [all calendars together](docs/images/workspaces.png).
-- Open **New idea** to create your first post. Your access token stays in browser memory until sign-out or reload.
+- [Assign channels](docs/images/channel-assignment.png) to the brand or add a manual destination. Then open **New idea**.
 
 See the [hosting guide](docs/hosting.md) for Coolify, [optional Sentry error reporting](docs/hosting.md#optional-sentry-error-reporting), frequent releases, backups, recovery, migration from SQLite and [read-only federation](docs/images/federation.png).
 
@@ -35,9 +35,11 @@ See [Health and telemetry](docs/monitoring.md) for in-app alerts, optional OpenT
 
 ## Sign in and invite editors
 
-Already have an owner token? Select **Use access token** once, then set a password in **Settings → Email & password**. Use HTTPS or localhost. Keep the token private.
+Already signed in with email? Keep using that login. An old owner key only works under **Set up owner login** before the first password is saved. It cannot sign in, read data or change an existing password.
 
-In **Settings → Team → [Invite editor](docs/images/invite-editor.png)**, enter their email and select brands. Share the one-time code privately within 24 hours. Postbox sends no email. The editor chooses **Accept invitation** at sign-in and sets their own password. [Editors](docs/images/editor-view.png) can work on copy for assigned brands. They cannot approve, schedule, deliver, publish or manage accounts. See [recovery and revocation](docs/hosting.md#users-and-recovery).
+Open [Account security](docs/images/account-security.png) in Settings to add a passkey or authenticator app. Keep recovery codes private. Two-factor sign-in is optional until the owner requires it. See [SMTP and account recovery](docs/hosting.md#users-and-recovery).
+
+In **Settings → Team → [Invite editor](docs/images/invite-editor.png)**, enter their email and select brands. Share the one-time code privately within 24 hours. Invitations are shared manually. The editor chooses **Accept invitation** at sign-in and sets their own password. [Editors](docs/images/editor-view.png) can work on copy for assigned brands. They cannot approve, schedule, deliver, publish or manage accounts. See [recovery and revocation](docs/hosting.md#users-and-recovery).
 
 ## Try fictional data from source
 
@@ -49,7 +51,7 @@ node cli.mjs init --demo
 npm start
 ```
 
-Open [Postbox](http://127.0.0.1:3080). Move the access key from `data/owner.key` to a password manager, remove the plaintext file, and choose **Use access token** at [sign-in](docs/images/signin.png) to paste the key. The browser holds it in memory. Reloading the page requires signing in again.
+Open [Postbox](http://127.0.0.1:3080). Choose **Set up owner login** and enter the one-time key from `data/owner.key`. Set your email and password and remove the used key file.
 
 1. Pick **Tide Atlas**. Open the fare alert to see its source brief and expiry. Try two channel drafts for the same idea, or start with **New idea**.
 2. Open a draft, submit for review, and approve or request changes. The owner can review their own work. Editing approved copy clears approval and the scheduled time.
@@ -116,13 +118,15 @@ This is a shared display preference. Permissions and API results stay the same. 
 
 ## Add destinations and provider accounts
 
-An owner can open [**Channels**](docs/images/accounts.png) and choose **Add destination** as often as needed. For example, give one brand two newsletters and three community groups. Choose **Custom** for another manual workflow. Use distinct names within a brand. Each draft keeps its original destination. Archive an incorrect mapping and make a new one. Archiving a mapping leaves the provider connection unchanged. Archiving an account removes its saved token file. Revoke the token at the provider separately.
+An owner can open [**Channels**](docs/images/channel-assignment.png) and choose **Add destination** as often as needed. For example, give one brand two newsletters and three community groups. Choose **Custom** for another manual workflow. Use distinct names within a brand. Each draft keeps its original destination. Archive an incorrect mapping and make a new one. Archiving a mapping leaves the provider connection unchanged. Archiving an account removes its saved token file. Revoke the token at the provider separately.
 
-To use a provider account you already manage, follow these steps for each independent account.
+For Buffer, paste the key first in **Connect Buffer**. Select an organization. Use the brand picker beside each channel and click **Assign**. The composer shows only enabled destinations. See the [mobile example](docs/images/channel-assignment-mobile.png).
+
+For other providers or advanced configuration, follow these steps for each account.
 
 1. Choose **Add provider account**. Enter a display name and the account identifier for your provider. You can change the suggested local ID in **Advanced server settings** before saving. Choose the plan for Buffer. This saves a local profile. It does not connect a social network or purchase a plan.
-2. Choose [**Set token**](docs/images/provider-token.png). This saves a private file on the server and takes effect immediately. Alternatively, set the server environment variable shown under **Advanced account details** and restart Postbox. Environment variables take precedence. For example, a Buffer profile named `harbour` uses `POSTBOX_BUFFER_HARBOUR`. A Metricool profile named `print` uses `POSTBOX_METRICOOL_PRINT`. Keep keys out of config files, screens and source control. A configured key still needs the right provider permissions.
-3. Choose **Discover targets** to request the current list. Postbox saves the matching names and IDs locally. Refresh discovery after provider changes. Only the owner can browse the account list. Authorized collaborators see the account and target labels for their brand's mapped destinations.
+2. Open [**Manage connection**](docs/images/connection-settings.png) and choose **Set token**. This saves a private file on the server and takes effect immediately. Alternatively, set the server environment variable shown under **Manage connection** and restart Postbox. Environment variables take precedence. For example, a Buffer profile named `harbour` uses `POSTBOX_BUFFER_HARBOUR`. A Metricool profile named `print` uses `POSTBOX_METRICOOL_PRINT`. Keep keys out of config files, screens and source control. A configured key still needs the right provider permissions.
+3. Choose **Refresh** to request the current list. Postbox saves the matching names and IDs locally. Refresh discovery after provider changes. Only the owner can browse the account list. Authorized collaborators see the account and target labels for their brand's mapped destinations.
 4. In **Add destination**, choose the brand, network, account and target. Select that destination when creating a new draft. Verify the destination before approving.
 
 ### Direct publishing
@@ -133,7 +137,7 @@ Public posting is **off by default**. With `POSTBOX_ENABLE_PUBLISH=1`, the owner
 
 ### Buffer drafts
 
-Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for discovery and `posts:write` for new drafts. Leave `posts:read` off.
+Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for discovery and `posts:write` for new drafts. Add `posts:read` for [optional status checks](docs/images/buffer-status.png).
 
 After approval, the owner or a delegate with delivery permission can choose [**Send to Buffer drafts**](docs/images/buffer.png) immediately or after scheduling. Postbox sends one text draft to the chosen account via the [official draft mutation](https://developers.buffer.com/examples/create-draft-post.html) with `saveToDraft: true`. A [successful response](docs/images/saved.png) records its Buffer ID. No automatic posting, thread splitting, retries or account switching.
 

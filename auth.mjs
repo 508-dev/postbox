@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { loginSecurity, protectedLogin, consumeFactor, smtpMailer } from './login-security.mjs';
+import { passwordProblem } from './public/password.js';
 import { validEmail } from './config.mjs';
 
 const derive = promisify(scrypt);
@@ -12,7 +14,7 @@ const lifetime = 12 * 60 * minute;
 const cookieName = request => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(request.headers.host ?? '')
   ? 'postbox-local' : '__Host-postbox';
 
-export function createLogins({ config, admin, HttpError, now = Date.now }) {
+export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), now = Date.now }) {
   const sessions = new Map();
   // Sign each random tab selector with a key that never leaves this process.
   // A valid signature still needs a live, unrevoked entry in the session map.
@@ -53,9 +55,8 @@ export function createLogins({ config, admin, HttpError, now = Date.now }) {
 
   async function credentials(email, password) {
     if (!validEmail(email)) invalid('Enter a valid email address.');
-    if (typeof password !== 'string' || [...password].length < 15 || password.length > 256 || !password.trim()) {
-      invalid('Use a password of 15 to 256 characters.');
-    }
+    const problem = passwordProblem(password);
+    if (problem) invalid(problem);
     const nonce = salt();
     return { email, salt: nonce, digest: (await key(password, nonce)).toString('hex') };
   }
@@ -64,14 +65,17 @@ export function createLogins({ config, admin, HttpError, now = Date.now }) {
     for (const [id, session] of sessions) if (session.user === user) sessions.delete(id);
   }
 
-  function replace(user, login) {
+  function replace(user, login, preserveSessions = false) {
     if (!config.users.includes(user)) changed();
     if (config.users.some(other => other !== user && other.login?.email === login.email)) {
       invalid('That email is already in use.');
     }
-    const next = { ...user, login };
+    // Burn setup credentials in the same atomic write as the first login.
+    const next = { ...user, login, tokenHash: user.login ? user.tokenHash : hash(secret()) };
     admin.saveUsers(config.users.map(existing => existing === user ? next : existing));
-    revoke(user);
+    if (preserveSessions) {
+      for (const entry of sessions.values()) if (entry.user === user) entry.user = next;
+    } else revoke(user);
     return next;
   }
 
@@ -89,7 +93,7 @@ export function createLogins({ config, admin, HttpError, now = Date.now }) {
     if (existing.length >= 10) sessions.delete(existing[0][0]);
     sessions.set(id, { user, until: at + lifetime });
     cookie(request, response, signature(id));
-    return { sessionId: id };
+    return { sessionId: id, enroll: !!config.requireMfa && !protectedLogin(user.login) };
   }
 
   // A tab needs both its session selector and the server-issued HttpOnly cookie.
@@ -108,7 +112,7 @@ export function createLogins({ config, admin, HttpError, now = Date.now }) {
   async function signIn(request, response, body, joining) {
     const email = normalize(body.email);
     throttle(email);
-    if (!validEmail(email) || typeof body.password !== 'string' || body.password.length > 256) denied();
+    if (!validEmail(email) || typeof body.password !== 'string' || [...body.password].length > 256) denied();
     let user = config.users.find(candidate => candidate.login?.email === email);
     if (joining) {
       const invite = user?.login;
@@ -120,6 +124,12 @@ export function createLogins({ config, admin, HttpError, now = Date.now }) {
     } else {
       await verify(body.password, user?.login);
       if (!config.users.includes(user)) denied();
+      if (protectedLogin(user.login)) {
+        if (!body.factor) return { factorRequired: true };
+        const login = consumeFactor(user.login, body.factor, now());
+        if (!login) denied();
+        user = replace(user, login, true);
+      }
     }
     attempts.delete(email);
     return issue(request, response, user);
@@ -152,21 +162,55 @@ export function createLogins({ config, admin, HttpError, now = Date.now }) {
     return { code, expiresAt };
   }
 
+  async function verifyCurrent(request, body, user) {
+    if (!user.login?.digest || session(request) !== user) denied();
+    throttle('current:' + user.name);
+    if (typeof body.currentPassword !== 'string' || [...body.currentPassword].length > 256) denied();
+    await verify(body.currentPassword, user.login);
+    if (session(request) !== user) denied();
+    attempts.delete('current:' + user.name);
+  }
+
+  const security = loginSecurity({ config, now, mailer, invalid, denied, limited, replace, issue,
+    verifyCurrent, throttle, session, admin });
+
   async function account(request, response, body, identity) {
     const user = config.users.find(candidate => candidate.tokenHash === identity.tokenHash);
     if (!user || (user.role !== 'owner' && !(user.role === 'editor' && user.login))) denied();
     if (!body) return { email: user.login?.email, owner: user.role === 'owner' };
     const email = user.role === 'owner' ? normalize(body.email) : user.login.email;
-    if (!request.headers.authorization) {
-      throttle(user.login.email);
-      if (typeof body.currentPassword !== 'string' || body.currentPassword.length > 256) denied();
-      await verify(body.currentPassword, user.login);
-    }
+    if (request.headers.authorization) {
+      if (user.role !== 'owner' || user.login) denied();
+    } else await verifyCurrent(request, body, user);
     const login = await credentials(email, body.password);
     if (!request.headers.authorization && session(request) !== user) denied();
-    const saved = replace(user, login);
+    const saved = replace(user, { ...user.login, ...login, verified: user.login?.email === email && !!user.login.verified });
     attempts.delete(email);
-    return request.headers.authorization ? { ok: true } : issue(request, response, saved);
+    return issue(request, response, saved);
+  }
+
+  async function publicAction(request, response, action, body) {
+    if (action === 'logout') return logout(request, response);
+    if (action === 'login' || action === 'join') return signIn(request, response, body, action === 'join');
+    if (action === 'passkey-options' || action === 'passkey-login') {
+      throttle('public:' + action + ':' + Math.floor(now() / minute));
+      return action === 'passkey-options' ? security.passkeyOptions(request) : security.passkeyFinish(request, response, body);
+    }
+    const email = normalize(body.email);
+    throttle('mail:' + email);
+    const user = config.users.find(candidate => candidate.login?.email === email);
+    if (action === 'forgot') {
+      security.sendCode(user, 'reset');
+      return { ok: true };
+    }
+    if (action === 'reset') {
+      const problem = passwordProblem(body.password);
+      if (problem) invalid(problem);
+      security.checkMail(user, 'reset', body.code);
+      replace(user, { ...user.login, ...await credentials(email, body.password) });
+      return { ok: true };
+    }
+    denied();
   }
 
   function logout(request, response) {
@@ -177,5 +221,5 @@ export function createLogins({ config, admin, HttpError, now = Date.now }) {
     return { ok: true };
   }
 
-  return { account, team, signIn, session, logout };
+  return { account, team, publicAction, session, manage: security.manage, smtp: !!mailer };
 }

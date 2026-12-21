@@ -3,10 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.23.0" },
+  "engines": {
+    "node": ">=22.23.0"
+  },
   "scripts": {
     "start": "node cli.mjs serve",
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test --test-concurrency=3 test/*.test.mjs",
     "test:browser": "node --test browser/workflow.mjs",
     "test:postgres": "node scripts/check-postgres.mjs",
     "test:compose": "node scripts/check-compose.mjs"
@@ -16,6 +18,10 @@
   },
   "dependencies": {
     "@opentelemetry/otlp-transformer": "0.302.0",
-    "pg": "8.16.3"
+    "@simplewebauthn/server": "14.2.0",
+    "nodemailer": "10.6.7",
+    "otpauth": "9.6.0",
+    "pg": "8.16.3",
+    "qrcode-generator": "2.0.4"
   }
 }

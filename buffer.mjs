@@ -45,6 +45,18 @@ function discoveryError() {
   return new Error('Provider did not return a valid destination list.');
 }
 
+export async function readBufferStatus({ token, channelId, bufferId, fetchImpl = globalThis.fetch }) {
+  const reply = await discoverJson(fetchImpl, BUFFER_URL, bufferRequest(token,
+    'query PostStatus($input: PostInput!) { post(input: $input) { id channelId status } }',
+    { input: { id: bufferId } }));
+  const post = reply.data?.post;
+  if (reply.errors || !post || post.id !== bufferId || post.channelId !== channelId ||
+      !['draft', 'error', 'needs_approval', 'scheduled', 'sending', 'sent'].includes(post.status)) {
+    throw new Error('Buffer status unavailable.');
+  }
+  return post.status;
+}
+
 export async function discoverTargets({ provider, token, remoteId, organizations = false, fetchImpl = globalThis.fetch } = {}) {
   try {
     if (typeof token !== 'string' || !token.trim()) throw discoveryError();

@@ -42,19 +42,19 @@
         <button class="primary">Claim this instance</button>
       </form>
       <div id="setup-reveal" hidden>
-        <p>Save this owner token in your password manager for recovery. You’ll only see it once.</p>
-        <label for="setup-token">Owner token</label>
-        <textarea id="setup-token" rows="2" readonly spellcheck="false"></textarea>
-        <div class="actions"><button id="setup-copy" type="button">Copy token</button></div>
-        <label class="check-row"><input id="setup-saved" type="checkbox"> I’ve saved my owner token.</label>
+        <p>Use your email and password for future sign-ins. The owner setup key stops working as soon as you save.</p>
         <form id="setup-login">
+          <label for="setup-token">Owner setup key</label>
+          <input id="setup-token" type="password" required autocomplete="one-time-code">
           <label for="setup-email">Owner email</label>
-          <input id="setup-email" type="email" autocomplete="username" maxlength="254">
+          <input id="setup-email" type="email" required autocomplete="username" maxlength="254">
           <label for="setup-password">Create a password</label>
-          <input id="setup-password" type="password" autocomplete="new-password" minlength="15" maxlength="256">
-          <p class="subtle">Use at least 15 characters. Leave both fields blank to sign in with the token only.</p>
-          <button id="setup-finish" class="primary" disabled>Continue</button>
+          <input id="setup-password" type="password" autocomplete="new-password" required>
+          <label for="setup-confirm">Confirm password</label>
+          <input id="setup-confirm" type="password" autocomplete="new-password" required>
+          <button id="setup-finish" class="primary">Create owner login</button>
         </form>
+        <button type="button" id="setup-back" hidden>Back to sign in</button>
       </div>
       <p id="setup-error" class="error" role="alert"></p>
     </section>
@@ -67,22 +67,34 @@
         <label for="invite-code" hidden>Invitation code</label>
         <input id="invite-code" type="password" hidden disabled required autocomplete="one-time-code">
         <label for="password">Password</label>
-        <input id="password" type="password" required autocomplete="current-password" maxlength="256">
+        <input id="password" type="password" required autocomplete="current-password">
+        <label for="password-confirm" hidden>Confirm password</label>
+        <input type="password" id="password-confirm" hidden disabled required autocomplete="new-password">
+        <label for="factor" hidden>Authenticator or recovery code</label>
+        <input id="factor" hidden disabled required autocomplete="one-time-code" spellcheck="false">
         <button class="primary">Sign in</button>
       </form>
       <form id="signin-form" hidden>
-        <label for="token">Access token</label>
+        <label for="token">Editor or agent token</label>
         <input id="token" type="password" required autocomplete="off" spellcheck="false">
         <button class="primary">Sign in</button>
       </form>
+      <p id="signin-info" class="subtle" role="status"></p>
       <p id="signin-error" class="error" role="alert"></p>
       <div class="actions signin-options">
         <button type="button" id="use-email" hidden>Use email</button>
         <button type="button" id="use-invite">Accept invitation</button>
-        <button type="button" id="use-token">Use access token</button>
+        <button type="button" id="use-passkey" hidden>Sign in with a passkey</button>
+        <button type="button" id="use-reset" hidden>Forgot password?</button>
+        <button type="button" id="use-token" hidden>Editor or agent token</button>
+        <button type="button" id="use-setup" hidden>Set up owner login</button>
       </div>
     </section>
     <div id="workspace" hidden>
+      <div id="security-nudge" class="notice actions" hidden>
+        <span>Protect your account with a passkey or authenticator app.</span>
+        <button id="secure-account">Set up security</button><button id="security-later">Later</button>
+      </div>
       <section class="intro" aria-labelledby="week-title">
         <div><p class="eyebrow">Social media</p><h1 id="week-title">Weekly planner</h1><p id="week-range" class="subtle"></p></div>
         <div class="toolbar"><label class="brand-control workspace-control" id="workspace-control" for="workspace-filter" hidden>Workspace<select id="workspace-filter"></select></label><label class="brand-control" for="brand-filter">Brand<select id="brand-filter"></select></label><button id="manage-channels" type="button" hidden>Channels</button><button id="system-health" type="button" hidden>Health</button><button id="settings" type="button" hidden>Settings</button><button id="refresh" type="button">Refresh</button><button id="new-idea" class="primary" type="button">＋ New idea</button></div>
@@ -110,6 +122,11 @@
       </div>
     </div>
   </main>
+  <dialog id="security-panel" aria-labelledby="security-title">
+    <div class="drawer-heading"><h2 id="security-title">Account security</h2><button id="security-close">Close</button></div>
+    <p id="security-error" role="alert" class="error"></p>
+    <div id="security-body"></div>
+  </dialog>
   <dialog id="drawer" aria-labelledby="drawer-title">
     <p class="eyebrow" id="first-brand-step">Step 3 of 3 · Optional</p>
     <div class="drawer-heading"><h2 id="drawer-title"></h2><button id="close-drawer" type="button" aria-label="Close panel">×</button></div>
