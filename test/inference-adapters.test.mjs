@@ -16,6 +16,14 @@ const base = {
   text: 'Doors open Friday.',
 };
 
+function assertPlainCopy(instruction) {
+  assert.match(instruction, /social media copy/);
+  assert.match(instruction, /Never use Markdown/);
+  assert.match(instruction, /literal URLs/);
+  assert.match(instruction, /requested keys with plain text values/);
+  assert.match(instruction, /Never invent a handle/);
+}
+
 test('strict image data URLs enforce media type, magic bytes, canonical base64 and decoded size', () => {
   for (const image of [png, jpeg, webp]) assert.equal(validateImage(image), true);
   for (const image of [
@@ -51,7 +59,7 @@ test('Chat Completions uses pinned built-ins and configured gateways with option
         const body = JSON.parse(init.body);
         assert.equal(body.model, base.model);
         assert.equal(body.response_format, undefined);
-        assert.match(body.messages[0].content, /social media copy/);
+        assertPlainCopy(body.messages[0].content);
         assert.equal(body.messages[1].content, 'Make this warmer\n\nCurrent draft:\nDoors open Friday.');
         return Response.json({ choices: [{ message: { content: ' See you Friday! ' } }] });
       },
@@ -70,7 +78,7 @@ test('Anthropic Messages sets version and key headers and returns only text bloc
       const body = JSON.parse(init.body);
       assert.equal(body.model, base.model);
       assert.ok(body.max_tokens > 0);
-      assert.match(body.system, /social media copy/);
+      assertPlainCopy(body.system);
       assert.deepEqual(body.messages, [{
         role: 'user', content: [{ type: 'text', text: 'Make this warmer\n\nCurrent draft:\nDoors open Friday.' }],
       }]);

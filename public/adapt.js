@@ -1,3 +1,5 @@
+import { ctaGuidance } from './social-copy.js';
+
 // Only offer a unique close match. Abbreviations and shared prefixes need a human.
 function normalized(value) {
   return value.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]/gu, '');
@@ -33,10 +35,12 @@ export function adaptationPrompt(brand, angle, targets) {
   const grouped = targets.length > 1;
   return [
     'Adapt the main post in the voice of ' + brand + '. Preserve facts, dates and links. Do not invent details.',
-    'Use a natural tone and format for each channel. Treat notes as direction, not text to quote.',
+    'Write plain text for each channel. Adapt the call to action only if requested or present. Each adjustment overrides the default for that channel alone. Treat notes as direction, not text to quote.',
     angle.trim() && 'Brand angle: ' + angle.trim(),
     ...targets.map(({ network, destination, note }, i) =>
-      (grouped ? 'd' + (i + 1) + ': ' : '') + formatRule(network, destination) + (note ? '. Adjustment: ' + note : '')),
+      (grouped ? 'd' + (i + 1) + ': ' : '') + [
+        formatRule(network, destination) + '.', ctaGuidance(destination), note && 'Adjustment: ' + note,
+      ].filter(Boolean).join(' ')),
     grouped ? 'Return exactly one JSON object with these keys and finished post strings. No markdown. ' +
       JSON.stringify(Object.fromEntries(targets.map((_, i) => ['d' + (i + 1), 'post copy']))) :
       'Return only the finished post as plain text.',
@@ -406,7 +410,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
         try {
           const result = await generate({ id: provider.id, kind: 'text', text,
             prompt: ['Write one standalone social post for ' + brand.name + ' about ' + title + '.',
-              'Preserve facts, dates and links. Do not invent details. Return only the finished post.',
+              'Preserve facts, dates, links and any named call to action target for later channel adaptation. Do not invent details. Return only the plain text post.',
               angle.trim() && 'Use this brand angle as direction, without quoting it: ' + angle.trim()].filter(Boolean).join('\n') });
           if (!active()) return;
           const [copy] = readCopies(result.text, 1);

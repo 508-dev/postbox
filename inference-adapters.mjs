@@ -10,7 +10,12 @@ const MAX_IMAGE_RESPONSE_BYTES = MAX_BASE64_LENGTH + 256 * 1024;
 const MAX_TEXT_RESPONSE_BYTES = 1024 * 1024;
 const IMAGE_PREFIX = /^data:(image\/(?:png|jpeg|webp));base64,/;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const COPY_INSTRUCTIONS = 'Write concise, natural social media copy that follows the request. Preserve facts from the supplied draft and avoid inventing claims. Return only the post copy in the requested format. If instructed to return a JSON object, follow the requested keys exactly without markdown.';
+const COPY_INSTRUCTIONS = [
+  'Write concise, natural social media copy that follows the request. Preserve facts and avoid inventing claims.',
+  'Every post must be plain text. Never use Markdown, even if the source uses it. Avoid bold or italic markers, headings, code fences, link syntax and decorative Unicode fonts. Use line breaks and literal URLs.',
+  'Adapt an existing or requested call to action to the speaker and channel. Respect explicit directions. Never invent a handle, Page, link or offer.',
+  'Return only the post copy. When a JSON object is requested, return exactly the requested keys with plain text values, without any surrounding prose or code fences.',
+].join(' ');
 
 export class InferenceError extends Error {
   name = 'InferenceError';

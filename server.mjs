@@ -22,6 +22,7 @@ const staticFiles = new Map([
   ['/postbox.svg', ['postbox.svg', 'image/svg+xml; charset=utf-8']],
   ['/health.js', ['health.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/social-copy.js', ['social-copy.js', 'text/javascript; charset=utf-8']],
   ['/page-mentions.js', ['page-mentions.js', 'text/javascript; charset=utf-8']],
   ['/adapt.js', ['adapt.js', 'text/javascript; charset=utf-8']],
   ['/assistant.js', ['assistant.js', 'text/javascript; charset=utf-8']],

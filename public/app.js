@@ -1,3 +1,4 @@
+import { markdownExample } from './social-copy.js';
 import { mountPages } from './page-mentions.js';
 import { passwordPair } from './password.js';
 import { passkeyRequest, securityPanel } from './security.js';
@@ -435,6 +436,24 @@ function pageLookup(destination) {
   if (brand) return options => api('/facebook-pages', { brandId: brand.id, channel: destination.id, ...options });
 }
 
+function formattingWarning() {
+  const box = node('div', null, 'format-warning');
+  box.setAttribute('role', 'status');
+  const sample = node('code');
+  box.append(node('strong', 'Markdown may show up as typed'), sample,
+    node('span', 'Buffer sends plain text. Remove the formatting marks and keep URLs as plain links.'));
+  box.hidden = true;
+  return {
+    box,
+    update(text, channel) {
+      const match = channel.provider === 'buffer' && markdownExample(text);
+      box.hidden = !match;
+      const chars = match ? [...match] : [];
+      sample.textContent = chars.slice(0, 72).join('') + (chars.length > 72 ? '…' : '');
+    },
+  };
+}
+
 function liveUsage(form, input, destination) {
   const output = node('output', '', 'copy-count subtle');
   output.id = input.id + '-count';
@@ -442,6 +461,8 @@ function liveUsage(form, input, destination) {
   output.setAttribute('aria-live', 'off');
   input.setAttribute('aria-describedby', [input.getAttribute('aria-describedby'), output.id].filter(Boolean).join(' '));
   const display = usageDisplay(form, output);
+  const warning = formattingWarning();
+  form.append(warning.box);
   let current, picker;
   const update = () => {
     const channel = destination();
@@ -458,9 +479,10 @@ function liveUsage(form, input, destination) {
             mountPages({ container: section, input, request, button, node });
           }
         });
-        output.parentElement.after(section);
+        warning.box.after(section);
       }
     }
+    warning.update(input.value, channel);
     return display(input.value, channel);
   };
   input.addEventListener('input', update);
@@ -976,7 +998,7 @@ function openIdea(id, focusComposer = true, single = false) {
   };
   channel.addEventListener('change', updateChannel);
   updateChannel();
-  if (workspaceView === localView) assistantGuard = mountAssistant({ form, onGuardChange: updateGuard, input: copy, destination: selected, idea, info: state.inference, api });
+  if (workspaceView === localView) assistantGuard = mountAssistant({ form, onGuardChange: updateGuard, input: copy, destination: selected, brand: brandFor(idea.brandId).name, idea, info: state.inference, api });
   finish();
   if (focusComposer) focusForm(channel);
 }
@@ -1214,7 +1236,7 @@ function showAction(draft, action, name) {
     liveUsage(form, text, () => destinationFor(draft));
     const image = destinationFor(draft).provider === 'instagram' ? instagramImageField(form, 'edit-image-url', draft.imageUrl || '') : null;
     if (workspaceView === localView) assistantGuard = mountAssistant({ form, onGuardChange: updateGuard, input: text, destination: () => destinationFor(draft),
-      idea: state.ideas.find(item => item.id === draft.ideaId), info: state.inference, api });
+      brand: brandFor(draft.brandId).name, idea: state.ideas.find(item => item.id === draft.ideaId), info: state.inference, api });
     payload = () => image ? { text: text.value, imageUrl: image.value.trim() || null } : { text: text.value };
   } else if (action === 'request_changes') {
     const note = textField(form, 'review-note', 'Review note', 500, { multiline: true });
@@ -1259,7 +1281,17 @@ function showAction(draft, action, name) {
   } else if (action === 'handoff') {
     form.append(node('p', 'Confirm after copying or passing this draft to the person responsible for the channel.', 'subtle'));
   } else if (action === 'buffer') {
-    form.append(node('p', 'Send a draft to the configured Buffer channel.', 'subtle'));
+    const warning = formattingWarning();
+    warning.update(draft.text, destinationFor(draft));
+    if (warning.box.hidden) {
+      form.append(node('p', 'Send a draft to the configured Buffer channel.', 'subtle'));
+    } else {
+      const edit = get('drawer-object').querySelector('[data-action="edit"]');
+      if (edit) warning.box.append(node('span', 'Edited drafts need approval again.'),
+        button('Edit draft copy', () => edit.click()));
+      form.append(warning.box);
+      save.textContent = 'Send as written to Buffer drafts';
+    }
     const request = pageLookup(destinationFor(draft));
     if (request) {
       assistantGuard = mountPages({ container: form, draft, request, button, node, save, onChange: updateGuard });

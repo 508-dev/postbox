@@ -1,3 +1,5 @@
+import { ctaGuidance } from './social-copy.js';
+
 const providers = {
   openai: { label: 'OpenAI', text: 'gpt-5.4-mini', image: 'gpt-image-2' },
   openrouter: { label: 'OpenRouter', text: 'openai/gpt-5.4-mini', image: 'google/gemini-2.5-flash-image' },
@@ -96,7 +98,7 @@ async function readImage(file) {
   return value;
 }
 
-export function mountAssistant({ form, input, destination, idea, info, api, onGuardChange }) {
+export function mountAssistant({ form, input, destination, brand, idea, info, api, onGuardChange }) {
   if (!info) return;
   const profiles = info.profiles || [];
   const panel = node('details', null, 'inference-box inference-composer');
@@ -121,7 +123,7 @@ export function mountAssistant({ form, input, destination, idea, info, api, onGu
   const profile = field(row, 'assistant-profile', 'Profile', 'select');
   const prompt = field(body, 'assistant-prompt', 'Prompt', 'textarea');
   prompt.maxLength = 4000;
-  prompt.rows = 3;
+  prompt.rows = 7;
   const shortcuts = node('div', null, 'inference-actions inference-shortcuts');
   const imageInputs = node('div', null, 'inference-stack');
   const source = field(imageInputs, 'assistant-image-source', 'Image to edit', 'select');
@@ -199,18 +201,29 @@ export function mountAssistant({ form, input, destination, idea, info, api, onGu
   }
 
   function seed() {
-    const name = destination()?.name;
+    const channel = destination();
+    const name = channel?.name;
     const target = name ? ' for ' + name : '';
     const angle = idea?.angle ? '\nBrand angle (use as direction, do not quote): ' + idea.angle : '';
-    if (operation.value === 'edit-text') return 'Polish this draft' + target + '. Preserve the meaning and keep it concise.' + angle;
     if (operation.value === 'edit-image') return 'Improve the composition' + target + '. Preserve the main subject.';
-    const task = operation.value === 'generate-image' ? 'Create a social image' : 'Write a social post';
-    return (task + target + (idea?.title ? ' about “' + idea.title + '”' : '') + '.' + (operation.value === 'generate-text' ? angle : '')).slice(0, prompt.maxLength);
+    const topic = idea?.title ? ' about “' + idea.title + '”' : '';
+    if (operation.value === 'generate-image') return ('Create a social image' + target + topic + '.').slice(0, prompt.maxLength);
+    const task = operation.value === 'edit-text'
+      ? 'Polish this draft' + target + '. Preserve the meaning and keep it concise.'
+      : 'Write a social post' + target + topic + '.';
+    const guidance = channel && ctaGuidance(channel);
+    return [task + angle, brand && 'Posting as ' + brand + '.', guidance]
+      .filter(Boolean).join('\n').slice(0, prompt.maxLength);
   }
 
   function updateSeed() {
     const next = seed();
+    // Keep appended shortcuts and notes, but replace the old channel's default guidance.
     if (prompt.value === seededPrompt || seededPrompt === undefined) prompt.value = next;
+    else if (prompt.value.startsWith(seededPrompt + '\n')) {
+      const revised = next + prompt.value.slice(seededPrompt.length);
+      if (revised.length <= prompt.maxLength) prompt.value = revised;
+    }
     seededPrompt = next;
   }
 
