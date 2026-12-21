@@ -4,7 +4,7 @@ import { passwordPair } from './password.js';
 import { passkeyRequest, securityPanel } from './security.js';
 import { mountHealth } from './health.js';
 import { renderAgenda, renderQueue, scheduleFields, rememberGap, resetPlanner } from './calendar.js';
-import { mountAdaptation, suggestBrand } from './adapt.js';
+import { mountAdaptation, rewriteTools, suggestBrand } from './adapt.js';
 import { mountAssistant, mountSettings } from './assistant.js';
 import { mountWorkspaceSettings } from './workspace-settings.js';
 import { localView, combinedView, workspacePath, workspaceKey, ownState, mayCreate, mayAct, combineStates } from './workspaces.js';
@@ -431,9 +431,9 @@ function usageDisplay(container, output) {
 
 function pageLookup(destination) {
   if (workspaceView !== localView || state.user.role !== 'owner' || !state.settingsEnabled ||
-      destination.network !== 'facebook_page' || !destination.canBuffer || destination.id === 'facebook_page') return;
+      !['facebook_page', 'linkedin'].includes(destination.network) || !destination.canBuffer || destination.id === destination.network) return;
   const brand = state.brands.find(b => b.channels.some(c => c.id === destination.id));
-  if (brand) return options => api('/facebook-pages', { brandId: brand.id, channel: destination.id, ...options });
+  if (brand) return options => api(destination.network === 'linkedin' ? '/linkedin-pages' : '/facebook-pages', { brandId: brand.id, channel: destination.id, ...options });
 }
 
 function formattingWarning() {
@@ -473,10 +473,10 @@ function liveUsage(form, input, destination) {
       if (request) {
         const section = node('details', null, 'page-picker');
         picker = section;
-        section.append(node('summary', '@ Mention a Facebook Page'));
+        section.append(node('summary', channel.network === 'linkedin' ? '@ Mention a LinkedIn company Page' : '@ Mention a Facebook Page'));
         section.addEventListener('toggle', () => {
           if (section.open && section.isConnected && section.childElementCount === 1) {
-            mountPages({ container: section, input, request, button, node });
+            mountPages({ container: section, input, request, button, node, network: channel.network });
           }
         });
         warning.box.after(section);
@@ -485,7 +485,13 @@ function liveUsage(form, input, destination) {
     warning.update(input.value, channel);
     return display(input.value, channel);
   };
-  input.addEventListener('input', update);
+  input.addEventListener('input', event => {
+    update();
+    if (picker?.isConnected && event.data?.endsWith('@') && /(?:^|\s)@$/.test(input.value.slice(0, input.selectionStart))) {
+      picker.open = true;
+      picker.scrollIntoView({ block: 'nearest' });
+    }
+  });
   update();
   return update;
 }
@@ -663,10 +669,63 @@ function focusForm(control, block = 'nearest') {
   control.scrollIntoView({ block });
 }
 
+// Only link to views. Never serialize form values, credentials or action confirmations.
+function panelHash() {
+  if (!panel) return '';
+  const { type, id, workspace } = panel;
+  const path = type === 'draft' ? 'drafts/' + id :
+    type === 'adapt' || type === 'idea' ? 'ideas/' + id : type;
+  return '#/' + (workspace === localView ? '' : 'workspaces/' + workspace + '/') + path;
+}
+
+function updateAddress(replace = false) {
+  const hash = panelHash();
+  if (location.hash !== hash) {
+    history[replace ? 'replaceState' : 'pushState'](null, '', location.pathname + location.search + hash);
+  }
+}
+
+async function followAddress() {
+  if (!token || !state || get('workspace').hidden || location.hash.startsWith('#invite=')) return;
+  if (writing || reading || !canDiscardForm() ||
+      (channelComposer?.snapshot.changed && !window.confirm('Discard the unsaved post?'))) {
+    return updateAddress(true);
+  }
+  const route = location.hash;
+  const match = /^#\/(?:workspaces\/([a-f0-9-]{36})\/)?([a-z-]+)(?:\/([a-f0-9-]{36}))?$/.exec(route);
+  const [, workspace = localView, view, id] = match || [];
+  channelComposer = undefined;
+  clearFormGuard();
+  panel = undefined;
+  get('drawer').close();
+  if (!route) return;
+  const unavailable = () => {
+    notice('This link is unavailable for this account. Check the workspace and your access.', true);
+    updateAddress(true);
+  };
+  if (!match || (workspace !== localView && !links.some(l => l.id === workspace))) return unavailable();
+  if (workspace !== workspaceView) await switchWorkspace(workspace);
+  if (!token || location.hash !== route || workspaceView !== workspace) return;
+  if (view === 'ideas' && id) openIdea(id);
+  else if (view === 'drafts' && id) openDraft(id);
+  else if (view === 'new-idea' && !id && state.brands.length) openNewIdea();
+  else if (!id && workspace === localView) {
+    if (view === 'settings') openSettings();
+    else if (view === 'channels') manageChannels();
+    else if (view === 'writing' && state.user.role === 'owner' && state.inference) openWriting();
+    else if (view === 'federation') openFederation();
+    else if (view === 'posthog') openPostHog();
+    else if (view === 'health') get('system-health').click();
+  }
+  if (!panel) unavailable();
+}
+window.addEventListener('popstate', followAddress);
+
 function showPanel(type, id, title) {
   if (!canDiscardForm()) return false;
   clearFormGuard();
   panel = { type, id, workspace: workspaceView };
+  updateAddress();
   const link = currentLink();
   const context = get('drawer-workspace');
   context.textContent = link ? link.name + ' · ' + link.origin : '';
@@ -781,7 +840,10 @@ async function write(path, payload, onSuccess, onSaved) {
       await refresh(false, path === '/draft-batch');
     } catch {
       if (path === '/draft-batch' && workspaceView === workspace && dialog.open && token && canComposeBatch()) {
-        // Keep skipped edits available even if a confirmed save is followed by a failed read.
+        // Keep the confirmed rows available even if the immediate refresh failed.
+        const known = new Set(state.drafts.map(draft => draft.id));
+        state.drafts.unshift(...result.drafts.filter(draft => !known.has(draft.id)));
+        render();
         onSuccess(result);
         notice('Drafts saved. Refresh the queue when you finish editing.');
       } else if (channelComposer && workspace === localView && dialog.open) {
@@ -820,13 +882,14 @@ async function write(path, payload, onSuccess, onSaved) {
 function openNewIdea(brandId = state.brands.find((brand) => inView(brand, get('brand-filter').value))?.id, date) {
   if (reading || workspaceView === combinedView || (workspaceView !== localView && !mayCreate(state))) return;
   if (!showPanel('new-idea', null, 'New idea')) return;
+  let rewriting = false;
   const { form, finish } = makeForm('Save idea', () => {
     const variants = choices.filter(c => c.check.checked).map(c => ({ brandId: c.id, angle: c.angle.value.trim() }));
-    if (!variants.length || writing) return;
+    if (!variants.length || writing || rewriting) return;
     if (!title.value.trim()) return drawerError('Give your idea a title.');
     const scope = variants.length === 1 && !variants[0].angle ? { brandId: variants[0].brandId } : { variants };
     write('/ideas', { ...scope, title: title.value.trim(), body: body.value }, ({ idea }) => {
-      openIdea(idea.id, false);
+      openIdea(idea.id, false, false, form.querySelector('#idea-profile')?.value);
     }, ({ idea }) => {
       if (date && idea.brandId === brandId) workspaceGaps.set(workspaceKey(workspaceView, idea.id), date);
     });
@@ -874,9 +937,29 @@ function openNewIdea(brandId = state.brands.find((brand) => inView(brand, get('b
   status.setAttribute('role', 'status');
   footer.append(status, save);
   form.append(footer);
+  const profiles = workspaceView === localView && state.inference?.profiles.filter(p => p.textModel);
+  if (profiles?.length) {
+    const current = panel;
+    const profile = field(brief, 'idea-profile', 'Writing profile', node('select'));
+    options(profile, profiles.map(p => [p.id, p.name + ' · ' + p.textModel]));
+    const sync = rewriteTools({
+      input: body, title, writer: () => profiles.find(p => p.id === profile.value),
+      generate: (payload, signal) => localApi('/inference/generate', payload, signal),
+      active: () => panel === current && form.isConnected && get('drawer').open && !writing,
+      setPending(value) {
+        form.inert = rewriting = value;
+        update();
+        updateGuard();
+      },
+      node, button,
+    });
+    assistantGuard = { isDirty: () => false, isPending: () => rewriting };
+    form.addEventListener('input', () => sync(rewriting));
+    sync();
+  }
   function update() {
     const count = choices.filter(c => c.check.checked).length;
-    save.disabled = !count || writing;
+    save.disabled = !count || writing || rewriting;
     save.textContent = count > 1 ? 'Save for ' + count + ' brands' : 'Save idea';
     status.textContent = count ? 'Drafts and approvals stay separate.' : 'Select at least one brand.';
     if (date && choices[0].check.checked) status.textContent = 'Planning for ' +
@@ -922,10 +1005,12 @@ function viewPostLink(draft, destination) {
     '/post/' + encodeURIComponent(match[2]), 'View post ↗', 'view-post-link');
 }
 
-function openIdea(id, focusComposer = true, single = false) {
+function openIdea(id, focusComposer = true, single = false, profileId) {
   if (reading) return;
   const idea = state.ideas.find((item) => item.id === id);
   if (!idea) return;
+  if (get('drawer').open && !canDiscardForm()) return;
+  clearFormGuard();
   const filter = get('brand-filter');
   if (!inView(brandFor(idea.brandId), filter.value)) {
     filter.value = idea.brandId;
@@ -937,7 +1022,7 @@ function openIdea(id, focusComposer = true, single = false) {
       const brand = brandFor(version.brandId);
       return { idea: version, brand, destinations: brand.channels.filter(configured) };
     });
-    if (!single) return openAdaptation(idea, groups);
+    if (!single) return openAdaptation(idea, groups, { profileId });
   }
   if (!showPanel('idea', id, idea.title)) return;
   const context = get('drawer-object');
@@ -961,6 +1046,10 @@ function openIdea(id, focusComposer = true, single = false) {
     context.append(angle);
   }
   if (idea.expiresAt) context.append(node('p', (idea.expired ? 'Expired ' : 'Expires ') + displayTime(idea.expiresAt, brandFor(idea.brandId).timezone), 'subtle'));
+  for (const draft of state.drafts.filter(d => d.ideaId === id && d.status !== 'archived')) {
+    context.append(button(statuses[draft.status] + ' · ' + destinationLabel(destinationFor(draft)) + ' · ' +
+      draft.text.slice(0, 80), () => openDraft(draft.id), 'saved-draft-link'));
+  }
   if (idea.expired || (workspaceView !== localView && !mayCreate(state))) return;
   const destinations = brandFor(idea.brandId).channels.filter(configured);
   if (!destinations.length) {
@@ -1041,8 +1130,20 @@ function openAdaptation(idea, groups, previous) {
     get('drawer-title').textContent = idea.title;
     render();
   }
+  const included = new Set(groups.map(group => group.idea.id));
+  const attached = state.drafts.filter(d => included.has(d.ideaId) && d.status !== 'archived');
+  // Older or disabled destinations cannot create new drafts, but their history still belongs to this idea.
+  for (const draft of attached) {
+    const destination = destinationFor(draft);
+    if (destination && !configured(destination)) {
+      get('drawer-object').append(button(statuses[draft.status] + ' · ' + destinationLabel(destination) + ' · ' +
+        draft.text.slice(0, 80), () => openDraft(draft.id), 'saved-draft-link'));
+    }
+  }
   const guard = mountAdaptation({
     form, save, idea, groups, previous,
+    existing: Map.groupBy(attached, d => d.ideaId + '/' + d.channel),
+    openDraft, statuses,
     single: () => openIdea(idea.id, false, true),
     workspace: link?.name,
     chooseChannels: !link ? (brandId, snapshot) => {
@@ -1064,7 +1165,7 @@ function openAdaptation(idea, groups, previous) {
     } : null,
     active: () => panel === current && form.isConnected && get('drawer').open && workspaceView === current.workspace && canComposeBatch(),
     networkName: d => state.networks.find(n => n.id === d.network)?.name || d.network,
-    generate: payload => localApi('/inference/generate', payload),
+    generate: (payload, signal) => localApi('/inference/generate', payload, signal),
     onGuardChange: updateGuard,
     ui: { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity },
   });
@@ -1294,7 +1395,7 @@ function showAction(draft, action, name) {
     }
     const request = pageLookup(destinationFor(draft));
     if (request) {
-      assistantGuard = mountPages({ container: form, draft, request, button, node, save, onChange: updateGuard });
+      assistantGuard = mountPages({ container: form, draft, request, button, node, save, onChange: updateGuard, network: destinationFor(draft).network });
       payload = assistantGuard.payload;
     }
   } else if (action === 'archive') {
@@ -1322,7 +1423,7 @@ function accountCapacity(account) {
 function bufferScopes() {
   const help = node('div', null, 'account-card buffer-scopes');
   help.append(node('strong', 'Recommended Buffer permissions'));
-  for (const [scope, purpose] of [['account:read', 'Find organizations and channels'], ['posts:write', 'Create drafts in Buffer'], ['posts:read', 'Check status and find Facebook Page tags (optional)']]) {
+  for (const [scope, purpose] of [['account:read', 'Find organizations and channels'], ['posts:write', 'Create drafts in Buffer'], ['posts:read', 'Check status and find Facebook or LinkedIn Page tags (optional)']]) {
     const row = node('div');
     row.append(node('code', scope), ' ', purpose);
     help.append(row);
@@ -2464,7 +2565,8 @@ async function signIn(value, onboarding = false) {
     get('signin').hidden = true;
     get('workspace').hidden = false;
     get('account').hidden = false;
-    if (get('empty-planner').hidden) get('brand-filter').focus();
+    if (location.hash.startsWith('#/')) await followAddress();
+    else if (get('empty-planner').hidden) get('brand-filter').focus();
     else {
       get('first-brand').focus();
       if (onboarding) openBrandForm(undefined, true);
@@ -2500,7 +2602,10 @@ async function checkSetup() {
         if (next !== undefined) openInvitation(next);
       });
       const incoming = takeInvitation() ?? code;
-      if (incoming !== undefined) return openInvitation(incoming);
+      if (incoming !== undefined) {
+        get('signin').hidden = false;
+        return openInvitation(incoming);
+      }
       if (mode === 'email' && !get('email-form').inert) {
         // Preserve password-manager autofill that completed while status was loading.
         const email = get('email').value;
@@ -2523,6 +2628,8 @@ async function checkSetup() {
     get('setup-code').focus();
   } catch {
     get('signin-error').textContent = 'Could not load sign-in options. Refresh to try again.';
+  } finally {
+    if (!token && get('setup').hidden) get('signin').hidden = false;
   }
 }
 
@@ -2637,6 +2744,7 @@ get('sign-out').addEventListener('click', () => {
 });
 
 function clearSession() {
+  if (panel) history.replaceState(null, '', location.pathname + location.search);
   channelComposer = undefined;
   dismissed = false;
   get('security-panel').close();
@@ -2753,10 +2861,12 @@ get('drawer').addEventListener('cancel', (event) => {
 });
 get('drawer').addEventListener('close', () => {
   if (get('drawer').open) return;
+  const closed = panel;
   channelComposer = undefined;
   get('drawer').classList.remove('first-brand', 'idea-stage', 'compose-stage');
   clearFormGuard();
   panel = undefined;
+  if (closed) updateAddress(true);
   // Drop file inputs, image previews and credential fields as soon as the panel closes.
   get('drawer-object').replaceChildren();
   get('drawer-form').replaceChildren();

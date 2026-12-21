@@ -6,10 +6,13 @@ export function ctaGuidance(destination) {
     return 'Personal Facebook profile. If asking readers to follow a named Page, use @ followed by the exact Page name supplied. Never say “follow this page”.';
   }
   if (network === 'facebook_page') {
-    return 'For a follow request on the promoted brand’s own Facebook Page, say “follow this page”. When promoting a different Page, use its supplied name instead.';
+    return 'For a follow request on the promoted brand’s own Facebook Page, say “follow this page”. When introducing another Page, use @ with its supplied name. Never tag this Page itself.';
   }
   if (['linkedin', 'threads', 'bluesky'].includes(network)) {
-    return 'When inviting readers to follow along or learn more, prefer the supplied main website URL over a Facebook tag. Keep the speaker’s perspective.';
+    const mention = network === 'linkedin'
+      ? 'For a relevant cross-promotion, name the other company Page as supplied. Never @mention the author or their own posting Page.'
+      : 'Use only supplied handles for other accounts. Never tag the speaker.';
+    return mention + ' For a general invitation to learn more, prefer the supplied main website URL over a Facebook tag. Keep the speaker’s perspective.';
   }
   return '';
 }

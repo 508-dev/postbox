@@ -73,13 +73,156 @@ function batches(rows) {
   return jobs;
 }
 
+// Feedback stays in the review dialog. Only an accepted result reaches the form.
+async function reviewCopy({ input, field, label, source, prompt, first, provider, generate, node, button }) {
+  const review = node('dialog', null, 'rewrite-review');
+  const heading = node('h2', 'Review ' + field);
+  heading.id = input.id + '-review';
+  review.setAttribute('aria-labelledby', heading.id);
+  const versions = node('div', null, 'rewrite-versions');
+  const original = node('section');
+  original.append(node('strong', label), node('p', source, 'prose'));
+  const proposed = node('section');
+  const suggestion = node('p', 'Give feedback below to try a revision.', 'prose');
+  suggestion.setAttribute('role', 'status');
+  proposed.append(node('strong', first || 'Revision'), suggestion);
+  versions.append(original, proposed);
+  const comment = node('label', 'What should change?');
+  const note = node('textarea');
+  note.maxLength = 500;
+  note.placeholder = 'Try a shorter opening and keep the last line.';
+  note.id = 'revision-feedback';
+  comment.htmlFor = note.id;
+  const actions = node('div', null, 'actions');
+  const error = node('p', '', 'error');
+  error.setAttribute('role', 'alert');
+  const keep = button('', () => review.close());
+  const accept = button('Use suggestion', () => review.close('use'), 'primary');
+  const revise = button('Revise with feedback', () => write(false));
+  actions.append(keep, revise, accept);
+  review.append(heading, versions, comment, note, error, actions);
+  input.form.append(review);
+  const controller = new AbortController();
+  let copy, busy = false;
+  function sync() {
+    keep.textContent = busy ? 'Stop generating' : input.value.trim() ? 'Keep original' : 'Discard';
+    accept.hidden = !copy || busy;
+    note.disabled = busy;
+    revise.disabled = busy || !note.value.trim();
+    revise.classList.toggle('primary', !copy);
+  }
+  async function write(initial) {
+    if (busy || (!initial && !note.value.trim())) return;
+    busy = true;
+    sync();
+    error.textContent = '';
+    suggestion.textContent = 'Writing a suggestion…';
+    try {
+      const result = await generate({ id: provider.id, kind: 'text', text: copy ?? source,
+        prompt: initial ? prompt : prompt + '\nRevise the current version using this feedback. Preserve unrelated details.\n' + note.value.trim(),
+      }, controller.signal);
+      if (!review.open) return;
+      const [value] = readCopies(result.text, 1);
+      if (!value) throw new Error('No usable suggestion returned. Try again.');
+      copy = value;
+      note.value = '';
+    } catch (cause) {
+      if (!controller.signal.aborted) error.textContent = cause.message || 'Could not get a suggestion.';
+    } finally {
+      busy = false;
+      suggestion.textContent = copy || 'Your original is unchanged.';
+      sync();
+    }
+  }
+  note.addEventListener('input', event => { event.stopPropagation(); sync(); });
+  try {
+    sync();
+    const closed = new Promise(resolve => review.addEventListener('close', resolve, { once: true }));
+    review.showModal();
+    if (first) void write(true);
+    else note.focus();
+    await closed;
+    if (review.returnValue === 'use') return copy;
+  } finally {
+    controller.abort();
+    review.remove();
+  }
+}
+
+// Only the shared source goes to the writer. Never pull in brand angles or channel edits.
+export function rewriteTools({ input, title, brief, writer, generate, active, setPending, node, button }) {
+  const field = brief ? 'shared main post' : 'idea brief';
+  const tools = node('div', null, 'rewrite-tools');
+  const tidy = button('Tidy', () => request(true));
+  const fresh = button('', () => request(false));
+  const revise = button('Revise…', () => request(null));
+  revise.id = input.id + '-revise';
+  const hint = node('span', '', 'subtle');
+  const status = node('span', '', 'rewrite-status');
+  status.setAttribute('role', 'status');
+  tidy.id = input.id + '-tidy';
+  fresh.id = input.id + '-generate';
+  tidy.title = 'Fix grammar and improve flow while keeping your voice';
+  tools.append(tidy, fresh, revise, hint, status);
+  input.parentElement.append(tools);
+
+  function sync(busy = false) {
+    const provider = writer();
+    tools.hidden = !provider;
+    if (!provider) return;
+    const filled = !!input.value.trim();
+    const fromBrief = !filled && !!brief?.value.trim();
+    tidy.disabled = busy || !filled;
+    fresh.disabled = busy || (!filled && !fromBrief && !title.value.trim());
+    fresh.textContent = filled ? 'Regenerate' : fromBrief ? 'Generate from brief' : 'Generate from title';
+    revise.hidden = !filled;
+    revise.disabled = busy;
+    hint.textContent = filled ? 'Preview changes before applying.' : fromBrief ? 'Uses the title and brief.' : '';
+  }
+
+  async function request(polish) {
+    const provider = writer();
+    if (!active() || !provider || tools.closest('[inert]')) return;
+    const original = input.value;
+    const text = original.trim() ? original : brief?.value || '';
+    const prompt = [
+      polish === null ? 'Revise this ' + field + '.' : polish ? 'Tidy the ' + field + '. Fix grammar and flow. Keep the voice, structure and meaning.' :
+        'Write a fresh ' + field + ' with a different opening and structure. Keep the intent.',
+      brief ? 'Keep this post suitable for later adaptation across brands. Preserve any named call to action target.' :
+        'Keep this as planning notes. Do not turn it into a finished post or add a call to action.',
+      'Preserve facts, dates, names and URLs. Return only the revised text without a title.',
+      title.value.trim() && 'Idea title: ' + title.value.trim(),
+    ].filter(Boolean).join('\n');
+    setPending(true);
+    status.textContent = '';
+    try {
+      const copy = await reviewCopy({ input, field, provider, generate, node, button, prompt,
+        first: polish === null ? null : polish ? 'Tidied version' : 'New version',
+        label: original.trim() ? 'Original' : text ? 'Brief' : 'Title', source: text || title.value });
+      if (!copy || !active() || input.value !== original) return;
+      input.value = copy;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    } catch (error) {
+      status.textContent = error.message || 'Could not rewrite this ' + field + '.';
+    } finally {
+      if (active()) {
+        setPending(false);
+        (polish === null ? revise : polish ? tidy : fresh).focus({ preventScroll: true });
+      }
+    }
+  }
+  return sync;
+}
+
 export function mountAdaptation({ form, save, idea, groups, previous, profiles, networkName, active, generate,
-  setup, single, workspace, saveIdea, chooseChannels, onGuardChange, ui }) {
+  setup, single, workspace, saveIdea, chooseChannels, onGuardChange, existing, openDraft, statuses, ui }) {
   const { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity } = ui;
   form.className = 'adapt';
   const rows = [];
+  let defaults = 0;
   const sections = [];
   let pending = false;
+  let batch;
   let saving = false;
   const original = node('details', null, 'original-idea');
   original.open = previous?.editing ?? false;
@@ -125,6 +268,9 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     profile.value = profiles.some(p => p.id === previous.profileId) ? previous.profileId : '';
   }
   const writer = () => profiles.find(p => p.id === profile.value);
+  const rewrite = { writer, title: ideaTitle, active, generate, setPending, node, button };
+  const syncMain = rewriteTools({ ...rewrite, input: main, brief });
+  const syncBrief = saveIdea ? rewriteTools({ ...rewrite, input: brief }) : null;
   if (setup && !profiles.length) {
     settings.append(node('p', 'Connect a text model to adapt the main post to each brand and channel.', 'subtle'),
       button('Set up writing & images', () => setup(snapshot())));
@@ -151,6 +297,9 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   const picker = node('div', null, 'adapt-picker');
   const board = node('div', null, 'adapt-board');
   const footer = node('div', null, 'adapt-footer');
+  const stop = button('Stop generating', () => batch?.abort());
+  stop.hidden = true;
+  stop.title = 'Skip remaining requests and ignore the current result. The provider may still charge for work in progress.';
   const status = node('span');
   status.setAttribute('role', 'status');
   save.id = 'save-variants';
@@ -180,7 +329,11 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   commit.id = 'save-idea';
   const feedback = node('span', '', 'idea-feedback');
   feedback.setAttribute('role', 'status');
-  footer.append(summary, feedback);
+  const failedPosts = () => includedBrands().filter(s => s.failed);
+  const failedDrafts = () => selected().filter(r => r.failed);
+  const retryPosts = button('', () => writePosts(failedPosts()));
+  const retryDrafts = button('', () => run(failedDrafts(), true));
+  footer.append(summary, feedback, stop, retryPosts, retryDrafts);
   if (saveIdea) footer.append(commit);
   footer.append(save);
   form.append(lead, brandHeader, brandGrid, overview, picker, board, footer);
@@ -188,7 +341,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   const hasChannels = groups.some(group => group.destinations.length);
   save.hidden = overview.hidden = picker.hidden = !hasChannels;
   standalone.hidden = !groups[0].destinations.length;
-  if (previous?.message) form.prepend(node('p', previous.message + ' Your skipped drafts are still here.', 'notice'));
+  if (previous?.message) form.prepend(node('p', previous.message +
+    (previous.partial ? ' Finish the remaining channels here. Saved drafts are in the queue.' : ' Your skipped drafts are still here.'), 'notice'));
+
+  const readyToSave = row => !row.saved && row.check.checked && !row.failed && !!row.copy.value.trim();
 
   function selected(section) {
     return rows.filter(r => (!section || section === r.section) && r.check.checked && !r.saved);
@@ -204,20 +360,23 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     block.append(heading);
     const panel = node('section', null, 'brand-post');
     const tools = node('div', null, 'adapt-line');
-    const generatePost = button('Generate', () => writePosts([section]));
+    const generatePost = button('Generate', () => writePosts([section], true));
+    const revise = button('Revise…', () => reviseItem(section));
+    const progress = node('span', '', 'generation-state');
+    const error = node('div', null, 'error generation-error');
     generatePost.dataset.generatePost = brand.id;
-    tools.append(brandIdentity(brand), generatePost);
+    tools.append(brandIdentity(brand), progress, revise, generatePost);
     panel.append(tools);
     const angle = textField(panel, 'post-angle-' + index, 'Brand angle', 1000,
-      { multiline: true, required: false, value: previous?.angles[version.id] ?? version.angle ?? '' });
+      { multiline: true, required: false, value: previous?.angles?.[version.id] ?? version.angle ?? '' });
     angle.className = 'adapt-angle';
     angle.placeholder = 'How should this brand tell the story?';
     const post = textField(panel, 'brand-post-' + index, 'Main post for ' + brand.name, 8000,
-      { multiline: true, required: false, value: previous?.posts[version.id] ?? version.brandPost ?? '' });
+      { multiline: true, required: false, value: previous?.posts?.[version.id] ?? version.brandPost ?? '' });
     post.placeholder = 'Leave blank to use the shared main post.';
     const postStatus = node('p', '', 'subtle');
     postStatus.setAttribute('role', 'status');
-    panel.append(postStatus);
+    panel.append(postStatus, error);
     brandGrid.append(panel);
     const toggle = button('', () => {
       const enabled = !section.rows.every(row => row.saved || row.check.checked);
@@ -227,15 +386,18 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const regen = button('Regenerate brand', () => run(selected(section)));
     regen.dataset.regenerateBrand = brand.id;
     heading.append(toggle, regen);
-    const section = { brand, version, angle, post, basis: previous?.postBasis?.[version.id], generatePost, postStatus, toggle, regen, rows: [] };
+    const section = { brand, version, angle, post, basis: previous?.postBasis?.[version.id], generatePost, postStatus, toggle, regen, revise, progress, error, rows: [] };
     sections.push(section);
     post.addEventListener('input', () => { section.basis = null; postStatus.textContent = ''; });
     if (!destinations.length) {
       block.hidden = true;
       panel.append(node('p', 'No enabled channels yet.', 'subtle'));
-      if (chooseChannels) panel.append(button('Choose channels', () => {
-        if (!pending && active()) chooseChannels(brand.id, { ...snapshot(), profileId: profile.value });
-      }));
+      if (chooseChannels) {
+        section.connect = button('Choose channels', () => {
+          if (!pending && active()) chooseChannels(brand.id, { ...snapshot(), profileId: profile.value });
+        });
+        panel.append(section.connect);
+      }
       return;
     }
     const strip = node('div', null, 'adapt-strip');
@@ -260,15 +422,16 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       });
       jump.title = 'Go to ' + destinationLabel(destination);
       chip.append(pick, jump);
-      if (row.saved) jump.textContent += ' · Saved';
+      if (row.saved || row.hasDraft) jump.textContent += ' · Saved';
       strip.append(chip);
     }
   }
 
   function addCard(section, destination) {
     const key = section.version.id + '/' + destination.id;
-    const initial = previous?.values[key];
-    const saved = initial?.saved || false;
+    const initial = previous?.values?.[key];
+    const attached = existing.get(key) || [];
+    const saved = initial?.saved ?? !!attached.length;
     const card = node('section', null, 'adapt-card');
     const heading = node('div', null, 'adapt-line');
     card.tabIndex = -1;
@@ -277,17 +440,20 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     check.type = 'checkbox';
     check.setAttribute('role', 'switch');
     check.setAttribute('aria-label', 'Include ' + section.brand.name + ' · ' + destinationLabel(destination));
-    check.checked = initial?.enabled ?? rows.length < 32;
+    const hasDraft = !!attached.length;
+    const defaultOn = !hasDraft && defaults++ < 32;
+    check.checked = initial?.enabled ?? defaultOn;
     check.disabled = saved;
     const label = node('label', null, 'adapt-choice');
     label.append(check, node('strong', network));
     const state = node('span', '', 'subtle');
     label.append(state);
-    heading.append(label, brandIdentity(section.brand));
+    const progress = node('span', '', 'generation-state');
+    heading.append(label, progress, brandIdentity(section.brand));
     const detail = node('div', null, 'adapt-content');
     const caption = destinationLabel(destination).split(' · ').filter(s => s !== network).join(' · ') || network;
     const copy = textField(detail, 'variant-' + rows.length, caption, 8000,
-      { multiline: true, required: false, value: initial?.text || '' });
+      { multiline: true, required: false, value: initial?.text ?? attached[0]?.text ?? '' });
     copy.placeholder = 'Draft for ' + network + '…';
     const count = liveUsage(detail, copy, () => destination);
     const notes = node('div', null, 'adapt-note');
@@ -304,7 +470,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     note.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
     });
-    const error = node('p', '', 'error');
+    const error = node('div', null, 'error generation-error');
     const actions = node('div', null, 'actions');
     const regen = button('Regenerate', () => run([row]));
     regen.dataset.regenerateChannel = destination.id;
@@ -324,13 +490,37 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     });
     undo.hidden = !initial?.before;
     if (initial?.before) undo.textContent = initial.undoLabel;
-    actions.append(regen, reuse, undo);
+    const revise = button('Revise…', () => reviseItem(row));
+    actions.append(revise, regen, reuse, undo);
     detail.append(notes, error, actions);
     card.append(heading, detail);
-    const row = { section, key, saved, destination, network, card, check, state, detail, copy, count, note, notes,
-      error, regen, reuse, undo, clear, before: initial?.before, basis: initial?.basis, linked: initial?.linked };
+    const row = { section, key, saved, hasDraft, defaultOn, destination, network, card, check, state, detail, copy, count, note, notes,
+      error, regen, revise, progress, reuse, undo, clear, before: initial?.before, basis: initial?.basis, linked: initial?.linked };
+    if (attached.length) {
+      const links = node('div', null, 'actions saved-drafts');
+      for (const [index, draft] of attached.entries()) {
+        const label = statuses[draft.status] + (index ? ' · ' + draft.text.slice(0, 48) : '');
+        links.append(button(!index && draft.status === 'draft' ? 'Open draft' : 'Open draft · ' + label, () => openDraft(draft.id), 'saved-draft-link'));
+      }
+      if (saved) {
+        const another = button('Create another draft', () => {
+          row.saved = false;
+          row.linked = false;
+          row.basis = row.before = undefined;
+          row.check.disabled = row.pick.disabled = false;
+          row.check.checked = true;
+          undo.hidden = true;
+          another.remove();
+          sync();
+          copy.focus();
+        });
+        links.append(another);
+      }
+      card.append(links);
+    }
+    if (initial?.failure) showFailure(row, initial.failure);
     function edited() {
-      error.textContent = '';
+      resetFailure(row);
       count();
       sync();
     }
@@ -339,7 +529,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       row.basis = undefined;
       undo.hidden = true;
       row.before = undefined;
-      error.textContent = '';
+      resetFailure(row);
     });
     return row;
   }
@@ -355,7 +545,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     row.undo.textContent = generated ? 'Undo generation' : 'Undo copy';
     row.undo.hidden = false;
     row.copy.value = value;
-    row.error.textContent = '';
+    resetFailure(row);
     row.count();
   }
 
@@ -375,8 +565,8 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   }
 
   function changed() {
-    return ideaChanged() || rows.some((r, i) => !r.saved && ((!r.linked && r.copy.value) || r.note.value ||
-      r.check.checked !== (i < 32) || (r.linked && r.copy.value !== sourceText(r.section))));
+    return ideaChanged() || rows.some(r => !r.saved && ((!r.linked && r.copy.value) || r.note.value ||
+      r.check.checked !== r.defaultOn || (r.linked && r.copy.value !== sourceText(r.section))));
   }
 
   function includedBrands() {
@@ -387,45 +577,177 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     return [ideaTitle.value, main.value.trim() ? main.value : brief.value, section.angle.value];
   }
 
-  function setPending(value) {
+  function setPending(value, controller) {
     pending = value;
-    original.inert = lead.inert = brandHeader.inert = brandGrid.inert = overview.inert = picker.inert = board.inert = value;
+    batch = controller;
+    stop.hidden = !batch;
+    profile.disabled = standalone.disabled = value;
+    original.inert = lead.inert = brandHeader.inert = brandGrid.inert = overview.inert = picker.inert = board.inert = value && !batch;
+    form.dataset.busy = String(value);
     sync();
   }
 
-  async function writePosts(targets) {
+  function sourceKey(item) {
+    return item.section ? [...basis(item), item.copy.value, item.linked] : [...postBasis(item), item.post.value];
+  }
+
+  function matches(item, key) {
+    return sourceKey(item).every((part, i) => part === key[i]);
+  }
+
+  function resetFailure(item) {
+    item.error.replaceChildren();
+    item.failed = null;
+    item.failure = null;
+  }
+
+  function failed(item, message, provider, began) {
+    const duration = ((performance.now() - began) / 1000).toFixed(1);
+    showFailure(item, { message, info: provider.name + ' · ' + provider.textModel + ' · ' + duration + 's' });
+  }
+
+  function showFailure(item, failure) {
+    const { message, info } = failure;
+    item.failed = sourceKey(item);
+    item.failure = failure;
+    const details = node('details');
+    details.append(node('summary', 'Details'), node('span', info));
+    item.error.replaceChildren(node('span', message), details);
+  }
+
+  function postPrompt(s) {
+    return ['Write one standalone social post for ' + s.brand.name + ' about ' + ideaTitle.value + '.',
+      'Preserve facts, dates, links and any named call to action target for later channel adaptation. Do not invent details. Return only the plain text post.',
+      'Speak as this brand. For a follow request about yourself, say “follow us” or “follow me”. If introducing another brand, use its supplied name where relevant.',
+      s.angle.value.trim() && 'Use this brand angle as direction, without quoting it: ' + s.angle.value.trim()].filter(Boolean).join('\n');
+  }
+
+  function channelPrompt(job) {
+    const { brand, angle } = job[0].section;
+    return adaptationPrompt(brand.name, angle.value, job.map(r => ({
+      network: r.network, destination: r.destination, note: r.note.value.trim(),
+    })));
+  }
+
+  async function reviseItem(item) {
     const provider = writer();
-    if (!active() || pending || !provider || !targets.length || !ideaTitle.value.trim()) return;
-    if (targets.some(s => s.post.value.trim()) && !window.confirm(
-      'Replace the main posts for ' + targets.map(s => s.brand.name).join(', ') + '? Channel edits will stay in place.')) return;
+    const input = item.copy ?? item.post;
+    if (!active() || pending || !provider || !input.value.trim()) return;
+    const before = input.value;
     setPending(true);
-    feedback.textContent = '';
     try {
-      for (const section of targets) {
-        if (!active()) return;
-        const { brand, post, postStatus } = section;
-        const [title, text, angle] = postBasis(section);
-        status.textContent = 'Writing for ' + brand.name + '…';
-        postStatus.textContent = '';
-        try {
-          const result = await generate({ id: provider.id, kind: 'text', text,
-            prompt: ['Write one standalone social post for ' + brand.name + ' about ' + title + '.',
-              'Preserve facts, dates, links and any named call to action target for later channel adaptation. Do not invent details. Return only the plain text post.',
-              angle.trim() && 'Use this brand angle as direction, without quoting it: ' + angle.trim()].filter(Boolean).join('\n') });
-          if (!active()) return;
-          const [copy] = readCopies(result.text, 1);
-          if (!copy) throw new Error('No usable post returned. Try this brand again.');
-          post.value = copy;
-          section.basis = postBasis(section);
-        } catch (error) {
-          section.basis = null;
-          postStatus.textContent = error.message || 'Could not generate this post.';
-        }
+      const copy = await reviewCopy({ input, label: 'Original', source: before,
+        field: item.section ? item.section.brand.name + ' · ' + item.network : item.brand.name,
+        prompt: item.section ? channelPrompt([item]) : postPrompt(item), provider, generate, node, button });
+      if (!active() || !copy || input.value !== before) return;
+      resetFailure(item);
+      if (item.section) {
+        const oldBasis = item.basis;
+        apply(item, copy);
+        // Feedback edits the visible version, so preserve any stale-source warning.
+        item.basis = oldBasis;
+      } else {
+        item.post.value = copy;
       }
     } finally {
       if (active()) {
         setPending(false);
-        if (targets.length > 1) brandHeader.scrollIntoView({ block: 'start' });
+        item.revise.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function writePosts(targets, individual = false) {
+    if (!ideaTitle.value.trim() || pending || !targets.length) return;
+    if (targets.some(s => s.post.value.trim()) && !window.confirm(
+      'Replace the main posts for ' + targets.map(s => s.brand.name).join(', ') + '? Channel edits will stay in place.')) return;
+    return runJobs(targets.map(s => [s]), individual);
+  }
+
+  function run(queue, retry = false) {
+    if (pending || !active() || !queue.every(r => sourceText(r.section).trim()) || !queue.length || queue.length > 32) return;
+    if (queue.some(row => !row.linked && row.copy.value.trim()) && !window.confirm(
+      'Replace ' + (queue.length === 1 ? 'this draft' : queue.length + ' selected drafts') + ' from the main post?')) return;
+    return runJobs(retry ? queue.map(row => [row]) : batches(queue));
+  }
+
+  async function runJobs(jobs, individual = false) {
+    const provider = writer();
+    if (!active() || pending || !provider) return;
+    const controller = new AbortController();
+    const running = () => active() && !controller.signal.aborted;
+    const items = jobs.flat();
+    const snapshots = new Map(items.map(item => [item, sourceKey(item)]));
+    const unchanged = item => matches(item, snapshots.get(item)) &&
+      (item.section ? item.check.checked : individual || includedBrands().includes(item));
+    let done = 0, skipped = 0, errors = 0;
+    function skip(item) {
+      skipped++;
+      item.progress.textContent = 'Skipped';
+    }
+    function progress(brand) {
+      status.textContent = [done + ' of ' + items.length + ' ready', errors && errors + ' failed',
+        skipped && skipped + ' skipped', 'Writing for ' + brand].filter(Boolean).join(' · ');
+    }
+    for (const item of items) item.progress.textContent = 'Waiting';
+    feedback.textContent = '';
+    setPending(true, controller);
+    try {
+      for (const targets of jobs) {
+        if (!running()) return;
+        const job = targets.filter(item => {
+          if (unchanged(item)) return true;
+          skip(item);
+          return false;
+        });
+        if (!job.length) continue;
+        const first = job[0];
+        const section = first.section ?? first;
+        progress(section.brand.name);
+        const began = performance.now();
+        for (const item of job) {
+          item.progress.textContent = 'Writing…';
+        }
+        let copies, reason;
+        try {
+          const result = await generate({
+            id: provider.id, kind: 'text',
+            text: first.section ? sourceText(section) : postBasis(section)[1],
+            prompt: first.section ? channelPrompt(job) : postPrompt(section),
+          }, controller.signal);
+          copies = readCopies(result.text, job.length);
+          reason = job.length > 1 ? 'The model omitted this draft or returned an invalid batch. Retry this channel on its own.' :
+            'The model returned empty, oversized or invalid copy. Shorten the input or try another model.';
+        } catch (cause) {
+          reason = cause.status ? cause.message : 'Could not reach Postbox. Check your connection and try again.';
+        }
+        if (!running()) return;
+        job.forEach((item, index) => {
+          if (!unchanged(item)) return skip(item);
+          const copy = copies?.[index];
+          if (!copy) {
+            failed(item, reason, provider, began);
+            item.progress.textContent = 'Failed';
+            errors++;
+            return;
+          }
+          resetFailure(item);
+          if (item.section) apply(item, copy);
+          else {
+            item.post.value = copy;
+            item.basis = postBasis(item);
+          }
+          item.progress.textContent = 'Ready';
+          done++;
+        });
+        sync();
+      }
+    } finally {
+      if (active()) {
+        for (const item of items) item.progress.textContent = '';
+        setPending(false);
+        if (controller.signal.aborted) feedback.textContent = 'Stopped. Completed work kept.';
+        else if (skipped) feedback.textContent = 'Kept your edits. Regenerate when ready.';
       }
     }
   }
@@ -433,11 +755,11 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   function snapshot(saving = false) {
     const values = {};
     for (const row of rows) {
-      const saved = row.saved || (saving && row.check.checked);
-      values[row.key] = { saved, enabled: !saved && row.check.checked, text: row.copy.value, note: row.note.value,
+      const saved = row.saved || (saving && readyToSave(row));
+      values[row.key] = { saved, failure: row.failure, enabled: !saved && row.check.checked, text: row.copy.value, note: row.note.value,
         linked: row.linked, basis: row.basis, before: row.before, undoLabel: row.undo.textContent };
     }
-    return { main: main.value, title: ideaTitle.value, brief: brief.value, editing: original.open,
+    return { partial: selected().some(r => !readyToSave(r)), main: main.value, title: ideaTitle.value, brief: brief.value, editing: original.open,
       postBasis: Object.fromEntries(sections.map(s => [s.version.id, s.basis])),
       posts: Object.fromEntries(sections.map(s => [s.version.id, s.post.value])),
       values, changed: changed(), profileId: saving ? profile.value : undefined,
@@ -445,6 +767,13 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   }
 
   function sync() {
+    for (const item of [...sections, ...rows]) {
+      if (item.failed && !matches(item, item.failed)) resetFailure(item);
+      item.revise.hidden = !writer() || !(item.copy ?? item.post).value.trim();
+      item.revise.disabled = pending;
+    }
+    syncMain(pending);
+    syncBrief?.(pending);
     const chosen = selected();
     const n = chosen.length;
     const brandCount = new Set(chosen.map(r => r.section)).size;
@@ -462,10 +791,14 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const needsAdaptation = p && copies + missing === n;
     const skipped = rows.filter(r => !r.saved && !r.check.checked).length;
     const stale = row => row.basis && basis(row).some((part, i) => part !== row.basis[i]);
-    const requests = batches(chosen).length;
     const valid = !!ideaTitle.value.trim();
     const ready = !pending && chosen.every(row => sourceText(row.section).trim());
     const included = includedBrands();
+    for (const [control, failed, noun] of [[retryPosts, failedPosts(), 'brand'], [retryDrafts, failedDrafts(), 'channel']]) {
+      control.hidden = !p || pending || !failed.length;
+      control.disabled = control === retryPosts ? !valid : failed.length > 32;
+      control.textContent = 'Retry ' + failed.length + ' failed ' + noun + (failed.length === 1 ? '' : 's');
+    }
     useBrief.hidden = !brief.value.trim();
     commit.disabled = pending || !valid || !ideaChanged();
     generateAll.hidden = !p;
@@ -475,21 +808,24 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     directions.textContent = 'Channel drafts use the brand post when filled, otherwise the shared post.' +
       (saveIdea ? '' : ' Changes here last only until you close the composer.');
     disclosure.textContent = p ? 'Uses the title, ' + (main.value.trim() ? 'shared post' : 'brief') +
-      ' and each brand’s own angle. One request per brand to ' + new URL(p.baseUrl).host + '. Charges may apply.' :
+      ' and each brand’s own angle.' :
       'Linked drafts follow the main post until you edit them. Angles guide generation with a writing profile.';
-    channelInfo.textContent = (p ? 'Adapts posts with channel rules and notes in ' +
-      requests + (requests === 1 ? ' request. ' : ' requests. ') : '') + 'Switch off a channel to skip it and keep edits.';
+    channelInfo.textContent = rows.some(row => row.saved)
+      ? 'Open a saved draft to edit or review it. Only new drafts are included in this save.'
+      : 'Switch off a channel to skip it and keep edits.';
     start.textContent = !n ? 'Adapt selected channels' : (needsAdaptation ? 'Adapt for ' : 'Regenerate ') + n + (n === 1 ? ' channel' : ' channels');
     start.hidden = !p || !hasChannels;
     generateAll.classList.toggle('primary', !ready || !hasChannels);
     start.classList.toggle('primary', !!needsAdaptation && ready);
-    save.classList.toggle('primary', !needsAdaptation && !missing && !!n);
+    const filled = chosen.filter(readyToSave).length;
+    save.classList.toggle('primary', !needsAdaptation && !!filled);
     start.disabled = !ready || !n || n > 32;
     for (const section of sections) {
       const enabled = selected(section);
       const count = enabled.length;
       const sectionReady = !pending && !!sourceText(section).trim();
       section.generatePost.hidden = !p;
+      if (section.connect) section.connect.disabled = pending;
       section.generatePost.disabled = pending || !valid;
       section.generatePost.textContent = section.post.value.trim() ? 'Regenerate' : 'Generate';
       if (section.basis) section.postStatus.textContent = section.basis.some((part, i) => part !== postBasis(section)[i])
@@ -502,68 +838,30 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       section.regen.disabled = !sectionReady || !count || count > 32;
     }
     for (const row of rows) {
+      row.pick.hidden = row.check.hidden = row.saved;
       row.pick.checked = row.check.checked;
       row.clear.hidden = !row.note.value;
-      row.state.textContent = row.saved ? 'Saved' : !row.check.checked ? 'Skipped' :
+      row.state.textContent = row.saved ? 'Saved' : row.hasDraft ? (row.check.checked ? 'Another draft' : 'In queue') : !row.check.checked ? 'Skipped' :
         stale(row) ? 'Out of date' : !row.linked ? '' : p ? 'Copy of main post' : 'Linked';
       row.state.classList.toggle('outdated', !!stale(row) && row.check.checked);
-      row.pick.parentElement.classList.toggle('is-skipped', !row.check.checked);
-      row.detail.inert = !row.check.checked;
-      row.card.classList.toggle('is-skipped', !row.check.checked);
-      row.notes.hidden = row.regen.hidden = !p;
+      row.pick.parentElement.classList.toggle('is-skipped', !row.saved && !row.check.checked);
+      row.detail.inert = !row.saved && !row.check.checked;
+      row.copy.readOnly = row.saved;
+      row.card.classList.toggle('is-saved', row.saved);
+      row.card.classList.toggle('is-skipped', !row.saved && !row.check.checked);
+      row.notes.hidden = row.regen.hidden = !p || row.saved;
       row.regen.disabled = row.reuse.disabled = pending || !sourceText(row.section).trim();
-      row.regen.textContent = row.error.textContent ? 'Retry this request' : row.copy.value && !row.linked ?
+      row.regen.textContent = row.failed ? 'Retry this request' : row.copy.value && !row.linked ?
         (row.note.value.trim() ? 'Regenerate with note' : 'Regenerate') : 'Generate';
     }
-    save.textContent = !n ? 'Save drafts' : 'Save ' + n + (n === 1 ? ' draft' : ' drafts');
-    save.disabled = pending || !valid || !n || n > 32 || !!missing;
+    save.textContent = !filled ? 'Save drafts' : 'Save ' + filled + (filled === 1 ? ' draft' : ' drafts');
+    save.disabled = pending || !valid || filled > 32 || !filled;
     const over = chosen.filter(r => r.card.querySelector('.over-limit')).length;
     const outdated = chosen.filter(stale).length;
-    if (!pending) status.textContent = !valid ? 'Give your idea a title.' : !hasChannels ? 'Choose channels to create drafts. Your edits will stay here.' : !n ? 'Turn on a channel to continue.' : n > 32 ? 'Choose up to 32 destinations per save.' :
-      [brandCount + (brandCount === 1 ? ' brand' : ' brands'), missing ? missing + ' empty' : n + ' filled',
+    if (!pending) status.textContent = !valid ? 'Give your idea a title.' : !hasChannels ? 'Choose channels to create drafts. Your edits will stay here.' : !n ? (skipped ? 'Turn on a channel to continue.' : 'All channels saved. Open a draft to edit or review it.') : filled > 32 ? 'Choose up to 32 destinations per save.' :
+      [brandCount + (brandCount === 1 ? ' brand' : ' brands'), filled < n ? (n - filled) + ' unfinished' : n + ' filled',
         p && copies && copies + ' unadapted', skipped && skipped + ' skipped', outdated && outdated + ' out of date', over && over + ' over limit', ideaEdit() ? 'Also saves idea edits' : 'Drafts only'].filter(Boolean).join(' · ');
     onGuardChange();
-  }
-
-  async function run(queue) {
-    if (pending || !active() || !queue.every(r => sourceText(r.section).trim()) || !queue.length || queue.length > 32) return;
-    const provider = writer();
-    if (!provider) return;
-    const jobs = batches(queue);
-    if (queue.some(row => !row.linked && row.copy.value.trim()) && !window.confirm(
-      'Replace ' + (queue.length === 1 ? 'this draft' : queue.length + ' selected drafts') + ' from the main post?' +
-      ' This sends ' + jobs.length + (jobs.length === 1 ? ' request.' : ' requests.'))) return;
-    setPending(true);
-    try {
-      for (const [index, job] of jobs.entries()) {
-        if (!active()) return;
-        const { brand, angle } = job[0].section;
-        status.textContent = 'Writing for ' + brand.name + ' · Request ' + (index + 1) + ' of ' + jobs.length;
-        try {
-          const result = await generate({
-            id: provider.id, kind: 'text', text: sourceText(job[0].section),
-            prompt: adaptationPrompt(brand.name, angle.value, job.map(r => ({
-              network: r.network, destination: r.destination, note: r.note.value.trim(),
-            }))),
-          });
-          if (!active()) return;
-          const copies = readCopies(result.text, job.length);
-          job.forEach((row, i) => {
-            if (copies[i]) apply(row, copies[i]);
-            else row.error.textContent = 'No usable draft returned. Retry this channel or edit it here.';
-          });
-          sync();
-        } catch (cause) {
-          if (!active()) return;
-          for (const row of job) row.error.textContent = cause.message || 'Could not adapt this draft.';
-        }
-      }
-    } finally {
-      if (active()) {
-        setPending(false);
-        if (queue.length > 1) queue[0].card.scrollIntoView({ block: 'center' });
-      }
-    }
   }
 
   function showRecovery(message) {
@@ -584,7 +882,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     }
     for (const row of rows) {
       const card = node('section', null, 'adapt-card');
-      const saved = row.saved || row.check.checked;
+      const saved = row.saved || readyToSave(row);
       card.append(brandIdentity(row.section.brand), node('h3', destinationLabel(row.destination)),
         node('strong', saved ? 'Saved' : 'Skipped'));
       showText(card, 'Draft copy', row.copy.value);
@@ -608,9 +906,9 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   sync();
   return {
     isPending: () => pending, isSaving: () => saving, isDirty: changed, showRecovery, ideaEdit,
-    drafts: () => !pending && !save.disabled ? selected().map(r => ({
+    drafts: () => !pending && !save.disabled ? selected().filter(readyToSave).map(r => ({
       ideaId: r.section.version.id, channel: r.destination.id, text: r.copy.value,
     })) : null,
-    afterSave: () => rows.some(r => !r.saved && !r.check.checked && (r.copy.value || r.note.value)) ? snapshot(true) : null,
+    afterSave: () => rows.some(r => !r.saved && !readyToSave(r) && (r.check.checked || r.copy.value || r.note.value)) ? snapshot(true) : null,
   };
 }

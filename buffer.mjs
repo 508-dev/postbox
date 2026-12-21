@@ -46,11 +46,14 @@ function discoveryError() {
   return new Error('Provider did not return a valid destination list.');
 }
 
-export async function readFacebookPages({ token, channelId, organizationId, fetchImpl = globalThis.fetch }) {
+export async function readBufferPages({ token, channelId, organizationId, network, fetchImpl = globalThis.fetch }) {
   // Request annotation labels only. Never request the post body or follow a returned URL.
+  const linkedin = network === 'linkedin';
+  const fragment = linkedin ? 'LinkedInPostMetadata { annotations { type content text url } }' :
+    'FacebookPostMetadata { annotations { type content text } }';
   const query = `query DraftMentions($input: PostsInput!) {
     posts(input: $input, first: 20) {
-      edges { node { channelId metadata { ... on FacebookPostMetadata { annotations { type content text } } } } }
+      edges { node { channelId metadata { ... on ${fragment} } } }
     }
   }`;
   const input = { organizationId, filter: { channelIds: [channelId], status: ['draft'] } };
@@ -62,10 +65,19 @@ export async function readFacebookPages({ token, channelId, organizationId, fetc
     const post = edge?.node;
     if (post?.channelId !== channelId || !Array.isArray(post.metadata?.annotations)) continue;
     for (const tag of post.metadata.annotations) {
-      if (tag?.type !== 'mention' || typeof tag.content !== 'string' || !/^[1-9]\d{0,29}$/.test(tag.content) ||
-          typeof tag.text !== 'string' || !tag.text.trim() || tag.text.length > 160 || /\p{Cc}/u.test(tag.text) ||
-          tag.text.includes(token) || pages.has(tag.content)) continue;
-      pages.set(tag.content, { id: tag.content, name: tag.text.trim() });
+      if (typeof tag?.content !== 'string' || typeof tag.text !== 'string' || !tag.text.trim() ||
+          tag.text.length > 160 || /\p{Cc}/u.test(tag.text) || tag.text.includes(token)) continue;
+      const name = tag.text.trim();
+      if (linkedin) {
+        const id = /^urn:li:organization:([1-9]\d{0,29})$/.exec(tag.content)?.[1];
+        const vanityName = typeof tag.url === 'string' &&
+          /^https:\/\/(?:www\.)?linkedin\.com\/company\/([a-zA-Z0-9_-]{1,150})\/?$/.exec(tag.url)?.[1];
+        if (tag.type !== 'annotation' || !id || !vanityName || vanityName.includes(token) || pages.has(id)) continue;
+        pages.set(id, { id, name, vanityName });
+      } else {
+        if (tag.type !== 'mention' || !/^[1-9]\d{0,29}$/.test(tag.content) || pages.has(tag.content)) continue;
+        pages.set(tag.content, { id: tag.content, name });
+      }
       if (pages.size === 100) return [...pages.values()];
     }
   }
@@ -206,6 +218,11 @@ export async function sendBufferDraft({ token, channelId, text, network, limit, 
     };
     if (network === 'facebook_page') {
       input.metadata = { facebook: { type: 'post', annotations } };
+    } else if (network === 'linkedin' && annotations.length) {
+      input.metadata = { linkedin: { annotations: annotations.map(({ content: id, text: localizedName,
+        indices: [start, end], url: link, vanityName }) => ({
+        id, entity: 'urn:li:organization:' + id, start, length: end - start, link, localizedName, vanityName,
+      })) } };
     }
     const response = await fetchImpl(BUFFER_URL, {
       ...bufferRequest(token, CREATE_DRAFT, { input }),

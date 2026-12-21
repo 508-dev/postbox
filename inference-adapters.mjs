@@ -14,7 +14,8 @@ const COPY_INSTRUCTIONS = [
   'Write concise, natural social media copy that follows the request. Preserve facts and avoid inventing claims.',
   'Every post must be plain text. Never use Markdown, even if the source uses it. Avoid bold or italic markers, headings, code fences, link syntax and decorative Unicode fonts. Use line breaks and literal URLs.',
   'Adapt an existing or requested call to action to the speaker and channel. Respect explicit directions. Never invent a handle, Page, link or offer.',
-  'Return only the post copy. When a JSON object is requested, return exactly the requested keys with plain text values, without any surrounding prose or code fences.',
+  'Never tag the posting account itself. Use first person for the speaker. Mention another brand only when relevant and supplied by the writer. Never assume two brands are affiliated.',
+  'Return only the requested copy or idea brief. When a JSON object is requested, return exactly the requested keys with plain text values, without any surrounding prose or code fences.',
 ].join(' ');
 
 export class InferenceError extends Error {
@@ -107,9 +108,11 @@ function buildRequest({ provider, apiKey, kind, model, prompt, text, image, sour
 
 function statusError(status) {
   if (status >= 300 && status < 400) return 'The inference provider redirected the request. Check the configured endpoint.';
-  if (status === 401 || status === 403) return 'The inference provider denied access. Check the API key and model permissions.';
+  if (status === 401 || status === 403) return `The inference provider denied access (HTTP ${status}). Check the API key and model permissions.`;
   if (status === 402) return 'The inference provider requires credits or billing for this model.';
-  if (status === 429) return 'The inference provider rate limit was reached. Try again later.';
+  if (status === 429) return 'The inference provider rate limit was reached (HTTP 429). Wait before retrying.';
+  if (status === 504 || status === 408) return `The provider or gateway timed out (HTTP ${status}). Try a smaller batch or a faster model.`;
+  if (status >= 500 && status <= 599) return `The provider or gateway failed (HTTP ${status}). Check service availability or retry later.`;
   if (status === 400 || status === 404 || status === 422) {
     return `The inference provider rejected the request (HTTP ${status}). Check the model and its capabilities.`;
   }
@@ -167,6 +170,9 @@ function getResult(result, provider, kind) {
   }
 
   if (kind === 'text') {
+    if (choice?.finish_reason === 'length' || result?.stop_reason === 'max_tokens') {
+      throw new InferenceError('The model hit its output limit. Try shorter copy or fewer channels.');
+    }
     const blocks = result?.content;
     const text = provider === 'anthropic'
       ? (Array.isArray(blocks) ? blocks.filter(block => block?.type === 'text' && typeof block.text === 'string')

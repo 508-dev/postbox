@@ -43,6 +43,8 @@ test('each adaptation gets only its own call to action guidance and override', (
   ]);
   assert.match(prompt, /d1: Custom.*Personal Facebook profile.*exact Page name/);
   assert.match(prompt, /d2: Facebook Pages.*own Facebook Page.*follow this page/);
+  assert.match(prompt, /d2: Facebook Pages.*another Page.*supplied name.*Never tag this Page itself/);
+  assert.match(prompt, /d3: LinkedIn.*other company Page.*Never @mention the author/);
   assert.match(prompt, /d3: LinkedIn.*main website URL.*Ask for feedback instead/);
   assert.doesNotMatch(prompt, /Hidden|Private/);
   assert.match(prompt, /"d3":"post copy"/);

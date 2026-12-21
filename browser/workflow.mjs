@@ -111,6 +111,7 @@ test('claim with a code alone, create the owner login and add a first brand with
   await page.click('.idea-footer button');
   await page.waitForSelector('#main-post');
   assert.equal((await page.locator('#drawer').boundingBox()).width, 1440);
+  assert.equal(await page.isVisible('#main-post-tidy'), false);
   await page.fill('#post-angle-0', 'A neighbourhood welcome.');
   await page.fill('#brand-post-0', 'Join us for opening weekend.');
   await page.click('#save-idea');
@@ -740,7 +741,7 @@ test('plan from a future gap, protect unsaved work and schedule in the brand tim
   await click('#close-drawer');
   await page.locator('#agenda .slot').filter({ hasText: 'Night boats return' }).waitFor();
   assert.ok(await page.locator('#queue .queue-snippet').filter({ hasText: 'jacket' }).count());
-  const res = await page.request.get(page.url() + 'api/v1/state', { headers: {
+  const res = await page.request.get(new URL(page.url()).origin + '/api/v1/state', { headers: {
     'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')),
   } });
   const saved = (await res.json()).drafts.find(draft => draft.text.includes('jacket'));
@@ -838,7 +839,7 @@ test('owner configures optional inference, previews text and edits a generated i
   await click('#close-drawer');
   assert.equal(requests.length, 0);
   const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
-  const manual = await page.request.post(page.url() + 'api/v1/channels', { headers,
+  const manual = await page.request.post(new URL(page.url()).origin + '/api/v1/channels', { headers,
     data: { name: 'Personal Facebook', brandId: 'tide', network: 'custom' } });
   assert.ok(manual.ok());
   await page.click('#refresh');
@@ -990,7 +991,7 @@ test('pair workspaces, schedule across a shared brand slug, revoke and unlink', 
   const { page, capture } = hub;
   async function post(target, route, body) {
     const headers = { 'X-Postbox-Session': await target.evaluate(() => sessionStorage.getItem('postbox-session')) };
-    const response = await target.request.post(target.url() + 'api/v1/' + route, { headers, data: body });
+    const response = await target.request.post(new URL(target.url()).origin + '/api/v1/' + route, { headers, data: body });
     assert.ok(response.ok(), 'Failed fixture setup for ' + route);
   }
   await post(page, 'inference/save', { provider: 'openrouter', name: 'Home writing', textModel: 'fixture/writer', apiKey: 'synthetic-profile' });
@@ -1664,7 +1665,7 @@ test('one main post, scoped brand generation, skipped edits and per-channel revi
     return Response.json({ choices: [{ message: { content } }] });
   } });
   const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
-  const api = page.url() + 'api/v1/';
+  const api = new URL(page.url()).origin + '/api/v1/';
   const snapshot = async () => (await page.request.get(api + 'state', { headers })).json();
   for (const network of ['threads', 'bluesky']) {
     const response = await page.request.post(api + 'channels', { headers, data: {
@@ -1715,7 +1716,7 @@ test('one main post, scoped brand generation, skipped edits and per-channel revi
   await capture('shared-compose');
   const initial = (await snapshot()).drafts.length;
   const confirm = () => page.once('dialog', dialog => dialog.accept());
-  const idle = () => page.waitForSelector('.adapt-board:not([inert])');
+  const idle = () => page.waitForSelector('.adapt[data-busy=false]');
   await page.click('#adapt-preview');
   await idle();
   assert.equal(requests.length, 2);
@@ -1756,9 +1757,10 @@ test('one main post, scoped brand generation, skipped edits and per-channel revi
   assert.equal(await page.inputValue('#variant-2'), third);
   const blue = tide.locator('.adapt-card').nth(2);
   await blue.getByText('Retry this request').waitFor();
+  await page.getByRole('button', { name: 'Retry 1 failed channel' }).waitFor();
   await page.fill('#adjust-2', 'Emphasize the walk');
   confirm();
-  await blue.getByText('Retry this request').click();
+  await blue.getByText('Regenerate with note').click();
   await idle();
   assert.match(requests[3], /Emphasize the walk/);
   assert.doesNotMatch(requests[3], /LinkedIn|Threads/);
@@ -1813,6 +1815,241 @@ test('one main post, scoped brand generation, skipped edits and per-channel revi
   assert.match(await page.inputValue('#assistant-prompt'), /Focus on the ferry crossing/);
 });
 
+test('eight channels show progress, retry only failures and revise a single result', async t => {
+  const calls = [];
+  const second = Promise.withResolvers();
+  const pier = 'Walk down to the pier for the first ferry to Port Vale this Saturday.';
+  const revised = 'Start Saturday on the water. Take the first ferry to Port Vale.';
+  const { page, capture } = await desk(t, { inferenceFetch: async (url, options) => {
+    const prompt = JSON.parse(options.body).messages.at(-1).content;
+    calls.push(prompt);
+    const index = calls.length;
+    if (index === 2) await second.promise;
+    if (index === 3) return new Response('private upstream details', { status: 503 });
+    const content = [
+      JSON.stringify({ d1: pier, d2: 'First ferry, fresh prints. Meet us at the pier on Saturday.', d3: 'Take the scenic route to the print studios this weekend.' }),
+      JSON.stringify({ d1: 'Doors open at 10 am.', d3: 'A day on the waterfront.' }),
+      null, 'Print studios open at 10 am.', revised, 'First ferry to Port Vale this Saturday.',
+    ][index - 1];
+    return Response.json({ choices: [{ message: { content } }] });
+  } });
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  const add = async (path, data) => {
+    const res = await page.request.post(new URL(page.url()).origin + '/api/v1/' + path, { headers, data });
+    assert.ok(res.ok(), await res.text());
+  };
+  await add('inference/save', { provider: 'openrouter', name: 'Studio writing', textModel: 'fixture/writer', apiKey: 'synthetic' });
+  for (const network of ['threads', 'bluesky', 'instagram', 'facebook_page', 'mastodon', 'email', 'reddit']) {
+    await add('channels', { network, brandId: 'tide', name: 'Waterfront weekends · ' + network.replace('_page', '') });
+  }
+  await page.reload();
+  await page.selectOption('#brand-filter', 'tide');
+  await page.click('#new-idea');
+  await page.fill('#idea-title', 'A day in Port Vale');
+  await page.click('.idea-footer button');
+  await page.fill('#main-post', 'Take the first ferry to Port Vale this Saturday. The studios open at 10 am.');
+  assert.doesNotMatch(await page.innerText('.adapt-lead'), /openrouter\.ai|Charges may apply|request per brand/);
+  const cards = page.locator('.adapt-card');
+  assert.equal(await cards.count(), 8);
+  const idle = () => page.waitForSelector('.adapt[data-busy=false]');
+  try {
+    await page.click('#adapt-preview');
+    await page.getByText(/3 of 8 ready/).waitFor();
+    assert.equal(await page.inputValue('#variant-0'), pier);
+    assert.equal(await page.locator('.adapt-card .generation-state').allTextContents().then(items => items.join(',')),
+      'Ready,Ready,Ready,Writing…,Writing…,Writing…,Waiting,Waiting');
+    await cards.nth(0).evaluate(el => el.scrollIntoView({ block: 'start' }));
+    await page.locator('#drawer').evaluate(el => { el.scrollTop -= 100; });
+    await capture('writing-progress');
+  } finally {
+    second.resolve();
+  }
+  await idle();
+  assert.equal(calls.length, 3);
+  await page.getByRole('button', { name: 'Retry 3 failed channels' }).waitFor();
+  assert.match(await cards.nth(4).innerText(), /omitted this draft/);
+  assert.match(await cards.nth(6).innerText(), /HTTP 503/);
+  assert.doesNotMatch(await page.innerText('#drawer'), /private upstream/);
+  await cards.nth(6).locator('.generation-error summary').click();
+  assert.match(await cards.nth(6).innerText(), /fixture\/writer/);
+  await cards.nth(6).evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture('writing-errors');
+  await page.fill('#variant-6', 'My own email');
+  await cards.nth(7).getByRole('switch').uncheck();
+  await page.getByRole('button', { name: 'Retry 1 failed channel' }).click();
+  await idle();
+  assert.equal(calls.length, 4);
+  assert.equal(await page.inputValue('#variant-6'), 'My own email');
+  assert.equal(await page.inputValue('#variant-7'), '');
+  assert.equal(await page.inputValue('#variant-0'), pier);
+  assert.equal(await page.inputValue('#variant-4'), 'Print studios open at 10 am.');
+  await cards.first().getByRole('button', { name: 'Revise…' }).click();
+  const review = page.locator('.rewrite-review[open]');
+  const send = async message => {
+    await page.fill('#revision-feedback', message);
+    await review.getByRole('button', { name: 'Revise with feedback' }).click();
+    await review.getByRole('button', { name: 'Use suggestion' }).waitFor();
+  };
+  await send('Lead with a morning on the water.');
+  assert.ok(calls[4].includes(pier));
+  assert.match(calls[4], /morning on the water/);
+  assert.doesNotMatch(calls[4], /My own email|fresh prints/);
+  assert.equal(await page.inputValue('#variant-0'), pier);
+  await capture('writing-feedback');
+  await send('Shorter please.');
+  assert.ok(calls[5].includes(revised));
+  assert.doesNotMatch(calls[5], /morning on the water/);
+  await review.getByRole('button', { name: 'Use suggestion' }).click();
+  await idle();
+  assert.equal(await page.inputValue('#variant-0'), 'First ferry to Port Vale this Saturday.');
+  await cards.first().getByText('Undo generation').click();
+  assert.equal(await page.inputValue('#variant-0'), pier);
+  assert.equal(calls.length, 6);
+
+  const ideaUrl = page.url();
+  assert.match(ideaUrl, /#\/ideas\/[\da-f-]{36}$/);
+  await cards.last().getByRole('switch').check();
+  await cards.last().scrollIntoViewIfNeeded();
+  assert.equal(await page.innerText('#save-variants'), 'Save 7 drafts');
+  await capture('partial-save');
+  await page.click('#save-variants');
+  await page.waitForSelector('#variant-0[readonly]');
+  assert.equal(await page.inputValue('#variant-0'), pier);
+  assert.equal(await page.isDisabled('#save-variants'), true);
+  assert.equal(await page.isEditable('#variant-7'), true);
+  await page.addInitScript(() => {
+    window.sawLogin = false;
+    new MutationObserver(() => {
+      if (document.querySelector('#signin:not([hidden])')) window.sawLogin = true;
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+  });
+  await page.reload();
+  await page.waitForSelector('#variant-0[readonly]');
+  assert.equal(await page.evaluate(() => window.sawLogin), false);
+  assert.equal(await page.inputValue('#variant-0'), pier);
+  assert.equal(await page.inputValue('#variant-6'), 'My own email');
+  await cards.first().evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture('saved-idea');
+  await cards.first().locator('.saved-draft-link').click();
+  assert.match(page.url(), /#\/drafts\/[\da-f-]{36}$/);
+  await page.reload();
+  await page.click('[data-action="edit"]');
+  assert.equal(await page.inputValue('#edit-text'), pier);
+  await page.goBack();
+  await page.waitForSelector('#variant-0[readonly]');
+  assert.equal(page.url(), ideaUrl);
+  await page.fill('#variant-7', 'Last one');
+  assert.equal(await page.innerText('#save-variants'), 'Save 1 draft');
+  await page.click('#save-variants');
+  await page.waitForSelector('#drawer', { state: 'hidden' });
+  await page.goto(ideaUrl);
+  await page.waitForSelector('#variant-7[readonly]');
+  assert.equal(await cards.locator('.saved-draft-link').count(), 8);
+  await cards.first().getByText('Create another draft').click();
+  assert.equal(await page.isEditable('#variant-0'), true);
+  assert.equal(await page.innerText('#save-variants'), 'Save 1 draft');
+});
+
+test('preview a rewrite of a brief or shared main post before applying it', async t => {
+  const prompts = [];
+  const title = 'The last ferry home';
+  const rough = 'last ferry from Port Vale now 8 pm on Saturdays. bring a jacket';
+  const brief = 'Saturday’s last ferry leaves Port Vale at 8 pm. Remind passengers to bring a jacket.';
+  const main = 'Stay for sunset in Port Vale. The last ferry now leaves at 8 pm on Saturdays. Bring a jacket for the ride home.';
+  const fresh = 'Want to stay for sunset? Catch the last ferry out of Port Vale at 8 pm on Saturdays. Pack a jacket for the crossing.';
+  const { page, capture } = await desk(t, { inferenceFetch: async (url, options) => {
+    const request = JSON.parse(options.body);
+    prompts.push(request.messages.at(-1).content);
+    const content = [brief, brief, main, fresh, fresh][prompts.length - 1];
+    if (!content) return new Response(null, { status: 503 });
+    return Response.json({ choices: [{ message: { content } }] });
+  } });
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  const api = new URL(page.url()).origin + '/api/v1/';
+  const saved = async () => (await (await page.request.get(api + 'state', { headers })).json()).ideas.find(i => i.title === title);
+  for (const name of ['Studio', 'Travel writing']) {
+    assert.ok((await page.request.post(api + 'inference/save', { headers, data: {
+      provider: 'openrouter', name, textModel: 'fixture/writer', apiKey: 'synthetic-profile',
+    } })).ok());
+  }
+  await page.reload();
+  await page.selectOption('#brand-filter', 'tide');
+  await page.click('#new-idea');
+  await page.selectOption('#idea-profile', { label: 'Travel writing · fixture/writer' });
+  const profile = await page.inputValue('#idea-profile');
+  assert.ok(await page.isDisabled('#idea-body-tidy'));
+  await page.fill('#idea-title', title);
+  await page.fill('#idea-body', rough);
+  await page.fill('#angle-tide', 'Keep the focus on the sunset.');
+  assert.equal(prompts.length, 0);
+  await capture('rewrite-idea');
+  const review = page.locator('.rewrite-review[open]');
+  const use = () => review.getByRole('button', { name: 'Use suggestion' }).click();
+  await page.click('#idea-body-tidy');
+  await review.getByRole('button', { name: 'Use suggestion' }).waitFor();
+  assert.ok(await page.isDisabled('.idea-footer button'));
+  assert.equal(await page.inputValue('#idea-body'), rough);
+  assert.match(prompts[0], /Tidy the idea brief.*planning notes/s);
+  assert.ok(prompts[0].includes(rough));
+  await use();
+  await page.click('.idea-footer button');
+  await page.waitForSelector('#main-post');
+  assert.equal(await page.inputValue('#adapt-profile'), profile);
+  assert.equal((await saved()).body, brief);
+  const height = () => page.locator('#main-post').evaluate(el => el.clientHeight);
+  const initialHeight = await height();
+  assert.ok(initialHeight >= 190);
+  await page.fill('#main-post', 'Sailing notes\n'.repeat(19));
+  assert.ok(await height() > initialHeight);
+  await page.fill('#main-post', '');
+  await page.click('.original-idea summary');
+  await page.click('#edit-idea-brief-generate');
+  await review.getByRole('button', { name: 'Use suggestion' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.adapt-lead:not([inert])');
+  await page.click('.original-idea summary');
+  await page.click('#main-post-generate');
+  await use();
+  await page.waitForSelector('.adapt-lead:not([inert])');
+  assert.ok(prompts[2].includes(brief));
+  assert.equal(await page.inputValue('#main-post'), main);
+  await page.fill('#variant-0', 'My independent edit');
+  await page.fill('#brand-post-0', 'My brand version');
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  await capture('rewrite-main');
+  await page.click('#main-post-generate');
+  await review.getByRole('button', { name: 'Use suggestion' }).waitFor();
+  assert.match(prompts[3], /fresh shared main post/);
+  assert.ok(prompts[3].includes(main));
+  assert.ok(!prompts[3].includes(brief));
+  assert.ok(await page.isDisabled('#save-idea'));
+  assert.ok(!(await saved()).mainPost);
+  await capture('rewrite-preview');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await review.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture('rewrite-mobile');
+  await review.getByRole('button', { name: 'Keep original' }).click();
+  await page.waitForSelector('.adapt-lead:not([inert])');
+  assert.equal(await page.inputValue('#main-post'), main);
+  await page.click('#main-post-tidy');
+  await use();
+  await page.waitForSelector('.adapt-lead:not([inert])');
+  assert.match(prompts[4], /Tidy the shared main post/);
+  assert.equal(await page.inputValue('#main-post'), fresh);
+  assert.equal(await page.inputValue('#brand-post-0'), 'My brand version');
+  assert.equal(await page.inputValue('#variant-0'), 'My independent edit');
+  await page.click('#main-post-generate');
+  await review.getByText(/HTTP 503/).waitFor();
+  await review.getByRole('button', { name: 'Keep original' }).click();
+  await page.waitForSelector('.adapt-lead:not([inert])');
+  assert.equal(await page.inputValue('#main-post'), fresh);
+  assert.equal(prompts.length, 6);
+  for (const p of prompts) assert.doesNotMatch(p, /focus on the sunset|My independent edit|My brand version/);
+  await page.click('#save-idea');
+  await page.getByText('Idea saved', { exact: true }).waitFor();
+  assert.equal((await saved()).mainPost, fresh);
+});
+
 test('edit a shared idea and generate a separate editable main post for each brand', async t => {
   const prompts = [];
   const ferry = 'Spend Saturday by the water. Take the ferry to Port Vale and walk from the pier to the print studios, open from 10 am.';
@@ -1824,7 +2061,7 @@ test('edit a shared idea and generate a separate editable main post for each bra
     const content = [ferry, flowers, null, 'Sail to Port Vale.', 'Come see our prints.'][prompts.length - 1];
     return Response.json({ choices: [{ message: { content } }] });
   } });
-  const api = page.url() + 'api/v1/';
+  const api = new URL(page.url()).origin + '/api/v1/';
   const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
   const response = await page.request.post(api + 'inference/save', { headers, data: {
     provider: 'openrouter', name: 'Studio writing', textModel: 'fixture/writer', apiKey: 'synthetic-profile',
@@ -1847,6 +2084,7 @@ test('edit a shared idea and generate a separate editable main post for each bra
   assert.equal(prompts.length, 2);
   assert.ok(prompts.every(p => p.includes(title) && p.includes('waterfront studios')));
   assert.match(prompts[0], /car-free/);
+  assert.match(prompts[0], /follow us.*introducing another brand/);
   assert.doesNotMatch(prompts[0], /botanical|Fern & Fold/);
   assert.match(prompts[1], /botanical/);
   assert.doesNotMatch(prompts[1], /car-free|Tide Atlas/);
@@ -1871,10 +2109,12 @@ test('edit a shared idea and generate a separate editable main post for each bra
   await capture('brand-posts-mobile');
   page.once('dialog', dialog => dialog.accept());
   await page.click('[data-generate-post=tide]');
-  await page.waitForSelector('.brand-posts:not([inert])');
+  await page.waitForSelector('.adapt[data-busy=false]');
   assert.equal(await page.inputValue('#brand-post-0'), ferry);
   assert.equal(prompts.length, 3);
+  await page.getByRole('button', { name: 'Retry 1 failed brand' }).waitFor();
   await page.fill('#brand-post-0', 'Bring a bike. ' + ferry);
+  assert.equal(await page.getByRole('button', { name: 'Retry 1 failed brand' }).count(), 0);
   await page.click('#adapt-preview');
   await page.waitForSelector('#save-variants:enabled');
   assert.equal(prompts.length, 5);
@@ -1887,23 +2127,80 @@ test('edit a shared idea and generate a separate editable main post for each bra
   await page.locator('#queue .card').filter({ hasText: title }).first().click();
   await page.click('#open-idea');
   assert.equal(await page.inputValue('#brand-post-0'), 'Bring a bike. ' + ferry);
-  assert.equal(await page.inputValue('#variant-0'), '');
+  assert.equal(await page.inputValue('#variant-0'), 'Sail to Port Vale.');
+  assert.equal(await page.isEditable('#variant-0'), false);
+  for (const card of await page.locator('.adapt-card').all()) {
+    await card.getByText('Create another draft').click();
+    await card.locator('textarea').fill('');
+  }
+
+  // Hold one response while the user types into the active card and a queued brand.
+  const idle = () => page.waitForSelector('.adapt[data-busy=false]');
+  const requests = [];
+  let release;
+  await page.route('**/api/v1/inference/generate', async route => {
+    requests.push(route.request().postDataJSON());
+    await new Promise(resolve => { release = resolve; });
+    await route.fulfill({ json: { text: 'Late result' } });
+  });
+  async function begin(selector, confirm = true) {
+    release = null;
+    if (confirm) page.once('dialog', dlg => dlg.accept());
+    const started = page.waitForRequest('**/api/v1/inference/generate');
+    await page.click(selector);
+    await started;
+    await page.waitForSelector('.adapt[data-busy=true]');
+    assert.ok(await page.isDisabled('#main-post-tidy'));
+    assert.ok(await page.isDisabled('#save-idea'));
+  }
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await begin('#generate-brand-posts');
+  await page.fill('#brand-post-0', 'Catch the ferry to Port Vale this Saturday. Bring a bike and ride down to the studios.');
+  await page.fill('#post-angle-1', 'A new angle about printmaking.');
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  await capture('brand-writing');
+  release();
+  await idle();
+  assert.equal(requests.length, 1);
+  assert.match(await page.inputValue('#brand-post-0'), /Bring a bike and ride/);
+  assert.equal(await page.inputValue('#brand-post-1'), flowers);
+  assert.match(await page.innerText('.idea-feedback'), /Kept your edits/);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'post-angle-1');
+  await begin('#adapt-preview', false);
+  await page.fill('#variant-0', 'An edit to the first channel.');
+  await page.fill('#adjust-1', 'Private note after the click.');
+  release();
+  await idle();
+  assert.equal(requests.length, 2);
+  assert.equal(await page.inputValue('#variant-0'), 'An edit to the first channel.');
+  assert.equal(await page.inputValue('#variant-1'), '');
+  await begin('#generate-brand-posts');
+  await page.fill('#main-post', 'A revised shared post.');
+  await page.getByRole('button', { name: 'Stop generating' }).click();
+  await idle();
+  release();
+  assert.equal(requests.length, 3);
+  assert.match(await page.innerText('.idea-feedback'), /Stopped/);
+  assert.equal(await page.inputValue('#main-post'), 'A revised shared post.');
+  assert.ok(await page.isEnabled('#save-idea'));
 });
 
 test('Facebook Page mentions use one opt-in scan and require a choice at Buffer handoff', async t => {
   const sends = [];
   let scans = 0;
   const { page, capture } = await desk(t, {
-    discover: async () => [{ network: 'facebook_page', id: 'ferry', name: 'Tide Atlas' }],
-    lookupPages: async () => {
+    discover: async () => [{ network: 'facebook_page', id: 'ferry', name: 'Tide Atlas' },
+      { network: 'linkedin', id: 'studio', name: 'Ferry Studio' }],
+    lookupPages: async ({ network }) => {
       scans++;
+      if (network === 'linkedin') return [{ id: '800', name: 'Port Vale Prints', vanityName: 'port-vale-prints' }];
       return [{ id: '101', name: 'Port Vale Studios' }, { id: '102', name: 'Fern & Fold' }];
     },
     sendBuffer: async payload => { sends.push(payload); return { status: 'success', id: 'example-247' }; },
   });
   const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
   const post = async (route, data) => {
-    const response = await page.request.post(page.url() + 'api/v1/' + route, { headers, data });
+    const response = await page.request.post(new URL(page.url()).origin + '/api/v1/' + route, { headers, data });
     assert.ok(response.ok(), await response.text());
     return response.json();
   };
@@ -1953,4 +2250,21 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   assert.equal(sends.length, 1);
   assert.equal(sends[0].text, 'Meet Port Vale Studios and Fern & Fold at the pier this Saturday.');
   assert.deepEqual(sends[0].annotations.map(a => a.content), ['101']);
+
+  await post('channels', { brandId: 'tide', name: 'Ferry Studio', network: 'linkedin', accountId: 'port', targetId: 'studio' });
+  await page.click('#close-drawer');
+  await page.click('#refresh');
+  await page.locator('#ideas .card').filter({ hasText: 'Fare alert' }).click();
+  const studio = page.locator('.adapt-card').filter({ hasText: 'Ferry Studio' });
+  await studio.locator('textarea').fill('See the latest from ');
+  await page.keyboard.type('@');
+  await studio.locator('.page-picker[open] .page-tags .actions button').waitFor();
+  assert.equal(scans, 1);
+  assert.doesNotMatch(await studio.innerText(), /Port Vale Studios/);
+  await click('Scan once');
+  await click('Port Vale Prints');
+  assert.equal(await studio.locator('textarea').inputValue(), 'See the latest from @Port Vale Prints');
+  await studio.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture('linkedin-tags');
+  assert.equal(scans, 2);
 });

@@ -9,7 +9,7 @@ import { openDatabase } from './database.mjs';
 import { readFederation } from './federation.mjs';
 import { createPageLibrary } from './facebook-pages.mjs';
 import { annotate } from './public/page-mentions.js';
-import { sendBufferDraft, readFacebookPages, readBufferStatus } from './buffer.mjs';
+import { sendBufferDraft, readBufferPages, readBufferStatus } from './buffer.mjs';
 import { measureText } from './public/text-length.js';
 import { createCatalog } from './catalog.mjs';
 import { createInference } from './inference.mjs';
@@ -172,7 +172,7 @@ function viewIdea(row, now) {
 }
 
 export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir,
-  monitoring, reporter, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readFacebookPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
+  monitoring, reporter, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
   const library = admin && dataDir && createPageLibrary({ dir: dataDir, clock, lookup: lookupPages, HttpError });
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, now: authClock ?? (() => clock().getTime()) });
@@ -554,10 +554,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
           if (!destination) throw new HttpError(403, 'action_forbidden', 'Buffer is unavailable for this draft.');
           delivery = { ...destination, text: row.text };
           if (Object.hasOwn(body, 'mentions')) {
-            if (user.role !== 'owner' || !library || destination.network !== 'facebook_page' || !destination.organizationId) {
-              throw new HttpError(403, 'forbidden', 'Only owners can tag Facebook Pages on connected Buffer channels.');
+            if (user.role !== 'owner' || !library || !['facebook_page', 'linkedin'].includes(destination.network) || !destination.organizationId) {
+              throw new HttpError(403, 'forbidden', 'Only owners can tag Pages on connected Buffer channels.');
             }
-            const tagged = annotate(row.text, library.pages(row.channel), body.mentions);
+            const tagged = annotate(row.text, library.pages(row.channel), body.mentions, destination.network);
             if (!tagged) invalid('Choose up to ten matching Page tags. Reopen this action if the list changed.');
             Object.assign(delivery, tagged);
           }
@@ -777,14 +777,15 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       }
       missing();
     }
-    if (path === '/api/v1/facebook-pages') {
-      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can look up Facebook Pages.');
+    if (path === '/api/v1/facebook-pages' || path === '/api/v1/linkedin-pages') {
+      const network = path === '/api/v1/linkedin-pages' ? 'linkedin' : 'facebook_page';
+      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can look up Page tags.');
       if (!library) missing();
       const body = await readAuthorized();
       const brand = brandFor(user, body.brandId);
       const destination = await catalog.delivery(brand.id, body.channel);
-      if (destination?.network !== 'facebook_page' || !destination.organizationId) {
-        invalid('Choose a connected Facebook Page destination in Buffer.');
+      if (destination?.network !== network || !destination.organizationId) {
+        invalid('Choose a matching connected Buffer destination.');
       }
       return library.handle(body, destination);
     }
