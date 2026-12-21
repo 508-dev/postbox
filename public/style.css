@@ -252,3 +252,14 @@ form .check-row input { width: auto; }
 .health-settings .health-heading { font-size: .85rem; }
 .health-panel summary { cursor: pointer; font-weight: 600; }
 .health-panel details .incident { margin-top: .5rem; }
+
+.signin-options { margin-top: 1rem; }
+.signin-options button { font-size: .88rem; }
+#setup-login, .buffer-options { display: grid; gap: .6rem; padding: 0; border: 0; min-width: 0; }
+#drawer-object > input { width: 100%; min-width: 0; }
+#drawer-object > button { justify-self: start; }
+.guide-topic { padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .65rem; }
+.guide-topic summary { cursor: pointer; font-weight: 650; }
+.guide-topic p { line-height: 1.5; margin: .6rem 0; }
+.buffer-scopes code { display: inline-block; min-width: 8rem; color: #2e532f; font-weight: 700; }
+#drawer-object > a { justify-self: start; color: var(--accent); font-weight: 650; }

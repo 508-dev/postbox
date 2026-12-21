@@ -42,24 +42,45 @@
         <button class="primary">Claim this instance</button>
       </form>
       <div id="setup-reveal" hidden>
-        <p>Use this token to sign in after you close or reload Postbox. Save it in your password manager now. You’ll only see it once.</p>
+        <p>Save this owner token in your password manager for recovery. You’ll only see it once.</p>
         <label for="setup-token">Owner token</label>
         <textarea id="setup-token" rows="2" readonly spellcheck="false"></textarea>
         <div class="actions"><button id="setup-copy" type="button">Copy token</button></div>
         <label class="check-row"><input id="setup-saved" type="checkbox"> I’ve saved my owner token.</label>
-        <button id="setup-finish" class="primary" type="button" disabled>Continue</button>
+        <form id="setup-login">
+          <label for="setup-email">Owner email</label>
+          <input id="setup-email" type="email" autocomplete="username" maxlength="254">
+          <label for="setup-password">Create a password</label>
+          <input id="setup-password" type="password" autocomplete="new-password" minlength="15" maxlength="256">
+          <p class="subtle">Use at least 15 characters. Leave both fields blank to sign in with the token only.</p>
+          <button id="setup-finish" class="primary" disabled>Continue</button>
+        </form>
       </div>
       <p id="setup-error" class="error" role="alert"></p>
     </section>
     <section id="signin" class="signin" aria-labelledby="signin-title">
       <p class="eyebrow">Social media</p>
       <h1 id="signin-title">Plan your social posts.</h1>
-      <form id="signin-form">
+      <form id="email-form">
+        <label for="email">Email</label>
+        <input id="email" type="email" required autocomplete="username" maxlength="254">
+        <label for="invite-code" hidden>Invitation code</label>
+        <input id="invite-code" type="password" hidden disabled required autocomplete="one-time-code">
+        <label for="password">Password</label>
+        <input id="password" type="password" required autocomplete="current-password" maxlength="256">
+        <button class="primary">Sign in</button>
+      </form>
+      <form id="signin-form" hidden>
         <label for="token">Access token</label>
         <input id="token" type="password" required autocomplete="off" spellcheck="false">
         <button class="primary">Sign in</button>
-        <p id="signin-error" class="error" role="alert"></p>
       </form>
+      <p id="signin-error" class="error" role="alert"></p>
+      <div class="actions signin-options">
+        <button type="button" id="use-email" hidden>Use email</button>
+        <button type="button" id="use-invite">Accept invitation</button>
+        <button type="button" id="use-token">Use access token</button>
+      </div>
     </section>
     <div id="workspace" hidden>
       <section class="intro" aria-labelledby="week-title">

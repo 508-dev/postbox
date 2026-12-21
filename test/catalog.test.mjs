@@ -17,9 +17,9 @@ async function fixture(t, admin, discoverFixture) {
   if (typeof admin === 'function') admin = admin({ dir, config });
   const sent = [];
   const discoveredTokens = [];
-  const discover = async ({ remoteId, provider, token }) => {
+  const discover = async ({ remoteId, provider, token, organizations }) => {
     discoveredTokens.push(token);
-    if (discoverFixture) return discoverFixture({ provider, remoteId });
+    if (discoverFixture) return discoverFixture({ provider, remoteId, organizations });
     if (provider === 'metricool') return [{ id: '42', name: 'Studio', network: null }];
     return Array.from({ length: 4 }, (_, i) => ({
       id: remoteId + i, name: 'Feed ' + i, network: 'threads',
@@ -323,4 +323,33 @@ test('native destinations require verification, reject duplicate bindings, and s
   assert.equal((await channelState()).canPublish, false);
   await api(`channels/${channel.id}/archive`, {});
   assert.equal((await channelState()).canPublish, false);
+});
+
+test('guided Buffer connection saves credentials only after a successful owner lookup', async t => {
+  const { api, editor, discoveredTokens, restart } = await fixture(t, createAdmin, ({ organizations, remoteId }) => {
+    if (organizations) return [{ id: 'studio', name: 'Studio' }];
+    if (remoteId === 'missing') return [];
+    if (remoteId !== 'studio') throw new Error('Provider error');
+    return [{ id: 'feed', name: 'Studio notes', network: 'threads' }];
+  });
+  const key = { token: 'fixture-buffer-api' };
+  const details = { ...key, name: 'Studio', remoteId: 'studio', plan: 'free' };
+  await api('accounts/buffer-organizations', key, 403, editor);
+  await api('accounts/connect-buffer', details, 403, editor);
+  assert.equal(discoveredTokens.length, 0);
+  assert.deepEqual((await api('accounts/buffer-organizations', key)).organizations, [{ id: 'studio', name: 'Studio' }]);
+  await api('accounts/connect-buffer', { ...details, remoteId: 'missing' }, 400);
+  await api('accounts/connect-buffer', { ...details, remoteId: 'failed' }, 502);
+  assert.equal((await api('state')).accounts.length, 0);
+  const { id } = await api('accounts/connect-buffer', details);
+  await api('accounts/connect-buffer', details, 409);
+  await restart();
+  const { accounts } = await api('state');
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0].id, id);
+  assert.equal(accounts[0].tokenSource, 'file');
+  assert.equal(accounts[0].targets[0].id, 'feed');
+  assert.ok(!JSON.stringify(accounts).includes(key.token));
+  await api('accounts/' + id + '/discover', {});
+  assert.ok(discoveredTokens.every(token => token === key.token));
 });

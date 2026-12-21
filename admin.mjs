@@ -154,5 +154,11 @@ export function createAdmin({ dir, config, clock = Date.now }) {
     return { ok: true };
   }
 
-  return { claimed, setup, saveBrand, getToken, setToken };
+  function saveUsers(users) {
+    const next = { ...config, users };
+    validate(next);
+    commit(next);
+  }
+
+  return { claimed, setup, saveBrand, getToken, setToken, saveUsers };
 }

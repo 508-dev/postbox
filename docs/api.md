@@ -5,10 +5,18 @@ Use `Authorization: Bearer <access-key>` over HTTPS or loopback. Send JSON objec
 ## First run and administration
 
 - `GET /api/v1/health` checks database availability and returns `{ok:true}` even before ownership is claimed. `GET /api/v1/setup/status` returns `{required:boolean}`. Both endpoints are public.
-- When required, `POST /api/v1/setup` takes `{code}` to claim the installation without creating a brand. Existing clients may still include all three first-brand fields `id`, `name` and `timezone` together. It returns the owner `token` once. Save it privately. All other API resources need an authenticated user.
+- When required, `POST /api/v1/setup` takes `{code}` to claim the installation without creating a brand. Existing clients may still include all three first-brand fields `id`, `name` and `timezone` together. It returns the owner `token` once. Save it privately. The browser sign-in and invitation endpoints below are available after setup.
 - Owner-only `POST /api/v1/brands` takes `{name,timezone}` and returns `{brand}`. Both `overview` and a custom `id` are optional on creation. Postbox generates an available ID when omitted. Send the original `id` and `edit:true` to update a brand. The ID stays fixed even if the name changes.
 - Owner-only `POST /api/v1/accounts/{id}/token` takes `{token}` and returns `{ok:true}`. Send a string to replace a token or `null` to clear it. Environment-managed accounts reject changes. Owner state includes `settingsEnabled` and the per-account `tokenSource` (`env`, `file` or `null`).
 - Owner-only `GET /api/v1/federation` returns `{peers}`. Each entry has a configured `name` and either a remote instance summary or an `error`. The server reads destinations from its own settings. No remote actions or credentials are exposed.
+
+## Browser sessions and team access
+
+Paths below are relative to `/api/v1`. Keep bearer tokens for scripts and agents. Browser sign-in uses an HttpOnly, SameSite=Strict cookie (Secure outside loopback) plus the returned `sessionId` in the `X-Postbox-Session` header. An explicit Authorization header takes precedence. Sessions are held in memory for up to 12 hours.
+
+- `POST /auth/login` takes `{email,password}`. For an invited editor, `POST /auth/join` takes `{email,password,code}` and consumes the invitation. Both return `{sessionId}`. Send `{}` to `POST /auth/logout` to end a session. These routes accept up to 4 KiB.
+- `GET /auth/account` returns the current email if configured and an owner flag. POST takes `{email,password,currentPassword}`. Owner token authentication permits setup or recovery without the old password. Editors keep their assigned email. Session changes return a replacement session ID.
+- Owner-only `GET /team` lists local editor logins and pending invitations. POST `{action:"invite",email,brandIds}` returns a one-use code and expiry in Unix milliseconds. POST `{action:"revoke",name}` uses the member’s audit name. The account and team endpoints accept up to 8 KiB.
 
 ## Delegated workspaces
 
@@ -83,6 +91,8 @@ State includes the `networks` catalog and per-brand `channels`. Use each channel
 | `accounts` | `{"id":"harbour","name":"Harbour desk","provider":"buffer","plan":"free","remoteId":"<organization-id>"}` | `{account}` |
 | `accounts` | `{"id":"print","name":"Print studio","provider":"metricool","remoteId":"123"}` | `{account}` |
 | `accounts` | `{"id":"coast","name":"Coast","provider":"bluesky","remoteId":"coast.example"}` | `{account}` |
+| `accounts/buffer-organizations` | `{token}` | `{organizations}` with IDs and names. Does not save the key. |
+| `accounts/connect-buffer` | `{token,remoteId,name,plan}` | `{id}` of the saved account with discovered channels. Add a destination separately. |
 | `accounts/{id}/discover` | `{}` | `{targets}` with IDs, names and networks |
 | `channels` | `{"brandId":"tide","name":"Ferry updates","network":"threads","accountId":"harbour","targetId":"<discovered-id>"}` | `{channel}` |
 | `channels` | `{"brandId":"tide","name":"Field notes","network":"custom","limit":600}` | `{channel}` |

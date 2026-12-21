@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { createLogins } from './auth.mjs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { publishMessage, validInstagramImage } from './native-policy.mjs';
@@ -162,6 +163,7 @@ function viewIdea(row, now) {
 export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir,
   monitoring, reporter, inferenceFetch, workspaceRequest, clock = () => new Date(), sendBuffer = sendBufferDraft, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
+  const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, now: () => clock().getTime() });
   const workspaces = admin && dataDir && createWorkspaces({ dir: dataDir, config, clock, HttpError,
     request: workspaceRequest });
   const db = await openDatabase({ dbPath, databaseUrl, onDisconnect, requireExisting, instanceId: config.instanceId });
@@ -306,6 +308,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       accounts: await catalog.accounts(), settingsEnabled: !!admin, inference: inference?.info(),
     } : {};
     const identity = { name: user.name, role: user.role };
+    if (logins && !user.delegated && (user.role === 'owner' || user.login)) identity.canManageLogin = true;
     if (user.role === 'delegate') identity.permissions = user.permissions;
     if (user.role === 'owner' && workspaces) {
       try {
@@ -523,7 +526,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   function authenticate(request) {
     const match = /^Bearer ([^\s]{1,1024})$/i.exec(request.headers.authorization ?? '');
     const hash = match && createHash('sha256').update(match[1]).digest('hex');
-    const user = hash && (config.users.find(user => user.tokenHash === hash) ?? workspaces?.authenticate(hash));
+    const user = request.headers.authorization === undefined ? logins?.session(request)
+      : hash && (config.users.find(user => user.tokenHash === hash) ?? workspaces?.authenticate(hash));
     if (!user) throw new HttpError(401, 'unauthorized', 'A valid bearer token is required.');
     const brands = config.brands.filter(brand => user.role === 'owner' || user.brandIds.includes(brand.id));
     if (user.delegated && brands.length === 0) {
@@ -571,6 +575,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
     if (admin && !admin.claimed()) throw new HttpError(403, 'setup_required', 'Set up this instance first.');
     const method = request.method;
+    if (logins && method === 'POST' && ['/api/v1/auth/login', '/api/v1/auth/join', '/api/v1/auth/logout'].includes(path)) {
+      const body = await readJson(request, 4096);
+      if (path.endsWith('/logout')) return logins.logout(request, response);
+      return logins.signIn(request, response, body, path.endsWith('/join'));
+    }
     if (method === 'POST' && ['/api/v1/workspaces/inspect', '/api/v1/workspaces/redeem'].includes(path)) {
       if (!workspaces) missing();
       if (request.headers.authorization !== undefined) {
@@ -588,19 +597,32 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         throw new HttpError(403, 'forbidden', 'This token cannot access this resource.');
       }
     }
+    // A team member can be revoked or sign out while uploading a request.
+    async function readAuthorized(maxBytes) {
+      const data = await readJson(request, maxBytes);
+      if (!request.headers.authorization && logins?.session(request)?.tokenHash !== user.tokenHash) {
+        throw new HttpError(401, 'unauthorized', 'Your session ended. Sign in again.');
+      }
+      return data;
+    }
+    if (logins && (path === '/api/v1/auth/account' || path === '/api/v1/team') && ['GET', 'POST'].includes(method)) {
+      if (path.endsWith('/team') && user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can manage the team.');
+      const body = method === 'POST' ? await readAuthorized(8192) : undefined;
+      return path.endsWith('/team') ? logins.team(body) : logins.account(request, response, body, user);
+    }
     if (path === '/api/v1/workspaces' || path.startsWith('/api/v1/workspaces/')) {
       if (!workspaces) missing();
       if (!['owner', 'agent'].includes(user.role)) {
         throw new HttpError(403, 'forbidden', 'This token cannot access workspaces.');
       }
-      const body = method === 'POST' ? await readJson(request) : undefined;
+      const body = method === 'POST' ? await readAuthorized() : undefined;
       const result = await workspaces.handle({ path, method, user, body, response });
       if (path.endsWith('/unlink') || path.endsWith('/connect')) operations?.resetPeers();
       return result;
     }
     if (path === '/api/v1/operations' && operations && ['GET', 'POST'].includes(method)) {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only the owner can manage monitoring.');
-      return operations.handle(method === 'POST' ? await readJson(request, 1024) : undefined);
+      return operations.handle(method === 'POST' ? await readAuthorized(1024) : undefined);
     }
     if (request.method === 'GET' && path === '/api/v1/federation') {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Federation requires an owner.');
@@ -612,7 +634,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (request.method !== 'POST') missing();
     if (path === '/api/v1/client-errors') {
       if (!reportsBrowserErrors(user)) missing();
-      const body = await readJson(request, 256);
+      const body = await readAuthorized(256);
       if (body.kind === 'rejection' && Object.keys(body).length === 1) {
         void reporter.browser('rejection', []);
       } else {
@@ -627,24 +649,24 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (path.startsWith('/api/v1/inference/')) {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only the owner can use the assistant.');
       if (!inference) missing();
-      if (path === '/api/v1/inference/save') return inference.save(await readJson(request));
-      if (path === '/api/v1/inference/remove') return inference.remove(await readJson(request));
+      if (path === '/api/v1/inference/save') return inference.save(await readAuthorized());
+      if (path === '/api/v1/inference/remove') return inference.remove(await readAuthorized());
       if (path === '/api/v1/inference/generate') {
         // One 6 MiB raster encoded as base64, plus the normal allowance for instructions.
-        return inference.generate(await readJson(request, 8 * 1024 * 1024 + 65536));
+        return inference.generate(await readAuthorized(8 * 1024 * 1024 + 65536));
       }
       missing();
     }
     if (path === '/api/v1/brands') {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Brand management requires an owner.');
       if (!admin) missing();
-      return admin.saveBrand(await readJson(request), HttpError);
+      return admin.saveBrand(await readAuthorized(), HttpError);
     }
     if (/^\/api\/v1\/(?:accounts|channels)(?:\/|$)/.test(path)) {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Catalog management requires an owner.');
       const discovery = /^\/api\/v1\/accounts\/([^/]+)\/discover$/.exec(path);
       try {
-        const result = await catalog.handle(path, await readJson(request));
+        const result = await catalog.handle(path, await readAuthorized());
         if (discovery) operations?.discovery(discovery[1], true);
         return result;
       } catch (error) {
@@ -653,20 +675,20 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       }
     }
     if (path === '/api/v1/ideas') {
-      const result = await createIdea(user, await readJson(request));
+      const result = await createIdea(user, await readAuthorized());
       if (!result.duplicate) operations?.milestone('idea_created');
       response.statusCode = result.duplicate ? 200 : 201;
       return result;
     }
     if (path === '/api/v1/drafts') {
-      const result = await createDraft(user, await readJson(request));
+      const result = await createDraft(user, await readAuthorized());
       operations?.milestone('draft_created');
       response.statusCode = 201;
       return result;
     }
     const action = /^\/api\/v1\/drafts\/([a-f0-9-]{36})\/([a-z_]+)$/.exec(path);
     if (!action) missing();
-    const result = await changeDraft(user, action[1], action[2], await readJson(request));
+    const result = await changeDraft(user, action[1], action[2], await readAuthorized());
     if (['approve', 'schedule', 'handoff', 'buffer', 'publish'].includes(action[2]) && !result.message) {
       operations?.milestone(result.draft.status);
     }

@@ -281,6 +281,37 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
 
   async function handle(path, body) {
     const route = path.slice('/api/v1/'.length);
+    if (admin && ['accounts/buffer-organizations', 'accounts/connect-buffer'].includes(route)) {
+      const token = typeof body.token === 'string' && body.token.trim();
+      if (!token || token.length > 8192 || /[^!-~]/.test(token)) invalid('Enter a Buffer API key.');
+      const organizations = route === 'accounts/buffer-organizations';
+      const { remoteId, name, plan } = body;
+      if (!organizations && (typeof remoteId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(remoteId) ||
+        remoteId.includes(token) || label(name).includes(token))) invalid('Check the Buffer organization and account name.');
+      let targets;
+      try {
+        targets = await (discover ?? discoverTargets)({ provider: 'buffer', token, remoteId, organizations });
+      } catch {
+        throw new HttpError(502, 'discovery_failed', 'Buffer lookup failed. Check the API key, account:read permission and request limits.');
+      }
+      if (organizations) return { organizations: targets };
+      if (!targets.length) invalid('No supported channels found. Check your organization and connected channels in Buffer.');
+      const id = 'buffer-' + randomUUID().slice(0, 18);
+      let written = false;
+      try {
+        return await db.transaction(async () => {
+          await addAccount({ id, name, provider: 'buffer', remoteId, plan });
+          if (credentials({ id, provider: 'buffer' }).source) conflict('Account credentials already exist.');
+          await sql('UPDATE accounts SET targets=? WHERE id=?').run(JSON.stringify(targets), id);
+          admin.setToken('buffer', id, token, HttpError);
+          written = true;
+          return { id };
+        });
+      } catch (error) {
+        if (written) admin.setToken('buffer', id, null, HttpError);
+        throw error;
+      }
+    }
     const discovery = /^accounts\/([a-z0-9-]+)\/discover$/.exec(route);
     if (discovery) return lookup(discovery[1]);
     const removal = /^(accounts|channels)\/([a-z0-9-]+)\/archive$/.exec(route);
