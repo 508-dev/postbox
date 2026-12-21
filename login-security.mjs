@@ -21,6 +21,12 @@ export function smtpMailer(env = process.env) {
     disableFileAccess: true, disableUrlAccess: true,
   });
   return async (email, code, purpose) => {
+    if (purpose === 'invite') {
+      await transport.sendMail({ from, to: { address: email, name: '' }, subject: 'Join your team on Postbox',
+        text: 'You’ve been invited to edit social posts in Postbox. Open this private link to choose a password using this email address.\n\n' +
+          code + '\n\nThe link works once and expires in 24 hours. Do not forward it. If you weren’t expecting an invitation, ignore this email.' });
+      return;
+    }
     const action = purpose === 'reset' ? 'Reset your Postbox password' : 'Verify your Postbox email';
     await transport.sendMail({ from, to: { address: email, name: '' }, subject: action,
       text: action + '\n\nEnter this code in Postbox within 15 minutes.\n\n' + code +

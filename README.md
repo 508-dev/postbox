@@ -39,7 +39,7 @@ Already signed in with email? Keep using that login. An old owner key only works
 
 Open [Account security](docs/images/account-security.png) in Settings to add a passkey or authenticator app. Keep recovery codes private. Two-factor sign-in is optional until the owner requires it. See [SMTP and account recovery](docs/hosting.md#users-and-recovery).
 
-In **Settings → Team → [Invite editor](docs/images/invite-editor.png)**, enter their email and select brands. Share the one-time code privately within 24 hours. Invitations are shared manually. The editor chooses **Accept invitation** at sign-in and sets their own password. [Editors](docs/images/editor-view.png) can work on copy for assigned brands. They cannot approve, schedule, deliver, publish or manage accounts. See [recovery and revocation](docs/hosting.md#users-and-recovery).
+In **Settings → Team → [Invite editor](docs/images/invite-editor.png)**, enter their email and select brands. Choose **Create invitation** to [copy the link or open an email draft](docs/images/invitation-link.png). With SMTP configured, you can instead [send the link from Postbox](docs/images/invite-email.png). It works once and expires in 24 hours. The editor opens the link, enters the invited email address and [sets their password](docs/images/join-team.png). [Editors](docs/images/editor-view.png) can work on copy for assigned brands. They cannot approve, schedule, deliver, publish or manage accounts. See [recovery and revocation](docs/hosting.md#users-and-recovery).
 
 ## Try fictional data from source
 

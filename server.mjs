@@ -646,7 +646,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (logins && (path === '/api/v1/auth/account' || path === '/api/v1/team') && ['GET', 'POST'].includes(method)) {
       if (path.endsWith('/team') && user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can manage the team.');
       const body = method === 'POST' ? await readAuthorized(8192) : undefined;
-      return path.endsWith('/team') ? logins.team(body) : logins.account(request, response, body, user);
+      return path.endsWith('/team') ? logins.team(body, request) : logins.account(request, response, body, user);
     }
     if (path === '/api/v1/workspaces' || path.startsWith('/api/v1/workspaces/')) {
       if (!workspaces) missing();

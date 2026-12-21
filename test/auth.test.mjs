@@ -9,7 +9,7 @@ import { createAdmin } from '../admin.mjs';
 import { demoBrands, newInstance, provision, validate } from '../config.mjs';
 import { createApp } from '../server.mjs';
 
-async function fixture(t) {
+async function fixture(t, mailDelivery) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-auth-'));
   const path = join(dir, 'config.json');
   const config = newInstance(demoBrands);
@@ -18,7 +18,7 @@ async function fixture(t) {
   let now = Date.now();
   const admin = createAdmin({ dir, config });
   const mail = [];
-  const app = await createApp({ mailer: async (email, code, kind) => mail.push({ email, code, kind }), dbPath: join(dir, 'db.sqlite'), admin, config, clock: () => new Date(now) });
+  const app = await createApp({ mailer: mailDelivery === undefined ? async (email, code, kind) => mail.push({ email, code, kind }) : mailDelivery, dbPath: join(dir, 'db.sqlite'), admin, config, clock: () => new Date(now) });
   t.after(async () => {
     await new Promise(resolve => app.server.close(resolve));
     await app.close();
@@ -38,7 +38,7 @@ async function fixture(t) {
     assert.match(cookie, /; HttpOnly; SameSite=Strict/);
     return Object.defineProperty({ cookie: cookie.split(';')[0], 'X-Postbox-Session': data.sessionId }, 'codes', { value: data.codes });
   };
-  return { owner, agent, path, api, mail, time: () => now, advance: ms => { now += ms; } };
+  return { owner, agent, path, api, mail, origin: 'http://127.0.0.1:' + app.server.address().port, time: () => now, advance: ms => { now += ms; } };
 }
 
 const login = { email: 'studio@example.test', password: 'A long synthetic test phrase' };
@@ -186,4 +186,37 @@ test('only verified email can reset a password, invalidating sessions and retain
   await api('auth/login', {}, login, 401);
   assert.equal((await api('auth/login', {}, next)).factorRequired, true);
   await api('state', await api('auth/login', {}, { ...next, factor: old.codes[0] }));
+});
+
+test('invitation email requires a matching origin and explicit owner request', async t => {
+  const { api, owner, mail, origin, path } = await fixture(t);
+  const session = await api('auth/account', owner, { ...login, email: 'owner@example.test' });
+  const request = { ...invite, sendEmail: true };
+  for (const value of ['https://wrong.example', origin + '/path', 'null']) {
+    await api('team', { ...session, Origin: value }, request, 400);
+  }
+  await api('team', session, { ...request, sendEmail: 'true' }, 400);
+  assert.equal(mail.length, 0);
+  const result = await api('team', { ...session, Origin: origin }, request);
+  assert.ok(result.emailed);
+  assert.equal(mail.length, 1);
+  assert.equal(mail[0].kind, 'invite');
+  assert.equal(mail[0].email, invite.email);
+  assert.ok(mail[0].code === origin + '/#invite=' + result.code);
+  assert.ok(!(await readFile(path, 'utf8')).includes(result.code));
+  await api('auth/join', {}, { ...login, code: result.code });
+  await api('auth/join', {}, { ...login, code: result.code }, 401);
+});
+
+test('an SMTP failure leaves the original invitation usable and a disabled mailer supports copy only', async t => {
+  for (const delivery of [null, async () => { throw new Error('private SMTP error'); }]) {
+    const { api, owner, origin } = await fixture(t, delivery);
+    const session = await api('auth/account', owner, { ...login, email: 'owner@example.test' });
+    const result = await api('team', { ...session, Origin: origin }, { ...invite, sendEmail: true }, delivery ? 200 : 400);
+    assert.ok(!JSON.stringify(result).includes('private SMTP error'));
+    if (delivery) assert.equal(result.emailed, false);
+    else assert.equal((await api('team', session)).members.length, 0);
+    const { code } = delivery ? result : await api('team', session, invite);
+    await api('auth/join', {}, { ...login, code });
+  }
 });
