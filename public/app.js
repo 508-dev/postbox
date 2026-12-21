@@ -1832,7 +1832,7 @@ function openInvite() {
       if (!result.emailed) actions.append(button('Open email draft', () => {
         const subject = 'Join your team on Postbox';
         const message = 'Open this private link and use this email address to choose a password. It works once and expires in 24 hours.\n\n' + url;
-        location.href = 'mailto:' + encodeURIComponent(address).replace('%40', '@') +
+        location.href = 'mailto:' + encodeURIComponent(address).replaceAll('%40', '@') +
           '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(message);
       }));
       context.append(node('p', 'The link works once for this email address and expires in 24 hours. You can only copy it here.', 'subtle'),
