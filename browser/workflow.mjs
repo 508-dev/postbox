@@ -1345,6 +1345,8 @@ test('Buffer Mastodon discovery, brand assignment, instance limits and draft han
   await page.getByLabel('Brand for Mastodon · @pier@social.example').selectOption('tide');
   await page.click('[data-assign-target="pier"]');
   await page.getByText('Mastodon assigned to Tide Atlas.').waitFor();
+  const archive = page.getByLabel('Archive destination @pier@social.example');
+  assert.ok(await archive.evaluate(button => button.clientHeight < 48));
   await capture('mastodon-assigned');
   await page.click('#close-drawer');
   await page.locator('#ideas .card').filter({ hasText: 'Port Vale' }).click();

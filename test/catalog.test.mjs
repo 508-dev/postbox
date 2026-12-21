@@ -390,3 +390,27 @@ test('Buffer expiry reminders follow the key, reject bad dates and stay private'
   await api(route + '/expiry', { expiresOn: null });
   assert.equal(await read(), undefined);
 });
+
+test('a refreshed Mastodon limit gates approved Buffer drafts before delivery', async t => {
+  let limit = 900;
+  const { account, api, sent } = await fixture(t, undefined, () => [
+    { id: 'pier', name: 'Pier', network: 'mastodon', limit },
+  ]);
+  await account('harbour');
+  const { channel } = await api('channels', {
+    brandId: 'tide', network: 'mastodon', name: 'Pier', accountId: 'harbour', targetId: 'pier', limit: 800,
+  });
+  assert.equal(channel.limit, 800);
+  const { idea } = await api('ideas', { brandId: 'tide', title: 'Harbour' }, 201);
+  const { draft } = await api('drafts', { ideaId: idea.id, text: 'a'.repeat(700), channel: channel.id }, 201);
+  const act = async (row, action, status) => (await api('drafts/' + row.id + '/' + action, { version: row.version }, status)).draft;
+  const approved = await act(await act(draft, 'submit'), 'approve');
+  limit = 600;
+  await api('accounts/harbour/discover', {});
+  await act(approved, 'buffer', 400);
+  assert.equal(sent.length, 0);
+  limit = 900;
+  await api('accounts/harbour/discover', {});
+  await act(approved, 'buffer');
+  assert.equal(sent[0].limit, 800);
+});
