@@ -442,8 +442,10 @@ dialog.rewrite-review {
 .adapt-choice input::after { content: ''; display: block; width: 1rem; height: 1rem; background: white; border-radius: 50%; }
 .adapt-choice input:checked { background: #22654c; }
 .adapt-choice input:checked::after { transform: translateX(1rem); }
-.adapt-card.is-saved .adapt-content :is(.actions, .page-picker) { display: none; }
-.adapt-card.is-saved textarea { background: transparent; }
+.adapt-card.is-saved .adapt-content > .actions:not(:has(button:not([hidden]))), textarea[readonly] + .mention-field { display: none; }
+.adapt-card.is-saved textarea[readonly] { background: transparent; }
+.saved-drafts button { font-size: .82rem; }
+.saved-drafts button:last-child:not(.saved-draft-link) { border-color: transparent; text-decoration: underline; }
 .saved-draft-link { text-align: left; overflow-wrap: anywhere; }
 .adapt-card.is-skipped { background: #eee9e1; }
 .is-skipped .adapt-content { opacity: .65; }
@@ -517,7 +519,19 @@ dialog.rewrite-review {
   .compose-stage #drawer-form :is(textarea,input,button,select,summary) { scroll-margin-bottom: 10rem; }
 }
 
-.page-picker { margin: .6rem 0; }
+.page-picker { margin: .45rem 0; font-size: .88rem; color: var(--muted); }
+.page-picker[open] { border-radius: .6rem; border: 1px solid var(--line); padding: .65rem; background: var(--surface); }
+.page-picker .page-tags { padding: 0; margin: 0; background: transparent; }
+.page-picker .page-option button { text-align: left; border: 0; background: transparent; color: #154735; font-weight: 650; flex: 1; }
+.page-picker .page-option:is(.highlight,:hover,:focus-within) { background: #d9ece2; }
+.mention-chips:not(:empty) { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin-top: .45rem; }
+.mention-chips button, .prose mark { border: none; color: #124a37; background: #d9ece2; font-weight: 650; }
+.mention-chips button { border-radius: 2rem; padding: .35rem .65rem; font-size: .85rem; overflow-wrap: anywhere; }
+.mention-chips .subtle { font-size: .78rem; }
+.mention-field { margin-bottom: .5rem; }
+.page-picker .actions { gap: .4rem; margin-top: .5rem; }
+.manage-pages { margin-top: .55rem; font-size: .84rem; }
+.manage-pages summary { cursor: pointer; }
 .page-picker summary { cursor: pointer; font-weight: 650; }
 .page-tags { margin: .5rem 0; padding: .85rem; background: var(--paper); border-radius: .65rem; overflow-wrap: anywhere; }
 .page-tags p { margin: .4rem 0; }

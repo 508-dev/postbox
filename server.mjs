@@ -251,7 +251,13 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
 
   async function viewDraft(row, user, at, channels) {
     channels ??= await catalog.channels(row.brandId);
-    const { expiresAt, ...draft } = row;
+    const { expiresAt, pageTags, ...draft } = row;
+    if (pageTags && user.role === 'owner' && library) {
+      const pages = library.pages(row.channel);
+      const matches = JSON.parse(pageTags).filter(choice =>
+        pages.some(page => page.id === choice.id && page.name === choice.name));
+      if (matches.length) draft.mentions = matches;
+    }
     const brand = brandFor(user, draft.brandId);
     const isExpired = expired({ expiresAt }, at);
     return {
@@ -413,6 +419,19 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return ideas;
   }
 
+  // Draft selections are suggestions for the handoff screen, never authorization to tag or send.
+  function selectedPages(user, channel, text, mentions) {
+    if (mentions === undefined) return null;
+    if (user.role !== 'owner' || !library || channel?.provider !== 'buffer' ||
+        !['facebook_page', 'linkedin'].includes(channel.network)) {
+      throw new HttpError(403, 'forbidden', 'Only owners can select Pages on connected Buffer channels.');
+    }
+    if (!annotate(text, library.pages(channel.id), mentions, channel.network)) {
+      invalid('A selected Page no longer matches this draft. Remove the tag or choose the Page again.');
+    }
+    return JSON.stringify(mentions.map(({ id, name, start }) => ({ id, name, start })));
+  }
+
   function createDraft(user, body, batch = false) {
     const entries = batch ? body.drafts : [body];
     if (!Array.isArray(entries) || !entries.length || entries.length > 32 ||
@@ -447,8 +466,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         const text = string(entry.text, 'text', 8000);
         const imageUrl = validateImageUrl(channel, entry.imageUrl);
         const id = randomUUID();
-        await sql(`INSERT INTO drafts (id, ideaId, channel, text, imageUrl, status, version, updatedAt)
-          VALUES (?, ?, ?, ?, ?, 'draft', 1, ?)`).run(id, versionId, entry.channel, text, imageUrl, at);
+        const tags = selectedPages(user, channel, text, entry.mentions);
+        await sql(`INSERT INTO drafts (id, ideaId, channel, text, imageUrl, pageTags, status, version, updatedAt)
+          VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, ?)`).run(id, versionId, entry.channel, text, imageUrl, tags, at);
         await log(id, 'create', user.name, at);
         drafts.push(await viewDraft(await getDraft(id), user, at, channels));
       }
@@ -457,9 +477,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   }
 
   async function save(row, user, at, action) {
-    const result = await sql(`UPDATE drafts SET status = ?, text = ?, scheduledAt = ?, bufferId = ?, postId = ?, imageUrl = ?, note = ?,
+    const result = await sql(`UPDATE drafts SET status = ?, text = ?, scheduledAt = ?, bufferId = ?, postId = ?, imageUrl = ?, pageTags = ?, note = ?,
       version = version + 1, updatedAt = ? WHERE id = ? AND version = ?`)
-      .run(row.status, row.text, row.scheduledAt, row.bufferId, row.postId, row.imageUrl, row.note, at, row.id, row.version);
+      .run(row.status, row.text, row.scheduledAt, row.bufferId, row.postId, row.imageUrl, row.pageTags, row.note, at, row.id, row.version);
     if (!result.changes) throw new HttpError(409, 'revision_conflict', 'The draft changed. Refresh and try again.');
     await log(row.id, action, user.name, at);
     return { draft: await viewDraft(await getDraft(row.id), user, at) };
@@ -498,6 +518,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       switch (action) {
         case 'edit':
           row.text = string(body.text, 'text', 8000);
+          row.pageTags = selectedPages(user, channel, row.text, body.mentions);
           if (Object.hasOwn(body, 'imageUrl')) row.imageUrl = validateImageUrl(channel, body.imageUrl);
           row.status = 'draft';
           row.scheduledAt = null;

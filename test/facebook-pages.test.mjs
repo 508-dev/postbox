@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createPageLibrary } from '../facebook-pages.mjs';
 import { readBufferPages, sendBufferDraft } from '../buffer.mjs';
-import { annotate, occurrences } from '../public/page-mentions.js';
+import { annotate, occurrences, moveMentions } from '../public/page-mentions.js';
 
 const page = { id: '1234', name: 'Port Vale' };
 const other = { id: '9988', name: 'Fern & Fold' };
@@ -79,6 +79,17 @@ test('only exact selections become draft annotations, adjusting ranges after @ a
     return Response.json({ data: { createPost: { __typename: 'PostActionSuccess', post: { id: 'abc' } } } });
   } });
   assert.equal(result.status, 'success');
+});
+
+test('selected Page tags move with surrounding text, drop when edited, and never jump to another occurrence', () => {
+  const tag = { ...page, start: 5 };
+  const text = 'Meet @Port Vale today. Visit @Port Vale.';
+  assert.deepEqual(moveMentions(text, '🌊 ' + text, [tag]), [{ ...tag, start: 8 }]);
+  assert.deepEqual(moveMentions(text, text + ' Now!', [tag]), [tag]);
+  assert.deepEqual(moveMentions(text, text.replace('Vale', 'Valley'), [tag]), []);
+  assert.deepEqual(moveMentions(text, text.replace('@Port Vale ', ''), [tag]), []);
+  assert.deepEqual(moveMentions(text, text.replace('Vale', 'Vales'), [tag]), []);
+  assert.deepEqual(moveMentions(text, text.replace(' @', 'x@'), [tag]), []);
 });
 
 test('one-time scans persist, optional daily updates coalesce, failures back off and forget wins races', async t => {

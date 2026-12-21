@@ -442,6 +442,24 @@ test('Page lookup stays with its owner and channel, handoff rechecks saved tags 
   assert.equal(scans, 1);
   const { idea } = await api('ideas', { brandId: 'fern', title: 'Open studios' }, 201);
   const text = 'Meet @Port Vale';
+  const mentions = [{ ...page, start: 5 }];
+  await api('drafts', { ideaId: idea.id, channel, text, mentions }, 403, editor);
+  await api('drafts', { ideaId: idea.id, channel, text, mentions: [{ ...mentions[0], start: 2 }] }, 400);
+  const { drafts: [picked] } = await api('draft-batch', {
+    ideaId: idea.id, drafts: [{ channel, text, mentions: [{ ...mentions[0], extra: 'discard' }] }],
+  }, 201);
+  await restart();
+  const snapshot = async key => (await api('state', undefined, 200, key)).drafts.find(d => d.id === picked.id);
+  assert.deepEqual((await snapshot()).mentions, mentions);
+  assert.equal((await snapshot(editor)).mentions, undefined);
+  assert.equal((await snapshot(editor)).pageTags, undefined);
+  const edit = 'drafts/' + picked.id + '/edit';
+  const amended = await api(edit, { version: 1, text: text + ' today.', mentions });
+  assert.deepEqual(amended.draft.mentions, mentions);
+  await api(edit, { version: 1, text: 'Stale edit' }, 409);
+  assert.deepEqual((await snapshot()).mentions, mentions);
+  await api(edit, { version: 2, text: 'No tag' });
+  assert.equal((await snapshot()).mentions, undefined);
   let { draft } = await api('drafts', { ideaId: idea.id, channel, text }, 201);
   const path = 'drafts/' + draft.id + '/';
   for (const step of ['submit', 'approve']) draft = (await api(path + step, { version: draft.version })).draft;

@@ -1,5 +1,5 @@
 import { markdownExample } from './social-copy.js';
-import { mountPages } from './page-mentions.js';
+import { mountPages, pagePicker, markedCopy } from './page-mentions.js';
 import { passwordPair } from './password.js';
 import { passkeyRequest, securityPanel } from './security.js';
 import { mountHealth } from './health.js';
@@ -454,7 +454,7 @@ function formattingWarning() {
   };
 }
 
-function liveUsage(form, input, destination) {
+function liveUsage(form, input, destination, initial) {
   const output = node('output', '', 'copy-count subtle');
   output.id = input.id + '-count';
   output.htmlFor = input.id;
@@ -464,34 +464,23 @@ function liveUsage(form, input, destination) {
   const warning = formattingWarning();
   form.append(warning.box);
   let current, picker;
-  const update = () => {
+  const update = event => {
     const channel = destination();
     if (current !== channel.id) {
-      current = channel.id;
-      picker?.remove();
+      if (picker) picker.remove();
       const request = pageLookup(channel);
-      if (request) {
-        const section = node('details', null, 'page-picker');
-        picker = section;
-        section.append(node('summary', channel.network === 'linkedin' ? '@ Mention a LinkedIn company Page' : '@ Mention a Facebook Page'));
-        section.addEventListener('toggle', () => {
-          if (section.open && section.isConnected && section.childElementCount === 1) {
-            mountPages({ container: section, input, request, button, node, network: channel.network });
-          }
-        });
-        warning.box.after(section);
-      }
+      const tags = current ? [] : initial;
+      picker = request || tags?.length ? pagePicker({ input, request, button, node, network: channel.network, initial: tags }) : undefined;
+      if (picker) input.after(picker.element);
+      current = channel.id;
     }
+    if (picker) picker.update(event);
     warning.update(input.value, channel);
     return display(input.value, channel);
   };
-  input.addEventListener('input', event => {
-    update();
-    if (picker?.isConnected && event.data?.endsWith('@') && /(?:^|\s)@$/.test(input.value.slice(0, input.selectionStart))) {
-      picker.open = true;
-      picker.scrollIntoView({ block: 'nearest' });
-    }
-  });
+  update.mentions = () => picker?.choices().length ? picker.choices() : undefined;
+  update.reset = tags => picker?.reset(tags || []);
+  input.addEventListener('input', update);
   update();
   return update;
 }
@@ -1060,7 +1049,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
     return;
   }
   const { form, finish } = makeForm('Create draft', () => {
-    const payload = { ideaId: id, channel: channel.value, text: copy.value };
+    const payload = { ideaId: id, channel: channel.value, text: copy.value, mentions: updateCount.mentions() };
     if (selected().provider === 'instagram' && image.value.trim()) payload.imageUrl = image.value.trim();
     write('/drafts', payload, ({ draft }) => openDraft(draft.id));
   });
@@ -1097,6 +1086,7 @@ function openAdaptation(idea, groups, previous) {
   const link = currentLink();
   const current = panel;
   const { form, finish, save } = makeForm('Save drafts', async () => {
+    if (guard.hasEdits()) return guard.saveEdits();
     const drafts = guard.drafts();
     if (!drafts || writing || current !== panel || !canComposeBatch()) return;
     form.inert = true;
@@ -1144,6 +1134,14 @@ function openAdaptation(idea, groups, previous) {
     form, save, idea, groups, previous,
     existing: Map.groupBy(attached, d => d.ideaId + '/' + d.channel),
     openDraft, statuses,
+    saveDraft: async (draft, changes) => {
+      const { draft: updated } = await api('/drafts/' + draft.id + '/edit', { ...changes, version: draft.version });
+      if (panel === current && get('drawer').open && workspaceView === current.workspace) {
+        state.drafts = state.drafts.map(item => item.id === updated.id ? updated : item);
+        render();
+      }
+      return updated;
+    },
     single: () => openIdea(idea.id, false, true),
     workspace: link?.name,
     chooseChannels: !link ? (brandId, snapshot) => {
@@ -1193,7 +1191,10 @@ function renderDraftContext(id) {
     compose.id = 'open-idea';
     target.append(compose);
   }
-  target.append(node('p', draft.text, 'prose'));
+  target.append(markedCopy(draft.text, draft.status === 'buffer_draft' ? [] : draft.mentions, node));
+  if (draft.mentions?.length && draft.status !== 'buffer_draft') {
+    target.append(node('p', 'Highlighted Pages are selected for review when sending to Buffer.', 'subtle'));
+  }
   const overLimit = usageDisplay(target, node('p', '', 'copy-count'))(draft.text, destination);
   const direct = isDirect(destination.provider);
   const needsImage = destination.provider === 'instagram' && !draft.imageUrl;
@@ -1334,11 +1335,12 @@ function showAction(draft, action, name) {
       text.setAttribute('aria-describedby', guidance.id);
       form.append(guidance);
     }
-    liveUsage(form, text, () => destinationFor(draft));
+    const usage = liveUsage(form, text, () => destinationFor(draft), draft.mentions);
     const image = destinationFor(draft).provider === 'instagram' ? instagramImageField(form, 'edit-image-url', draft.imageUrl || '') : null;
     if (workspaceView === localView) assistantGuard = mountAssistant({ form, onGuardChange: updateGuard, input: text, destination: () => destinationFor(draft),
       brand: brandFor(draft.brandId).name, idea: state.ideas.find(item => item.id === draft.ideaId), info: state.inference, api });
-    payload = () => image ? { text: text.value, imageUrl: image.value.trim() || null } : { text: text.value };
+    payload = () => image ? { text: text.value, imageUrl: image.value.trim() || null } :
+      { text: text.value, mentions: usage.mentions() };
   } else if (action === 'request_changes') {
     const note = textField(form, 'review-note', 'Review note', 500, { multiline: true });
     focus = note;
@@ -1402,6 +1404,10 @@ function showAction(draft, action, name) {
     form.append(node('p', 'Archive this draft and keep its activity history. Any existing public post or Buffer draft stays in its destination.', 'subtle'));
   }
   finish();
+  if (action === 'edit') {
+    const dirty = formIsDirty;
+    formIsDirty = () => dirty() || JSON.stringify(payload().mentions) !== JSON.stringify(draft.mentions);
+  }
   if (action === 'publish') {
     const confirm = get('publish-confirm');
     const submitButton = form.querySelector('.primary');

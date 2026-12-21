@@ -15,12 +15,12 @@ export function occurrences(text, name) {
   return ranges;
 }
 
-// Rebuild indices after removing only the @ markers the owner explicitly selected.
 function pageUrl(page, network) {
   return network === 'linkedin' ? 'https://www.linkedin.com/company/' + page.vanityName :
     'https://www.facebook.com/' + page.id;
 }
 
+// Rebuild indices after removing only the @ markers the owner explicitly selected.
 export function annotate(text, pages, choices, network = 'facebook_page') {
   if (!Array.isArray(choices) || !choices.length || choices.length > 10) return null;
   const annotations = [];
@@ -41,27 +41,197 @@ export function annotate(text, pages, choices, network = 'facebook_page') {
   return { text: output + text.slice(offset), annotations };
 }
 
-export function mountPages({ container, node, button, request, input, draft, save, onChange, network }) {
+// Preserve a selection only if its exact name is still in unchanged text on either
+// side of the edit. In particular, never transfer it to a different occurrence.
+export function moveMentions(before, after, mentions) {
+  if (!mentions.length || before === after) return mentions;
+  let first = 0, tail = 0;
+  while (first < before.length && before[first] === after[first]) first++;
+  while (tail < Math.min(before.length, after.length) - first &&
+      before.at(-1 - tail) === after.at(-1 - tail)) tail++;
+  return mentions.flatMap(tag => {
+    const end = tag.start + tag.name.length + (before[tag.start] === '@' ? 1 : 0);
+    const start = end <= first ? tag.start :
+      tag.start >= before.length - tail ? tag.start + after.length - before.length : -1;
+    return occurrences(after, tag.name).some(range => range.start === start) ? [{ ...tag, start }] : [];
+  });
+}
+
+export function markedCopy(text, tags, node) {
+  const line = node('p', null, 'prose');
+  let offset = 0;
+  for (const { name, start } of tags || []) {
+    const end = start + name.length + (text[start] === '@' ? 1 : 0);
+    line.append(text.slice(offset, start), node('mark', text.slice(start, end)));
+    offset = end;
+  }
+  line.append(text.slice(offset));
+  return line;
+}
+
+// The picker is local until opened. A scan always requires a separate action
+// unless the owner has already enabled daily refresh for this channel.
+export function pagePicker({ input, network, request, button, node, initial = [] }) {
+  const site = network === 'linkedin' ? 'LinkedIn company' : 'Facebook';
+  const element = node('div', null, 'mention-field');
+  const chips = node('div', null, 'mention-chips');
+  const menu = node('details', null, 'page-picker');
+  const summary = node('summary', '@ Mention a ' + site + ' Page');
+  // Retain existing tags when the Buffer connection is temporarily unavailable.
+  menu.hidden = !request;
+  menu.append(summary);
+  element.append(chips, menu);
+  let previous = input.value, tags = initial, results, highlight = -1;
+  let inserting = false, searching = false;
+  const query = () => {
+    if (!searching || input.selectionStart !== input.selectionEnd) return;
+    const prefix = input.value.slice(0, input.selectionStart);
+    const match = /(?:^|[\s([{])@([^@\n]{0,160})$/u.exec(prefix);
+    if (!match) return;
+    const start = prefix.length - match[1].length - 1;
+    if (!tags.some(tag => tag.start === start)) return { start, term: match[1] };
+  };
+
+  function showTags() {
+    chips.replaceChildren();
+    for (const tag of tags) {
+      const remove = button('@' + tag.name + ' ×', () => {
+        tags = tags.filter(t => t !== tag);
+        showTags();
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+      });
+      remove.title = 'Remove tag and keep the text';
+      remove.setAttribute('aria-label', 'Remove tag for ' + tag.name);
+      chips.append(remove);
+    }
+    if (tags.length) chips.append(node('span', 'Selected for Buffer', 'subtle'));
+  }
+  showTags();
+
+  function choose({ name, id }) {
+    if (input.disabled || input.readOnly) return;
+    const start = query()?.start ?? input.selectionStart;
+    const end = input.selectionEnd;
+    const next = input.value.slice(0, start) + '@' + name + input.value.slice(end);
+    if (next.length > input.maxLength) return 'Shorten the draft before adding this Page.';
+    if (!occurrences(next, name).some(range => range.start === start)) return 'Place the mention between words or next to punctuation.';
+    const remaining = moveMentions(input.value, next, tags).filter(t => t.start !== start);
+    if (remaining.length >= 10) return 'Choose up to ten tags.';
+    tags = [...remaining, { id, name, start }].sort((a, b) => a.start - b.start);
+    input.setRangeText('@' + name, start, end, 'end');
+    previous = input.value;
+    showTags();
+    menu.open = false;
+    inserting = true;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    inserting = false;
+    input.focus();
+  }
+
+  function filter() {
+    const term = query()?.term.toLowerCase() || '';
+    highlight = -1;
+    let matches = 0;
+    for (const option of menu.querySelectorAll('.page-option')) {
+      option.hidden = !option.querySelector('button').textContent.toLowerCase().includes(term);
+      if (!option.hidden) matches++;
+      option.classList.remove('highlight');
+    }
+    if (results) results.empty.hidden = !!matches || !term;
+  }
+
+  menu.addEventListener('toggle', () => {
+    if (!menu.open || !request) { searching = false; return; }
+    if (!results) {
+      results = mountPages({ container: menu, network, request, node, button, choose, filter });
+    }
+    filter();
+    menu.scrollIntoView({ block: 'nearest' });
+  });
+  function keys(event) {
+    if (!menu.open || event.isComposing) return;
+    const options = [...menu.querySelectorAll('.page-option:not([hidden])')];
+    if (event.key === 'Escape') {
+      menu.open = false;
+      input.focus();
+    } else if (event.target === input && options.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+      options[highlight]?.classList.remove('highlight');
+      highlight = event.key === 'ArrowDown' ? (highlight + 1) % options.length :
+        highlight <= 0 ? options.length - 1 : highlight - 1;
+      options[highlight].classList.add('highlight');
+      options[highlight].scrollIntoView({ block: 'nearest' });
+    } else if (event.target === input && event.key === 'Enter' && options[highlight]) {
+      options[highlight].querySelector('button').click();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  function leave(event) {
+    if (event.relatedTarget !== input && !element.contains(event.relatedTarget) &&
+        (event.relatedTarget || !event.target.closest('.page-tags'))) menu.open = false;
+  }
+  for (const control of [input, menu]) {
+    control.addEventListener('keydown', keys);
+    control.addEventListener('focusout', leave);
+  }
+  return {
+    element,
+    choices: () => tags,
+    reset(next) {
+      tags = next;
+      previous = input.value;
+      showTags();
+      menu.open = false;
+    },
+    update(event) {
+      if (previous !== input.value) {
+        tags = moveMentions(previous, input.value, tags);
+        previous = input.value;
+        showTags();
+      }
+      if (!request || !event || inserting || event.isComposing || input.readOnly) return;
+      searching = !!event.data?.endsWith('@') || (searching && menu.open);
+      menu.open = !!query();
+      if (menu.open) filter();
+    },
+    remove() {
+      input.removeEventListener('keydown', keys);
+      input.removeEventListener('focusout', leave);
+      element.remove();
+    },
+  };
+}
+
+export function mountPages({ container, node, button, request, draft, save, onChange, network, choose, filter }) {
   const site = network === 'linkedin' ? 'LinkedIn' : 'Facebook';
   const root = node('div', null, 'page-tags');
   const status = node('p', '', 'subtle');
   status.setAttribute('role', 'status');
   const list = node('div', null, 'page-list');
+  const empty = node('p', 'No matching Pages. Scan saved Buffer drafts for more.', 'subtle');
+  empty.hidden = true;
   const preview = node('div', null, 'page-preview');
   const controls = node('div', null, 'actions');
+  const manage = node('details', null, 'manage-pages');
+  manage.append(node('summary', 'Manage saved Pages'));
+  const options = node('div', null, 'actions');
+  manage.append(options);
   const help = node('p', '', 'subtle');
   if (draft) root.append(node('strong', site + ' Page mentions'));
-  root.append(help, list, preview, status, controls);
+  root.append(help, list, empty, preview, status, controls, manage);
+  manage.hidden = true;
   container.append(root);
   let data, busy = false;
   const selected = new Map();
+  let restored = false, touched = false;
   const choices = () => [...selected.values()].sort((a, b) => a.start - b.start);
 
   function update() {
     if (!draft) return;
     const tagged = selected.size && annotate(draft.text, data.pages, choices(), network);
-    for (const control of controls.querySelectorAll('button')) control.disabled = !!selected.size;
-    save.disabled = busy || !!selected.size && !tagged;
+    for (const control of root.querySelectorAll('button')) control.disabled = !!selected.size;
+    save.disabled = busy || (!data && !!draft.mentions?.length) || !!selected.size && !tagged;
     preview.replaceChildren();
     if (!selected.size) return;
     if (!tagged) {
@@ -69,14 +239,9 @@ export function mountPages({ container, node, button, request, input, draft, sav
       return;
     }
     preview.append(node('strong', 'Buffer draft preview'));
-    const line = node('p', null, 'prose');
-    let offset = 0;
-    for (const { indices: [start, end], text } of tagged.annotations) {
-      line.append(tagged.text.slice(offset, start), node('mark', text));
-      offset = end;
-    }
-    line.append(tagged.text.slice(offset));
-    preview.append(line);
+    preview.append(markedCopy(tagged.text, tagged.annotations.map(tag => ({
+      name: tag.text, start: tag.indices[0],
+    })), node));
   }
 
   function render() {
@@ -87,7 +252,7 @@ export function mountPages({ container, node, button, request, input, draft, sav
     help.textContent = checked == null
       ? 'Scan up to 20 saved Buffer drafts on this channel for Page tags. Saves Page names and IDs' + (network === 'linkedin' ? ' and company slugs' : '') + '. Requires posts:read.'
       : !pages.length ? 'Tag a Page in a saved ' + site + ' draft in Buffer, then scan again.' :
-        input ? 'Insert a name here. Confirm tags when sending to Buffer.' :
+        choose ? 'Select a Page to tag in Buffer.' :
           'Check the names to tag. Unchecked names stay plain text. A leading @ is removed for selected tags.';
     list.replaceChildren();
     for (const page of pages) {
@@ -98,17 +263,10 @@ export function mountPages({ container, node, button, request, input, draft, sav
       link.rel = 'noopener noreferrer';
       link.target = '_blank';
       link.setAttribute('aria-label', 'View ' + name + ' on ' + site + ', Page ' + id);
-      if (input) {
+      if (choose) {
         item.append(button(name, () => {
-          if (input.disabled || input.readOnly) return;
-          const from = input.selectionStart, to = input.selectionEnd;
-          if (input.value.length + name.length - (to - from) > input.maxLength) {
-            status.textContent = 'Shorten the draft before inserting this name.';
-            return;
-          }
-          input.setRangeText(name, from, to, 'end');
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          input.focus();
+          const problem = choose(page);
+          if (problem) status.textContent = problem;
         }));
       } else {
         const matches = occurrences(draft.text, name);
@@ -120,6 +278,7 @@ export function mountPages({ container, node, button, request, input, draft, sav
           box.type = 'checkbox';
           box.checked = selected.has(key);
           box.addEventListener('change', () => {
+            touched = true;
             if (box.checked) selected.set(key, { id, name, start });
             else selected.delete(key);
             update();
@@ -132,10 +291,12 @@ export function mountPages({ container, node, button, request, input, draft, sav
       item.append(link);
       list.append(item);
     }
-    const scan = button(checked == null ? 'Scan once' : 'Scan again', () => load('scan'));
+    filter?.();
+    const scan = button(checked == null ? 'Scan once' : 'Scan for more Pages', () => load('scan'));
     controls.replaceChildren(scan);
+    manage.hidden = checked == null;
     if (checked != null) {
-      controls.append(button(automatic ? 'Disable daily refresh' : 'Enable daily refresh', () => load('configure', !automatic)),
+      options.replaceChildren(button(automatic ? 'Disable daily refresh' : 'Enable daily refresh', () => load('configure', !automatic)),
         button('Forget Pages', () => {
           if (window.confirm('Forget all saved Pages for this channel and stop refreshes?')) load('forget');
         }), node('span', automatic ? 'Refreshes at most once a day when used.' : 'Automatic refresh is off.', 'subtle'));
@@ -149,22 +310,31 @@ export function mountPages({ container, node, button, request, input, draft, sav
       return;
     }
     busy = true;
-    controls.inert = list.inert = true;
+    controls.inert = manage.inert = list.inert = true;
     status.textContent = mode === 'scan' ? 'Scanning Buffer drafts…' : 'Loading…';
     update();
     try {
       data = await request({ mode, automatic });
-      if (root.isConnected) render();
+      if (!root.isConnected) return;
+      if (draft && !restored) {
+        restored = true;
+        for (const tag of draft.mentions || []) {
+          if (annotate(draft.text, data.pages, [tag], network)) selected.set(tag.id + ':' + tag.start, tag);
+        }
+      }
+      render();
+      if (choose && container.open) container.scrollIntoView({ block: 'nearest' });
     } catch (error) {
       status.textContent = error.message;
       if (!data) controls.replaceChildren(button('Retry', () => load('list')));
     } finally {
       busy = false;
-      controls.inert = list.inert = false;
+      controls.inert = manage.inert = list.inert = false;
       update();
     }
   }
   load('list');
-  return { isDirty: () => !!selected.size, isPending: () => false,
+  if (choose) return { empty };
+  return { isDirty: () => touched, isPending: () => false,
     payload: () => save.disabled ? null : selected.size ? { mentions: choices() } : {} };
 }

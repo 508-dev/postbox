@@ -64,7 +64,7 @@ test('SQLite migrates legacy drafts in place and preserves native fields across 
   const legacy = await openDatabase({ dbPath, instanceId });
   try {
     await seed(legacy);
-    await legacy.exec('ALTER TABLE ideas DROP COLUMN groupId; ALTER TABLE ideas DROP COLUMN angle; ALTER TABLE ideas DROP COLUMN mainPost; ALTER TABLE ideas DROP COLUMN brandPost; ALTER TABLE ideas DROP COLUMN ideaRevision; ALTER TABLE drafts DROP COLUMN imageUrl; ALTER TABLE drafts DROP COLUMN postId;');
+    await legacy.exec('ALTER TABLE ideas DROP COLUMN groupId; ALTER TABLE ideas DROP COLUMN angle; ALTER TABLE ideas DROP COLUMN mainPost; ALTER TABLE ideas DROP COLUMN brandPost; ALTER TABLE ideas DROP COLUMN ideaRevision; ALTER TABLE drafts DROP COLUMN imageUrl; ALTER TABLE drafts DROP COLUMN postId; ALTER TABLE drafts DROP COLUMN pageTags;');
   } finally {
     await legacy.close();
   }
@@ -77,6 +77,7 @@ test('SQLite migrates legacy drafts in place and preserves native fields across 
     assert.equal(draft.version, 1);
     assert.equal(draft.imageUrl, null);
     assert.equal(draft.postId, null);
+    assert.equal(draft.pageTags, null);
     await migrated.prepare('UPDATE drafts SET imageUrl = ?, postId = ? WHERE id = ?')
       .run('https://example.invalid/sample.jpg', 'synthetic-post', 'draft-1');
   } finally {
@@ -103,7 +104,7 @@ test('PostgreSQL imports SQLite offline, preserves ordering and enforces session
     await seed(sqlite);
     await sqlite.prepare('UPDATE drafts SET imageUrl = ? WHERE id = ?')
       .run('https://example.invalid/sample.jpg', 'draft-1');
-    await sqlite.exec('ALTER TABLE drafts DROP COLUMN postId; ALTER TABLE ideas DROP COLUMN groupId; ALTER TABLE ideas DROP COLUMN angle; ALTER TABLE ideas DROP COLUMN mainPost; ALTER TABLE ideas DROP COLUMN brandPost; ALTER TABLE ideas DROP COLUMN ideaRevision');
+    await sqlite.exec('ALTER TABLE drafts DROP COLUMN postId; ALTER TABLE drafts DROP COLUMN pageTags; ALTER TABLE ideas DROP COLUMN groupId; ALTER TABLE ideas DROP COLUMN angle; ALTER TABLE ideas DROP COLUMN mainPost; ALTER TABLE ideas DROP COLUMN brandPost; ALTER TABLE ideas DROP COLUMN ideaRevision');
   } finally {
     await sqlite.close();
   }
