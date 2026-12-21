@@ -884,9 +884,20 @@ test('pair workspaces, schedule across a shared brand slug, revoke and unlink', 
   const source = await desk(t);
   const origin = 'https://studio.example';
   let offline = false;
+  const calls = [];
   const hub = await desk(t, {
+    async inferenceFetch(url, options) {
+      assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
+      calls.push(JSON.parse(options.body).messages.at(-1).content);
+      return Response.json({ choices: [{ message: { content: JSON.stringify({
+        d1: 'Explore the harbour at dusk. Our last sailing leaves the old pier at eight. Bring a jacket for the ride home.',
+        d2: 'Sunset ferry tonight! Last crossing from the old pier at 8 pm. Pack a jacket.',
+      }) } }] });
+    },
     async workspaceRequest({ origin: target, path, body, token }) {
       if (offline) throw new Error('Offline fixture');
+      assert.ok(!path.includes('inference'));
+      assert.doesNotMatch(JSON.stringify(body || {}), /synthetic-profile|Home writing/);
       assert.equal(target, origin);
       const response = await fetch(new URL(path, source.page.url()), {
         method: body ? 'POST' : 'GET',
@@ -902,6 +913,13 @@ test('pair workspaces, schedule across a shared brand slug, revoke and unlink', 
     await page.waitForSelector('#workspace-settings fieldset:enabled');
   };
   const { page, capture } = hub;
+  async function post(target, route, body) {
+    const headers = { 'X-Postbox-Session': await target.evaluate(() => sessionStorage.getItem('postbox-session')) };
+    const response = await target.request.post(target.url() + 'api/v1/' + route, { headers, data: body });
+    assert.ok(response.ok(), 'Failed fixture setup for ' + route);
+  }
+  await post(page, 'inference/save', { provider: 'openrouter', name: 'Home writing', textModel: 'fixture/writer', apiKey: 'synthetic-profile' });
+  await post(source.page, 'channels', { brandId: 'tide', network: 'threads', name: 'Harbour news' });
   await settings(source.page);
   const invite = source.page.locator('#workspace-invite-form');
   await invite.locator('[name=name]').fill('Alex via River House');
@@ -972,10 +990,36 @@ test('pair workspaces, schedule across a shared brand slug, revoke and unlink', 
   await page.click('#new-idea');
   assert.equal(await page.innerText('#drawer-workspace'), 'Harbour Studio · ' + origin);
   await page.fill('#idea-title', title);
+  await page.fill('#angle-tide', 'Make the sunset crossing sound inviting for visitors.');
   await page.click('#drawer-form button.primary');
-  await page.selectOption('#draft-channel', await page.locator('#draft-channel option').filter({ hasText: 'Studio updates' }).first().getAttribute('value'));
-  await page.fill('#draft-text', 'Our last sailing leaves the old pier at eight. Bring a jacket for the ride home.');
-  await page.click('#drawer-form button.primary');
+  await page.waitForSelector('#main-post');
+  assert.equal(await page.innerText('#drawer-workspace'), 'Harbour Studio · ' + origin);
+  assert.match(await page.innerText('#adapt-profile'), /Home writing/);
+  assert.equal(await page.locator('.adapt-card').count(), 2);
+  await page.fill('#main-post', 'The sunset ferry is back. Last sailing at 8 pm from the old pier. Bring a jacket.');
+  assert.equal(calls.length, 0);
+  await page.click('#adapt-preview');
+  await page.waitForSelector('#save-variants:enabled');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /sunset crossing/);
+  assert.match(calls[0], /Threads/);
+  assert.match(await page.inputValue('#variant-1'), /Pack a jacket/);
+  await capture('remote-compose');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.adapt-card').last().evaluate(el => el.scrollIntoView({ block: 'center' }));
+  assert.ok(await page.locator('#drawer').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture('remote-compose-mobile');
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await page.getByRole('switch', { name: /Include Tide Atlas.*Threads/ }).uncheck();
+  await page.route('**/workspaces/*/state', route => route.fulfill({ status: 502, json: { error: { message: 'Temporary outage' } } }), { times: 1 });
+  await page.click('#save-variants');
+  await page.getByText(/skipped drafts are still here/).waitFor();
+  assert.match(await page.inputValue('#variant-1'), /Pack a jacket/);
+  await page.getByRole('switch', { name: /Include Tide Atlas.*Threads/ }).check();
+  await page.click('#save-variants');
+  const scheduledCard = () => page.locator('#queue .card').filter({ hasText: title }).filter({ hasText: 'LinkedIn' });
+  await scheduledCard().click();
+  assert.equal(mutations.filter(name => name === 'draft-batch').length, 2);
   for (const action of ['submit', 'approve', 'schedule']) {
     await page.click('[data-action=' + action + ']');
     if (action === 'schedule') await page.fill('#scheduled-at', '2030-06-06T18:30');
@@ -991,7 +1035,7 @@ test('pair workspaces, schedule across a shared brand slug, revoke and unlink', 
   await select('All workspaces');
   assert.equal(await page.locator('#brand-filter option').filter({ hasText: 'Tide Atlas' }).count(), 2);
   assert.ok(await page.isDisabled('#new-idea'));
-  const remoteCard = page.locator('#queue .card').filter({ hasText: title });
+  const remoteCard = scheduledCard();
   await remoteCard.waitFor();
   await capture('workspaces');
   for (const [target, result] of [['#queue .card', '#drawer[open]'], ['#agenda .gap', '#idea-title']]) {
@@ -1024,7 +1068,7 @@ test('pair workspaces, schedule across a shared brand slug, revoke and unlink', 
   assert.ok(!(await page.innerText('#queue')).includes(title));
   await source.page.click('#close-drawer');
   await source.page.click('#refresh');
-  await source.page.locator('#queue .card').filter({ hasText: title }).waitFor();
+  await source.page.locator('#queue .card').filter({ hasText: title }).nth(1).waitFor();
   await settings(source.page);
   await source.page.click('[data-workspace-revoke]');
   await source.page.click('[data-workspace-confirm]');

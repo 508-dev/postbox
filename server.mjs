@@ -96,6 +96,9 @@ function expired(row, now) {
   return row.expiresAt !== null && row.expiresAt <= now;
 }
 
+const mayBatch = user => user.role === 'owner' ||
+  (user.delegated && user.role === 'delegate' && user.permissions.includes('draft'));
+
 const delegatedActionPermissions = new Map([
   ['edit', 'draft'], ['submit', 'draft'],
   ['approve', 'review'], ['request_changes', 'review'], ['schedule', 'review'],
@@ -314,7 +317,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const identity = { name: user.name, role: user.role };
     if (logins && !user.delegated && (user.role === 'owner' || user.login)) identity.canManageLogin = true;
     if (identity.canManageLogin && user.login?.digest) identity.protected = protectedLogin(user.login);
-    if (user.role === 'delegate') identity.permissions = user.permissions;
+    if (user.role === 'delegate') {
+      identity.permissions = user.permissions;
+      if (mayBatch(user)) identity.canBatch = true;
+    }
     if (user.role === 'owner' && workspaces) {
       try {
         accounts.workspaces = workspaces.info(user).links;
@@ -648,7 +654,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const state = method === 'GET' && path === '/api/v1/state';
       const create = method === 'POST' && ['/api/v1/ideas', '/api/v1/drafts'].includes(path);
       const action = method === 'POST' && /^\/api\/v1\/drafts\/[a-f0-9-]{36}\/[a-z_]+$/.test(path);
-      if (!state && !(create && (user.role === 'agent' || user.permissions.includes('draft'))) &&
+      const batch = method === 'POST' && path === '/api/v1/draft-batch' && mayBatch(user);
+      if (!state && !batch && !(create && (user.role === 'agent' || user.permissions.includes('draft'))) &&
           !(action && user.role === 'delegate')) {
         throw new HttpError(403, 'forbidden', 'This token cannot access this resource.');
       }
@@ -656,6 +663,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     // A team member can be revoked or sign out while uploading a request.
     async function readAuthorized(maxBytes) {
       const data = await readJson(request, maxBytes);
+      if (user.delegated) authenticate(request); // A grant may have been revoked during upload.
       enforcePolicy();
       if (!request.headers.authorization && logins?.session(request)?.tokenHash !== user.tokenHash) {
         throw new HttpError(401, 'unauthorized', 'Your session ended. Sign in again.');
@@ -677,7 +685,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (!['owner', 'agent'].includes(user.role)) {
         throw new HttpError(403, 'forbidden', 'This token cannot access workspaces.');
       }
-      const body = method === 'POST' ? await readAuthorized() : undefined;
+      const batch = /^\/api\/v1\/workspaces\/[a-f0-9-]{36}\/draft-batch$/.test(path);
+      const body = method === 'POST' ? await readAuthorized(batch ? 1024 * 1024 : undefined) : undefined;
       const result = await workspaces.handle({ path, method, user, body, response });
       if (path.endsWith('/unlink') || path.endsWith('/connect')) operations?.resetPeers();
       return result;
@@ -744,7 +753,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
     if (path === '/api/v1/drafts' || path === '/api/v1/draft-batch') {
       const batch = path === '/api/v1/draft-batch';
-      if (batch && user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only the owner can save a batch.');
+      if (batch && !mayBatch(user)) throw new HttpError(403, 'forbidden', 'Batch drafting is unavailable.');
       const result = await createDraft(user, await readAuthorized(batch ? 1024 * 1024 : undefined), batch);
       operations?.milestone('draft_created');
       response.statusCode = 201;

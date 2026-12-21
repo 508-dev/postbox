@@ -133,12 +133,18 @@ window.addEventListener('error', event => {
 });
 window.addEventListener('unhandledrejection', () => reportBrowserError({ kind: 'rejection' }));
 
+function canComposeBatch() {
+  if (workspaceView === localView) return state?.user.role === 'owner';
+  return workspaceView !== combinedView && localState?.user.role === 'owner' && !!currentLink() &&
+    state?.user.role === 'delegate' && state.user.canBatch && state.user.permissions.includes('draft');
+}
+
 function api(path, payload) {
   if (workspaceView === localView) return localApi(path, payload);
   const action = /^\/drafts\/([^/]+)\/([a-z_]+)$/.exec(path);
   const allowed = payload !== undefined && state.brands.length > 0 && (action
     ? mayAct(state, state.drafts.find(({ id }) => encodeURIComponent(id) === action[1]), action[2])
-    : ['/ideas', '/drafts'].includes(path) && mayCreate(state));
+    : path === '/draft-batch' ? canComposeBatch() : ['/ideas', '/drafts'].includes(path) && mayCreate(state));
   if (workspaceView === combinedView || !allowed) throw new Error('This workspace does not allow that action.');
   return localApi(workspacePath(workspaceView, path), payload);
 }
@@ -166,7 +172,7 @@ async function loadRemote(link, user) {
   return ownState(snapshot, link, user);
 }
 
-async function refresh(updatePanel = true) {
+async function refresh(updatePanel = true, preserveBatch = false) {
   const session = ++sessionVersion;
   reading++;
   get('workspace-filter').disabled = true;
@@ -217,6 +223,12 @@ async function refresh(updatePanel = true) {
   } catch (error) {
     if (session !== sessionVersion) return;
     if (workspaceView !== localView) {
+      // Keep the open composer through a transient read failure, never through a lost grant.
+      if (preserveBatch && currentLink() && panel?.type === 'adapt' && get('drawer').open &&
+          (!error.status || error.status >= 500)) {
+        workspaceStatus('Refresh the workspace after editing to load the latest drafts.');
+        throw error;
+      }
       if (workspaceView === combinedView) {
         ({ state, targets } = combineStates(localState, []));
       } else {
@@ -676,7 +688,7 @@ async function write(path, payload, onSuccess, onSaved) {
       const message = error.message || 'Could not save.';
       drawerError(message);
       try {
-        await refresh();
+        await refresh(true, path === '/draft-batch' && error.status !== 403);
         if (!dialog.open || workspaceView !== workspace) notice(message, true);
       } catch {
         notice(message, true);
@@ -706,9 +718,9 @@ async function write(path, payload, onSuccess, onSaved) {
     const handoffMessage = fallback &&
       (typeof result.message === 'string' && result.message.trim() ? result.message : fallback);
     try {
-      await refresh(false);
+      await refresh(false, path === '/draft-batch');
     } catch {
-      if (path === '/draft-batch' && workspaceView === localView && dialog.open && token) {
+      if (path === '/draft-batch' && workspaceView === workspace && dialog.open && token && canComposeBatch()) {
         // Keep skipped edits available even if a confirmed save is followed by a failed read.
         onSuccess(result);
         notice('Drafts saved. Refresh the queue when you finish editing.');
@@ -853,7 +865,7 @@ function openIdea(id, focusComposer = true, single = false) {
     render();
   }
   const siblings = [idea, ...state.ideas.filter(item => idea.groupId && item.groupId === idea.groupId && item.id !== id)];
-  if (!idea.expired && workspaceView === localView && state.user.role === 'owner') {
+  if (!idea.expired && canComposeBatch()) {
     const groups = siblings.filter(item => !item.expired).map(version => {
       const brand = brandFor(version.brandId);
       return { idea: version, brand, destinations: brand.channels.filter(configured) };
@@ -925,11 +937,12 @@ function openIdea(id, focusComposer = true, single = false) {
 }
 
 function openAdaptation(idea, groups, previous) {
-  if (workspaceView !== localView || state.user.role !== 'owner' || !showPanel('adapt', idea.id, idea.title)) return;
+  if (!canComposeBatch() || !showPanel('adapt', idea.id, idea.title)) return;
+  const link = currentLink();
   const current = panel;
   const { form, finish, save } = makeForm('Save drafts', async () => {
     const drafts = guard.drafts();
-    if (!drafts || writing) return;
+    if (!drafts || writing || current !== panel || !canComposeBatch()) return;
     form.inert = true;
     try {
       await write('/draft-batch', { ideaId: idea.id, drafts }, () => {
@@ -950,12 +963,13 @@ function openAdaptation(idea, groups, previous) {
   const guard = mountAdaptation({
     form, save, idea, groups, previous,
     single: () => openIdea(idea.id, false, true),
-    profiles: (state.inference?.profiles || []).filter(p => p.textModel),
-    setup: state.inference ? snapshot => {
+    workspace: link?.name,
+    profiles: (localState.inference?.profiles || []).filter(p => p.textModel),
+    setup: !link && localState.inference ? snapshot => {
       clearFormGuard();
       openWriting('', { idea, groups, snapshot });
     } : null,
-    active: () => panel === current && form.isConnected && get('drawer').open && workspaceView === localView,
+    active: () => panel === current && form.isConnected && get('drawer').open && workspaceView === current.workspace && canComposeBatch(),
     networkName: d => state.networks.find(n => n.id === d.network)?.name || d.network,
     generate: payload => localApi('/inference/generate', payload),
     onGuardChange: updateGuard,

@@ -424,6 +424,7 @@ input[aria-invalid=true] { border-color: #aa452a; }
   display: flex; gap: .65rem; align-items: center; justify-content: space-between;
   margin: 0 -1rem; padding: .85rem 1rem max(.85rem, env(safe-area-inset-bottom));
 }
+.adapt-workspace { display: block; color: #22654c; overflow-wrap: anywhere; }
 .adapt-footer #save-variants { flex: none; padding-inline: 1.3rem; }
 @media (max-width: 780px) {
   .adapt-lead { grid-template-columns: minmax(0,1fr); gap: .65rem; padding: 1rem; }

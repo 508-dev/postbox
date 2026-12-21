@@ -70,7 +70,7 @@ function batches(rows) {
 }
 
 export function mountAdaptation({ form, save, idea, groups, previous, profiles, networkName, active, generate,
-  setup, single, onGuardChange, ui }) {
+  setup, single, workspace, onGuardChange, ui }) {
   const { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity } = ui;
   form.className = 'adapt';
   const rows = [];
@@ -100,7 +100,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     }));
   }
   const settings = node('section', null, 'adapt-settings');
-  const profile = field(settings, 'adapt-profile', 'Writing profile', node('select'));
+  const profile = field(settings, 'adapt-profile', workspace ? 'Local writing profile' : 'Writing profile', node('select'));
+  if (workspace) settings.append(node('p', profiles.length ?
+    'Generation uses this instance’s profile. Drafts save to ' + workspace + '.' :
+    'Drafts save to ' + workspace + '. Add a writing profile in your local workspace for automatic adaptation.', 'subtle'));
   options(profile, [...profiles.map(p => [p.id, p.name + ' · ' + p.textModel]), ['', 'Manual copies']]);
   // Preserve an explicit manual selection on partial save. Setup can select the newly added profile.
   if (previous?.profileId !== undefined) {
@@ -119,7 +122,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   lead.append(source, settings);
   const overview = node('div', null, 'adapt-line adapt-overview');
   overview.append(node('h3', 'Channel drafts'), node('span', 'Switch off to skip and keep edits here. Click a channel name to jump to it.', 'subtle'));
-  const standalone = button('Single draft & images', single);
+  const standalone = button(workspace ? 'Single draft' : 'Single draft & images', single);
   standalone.id = 'single-draft';
   overview.append(standalone);
   const picker = node('div', null, 'adapt-picker');
@@ -128,7 +131,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   const status = node('span');
   status.setAttribute('role', 'status');
   save.id = 'save-variants';
-  footer.append(status, save);
+  const summary = node('div');
+  if (workspace) summary.append(node('strong', 'Save to ' + workspace, 'adapt-workspace'));
+  summary.append(status);
+  footer.append(summary, save);
   form.append(lead, overview, picker, board, footer);
   if (previous?.message) form.prepend(node('p', previous.message + ' Your skipped drafts are still here.', 'notice'));
 

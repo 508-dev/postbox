@@ -2,7 +2,7 @@ import { createGrants } from './grants.mjs';
 import { normalizeOrigin, workspaceRequest } from './workspace-http.mjs';
 
 const root = '/api/v1/workspaces';
-const proxyRoute = /^\/([a-f0-9-]{36})\/(state|ideas|drafts|drafts\/[a-f0-9-]{36}\/(?:edit|submit|approve|request_changes|schedule|handoff|buffer|publish|resolve))$/;
+const proxyRoute = /^\/([a-f0-9-]{36})\/(state|ideas|drafts|draft-batch|drafts\/[a-f0-9-]{36}\/(?:edit|submit|approve|request_changes|schedule|handoff|buffer|publish|resolve))$/;
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const label = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
 const uuid = value => typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value);
@@ -50,11 +50,12 @@ function snapshot(data, link, agent) {
       !activity.every(row => draftIds.has(row?.draftId) && label(row.action) && label(row.actor) && date(row.at)) ||
       !gaps.every(row => channels.has(row?.brandId) && day(row.date))) return;
   const { name, role } = data.user;
-  return { instanceId, now, user: { name, role, permissions: agent ? [] : data.user.permissions },
+  return { instanceId, now, user: { name, role, permissions: agent ? [] : data.user.permissions,
+      ...(!agent && data.user.canBatch === true && data.user.permissions.includes('draft') && { canBatch: true }) },
     brands, ideas, drafts, networks, activity, gaps };
 }
 
-export function createWorkspaces({ dir, config, clock, HttpError, request = workspaceRequest }) {
+export function createWorkspaces({ dir, config, clock, HttpError, request = options => workspaceRequest({ ...options, dir }) }) {
   const grants = createGrants({ dir, config, clock, HttpError });
   const missing = () => new HttpError(404, 'not_found', 'Workspace resource not found.');
   const denied = () => new HttpError(403, 'forbidden', 'This action requires the local owner.');
@@ -84,6 +85,7 @@ export function createWorkspaces({ dir, config, clock, HttpError, request = work
     const agent = user.role === 'agent';
     if (agent && route.startsWith('drafts/')) throw denied();
     const link = grants.access(user, id);
+    if (route === 'draft-batch' && (agent || !link.permissions.includes('draft'))) throw denied();
     const variants = route === 'ideas' ? body?.variants : undefined;
     if (variants !== undefined && (!Array.isArray(variants) || !variants.length ||
         variants.some(v => !link.brandIds.includes(v?.brandId)))) throw denied();
@@ -120,6 +122,13 @@ export function createWorkspaces({ dir, config, clock, HttpError, request = work
         } else if (!variants && idea(data.idea) && data.idea.brandId === body.brandId && link.brandIds.includes(body.brandId)) {
           output = { idea: data.idea, duplicate: !!data.duplicate };
         }
+      } else if (route === 'draft-batch') {
+        const entries = body?.drafts;
+        if (status === 201 && Array.isArray(entries) && entries.length > 0 && entries.length <= 32 &&
+            Array.isArray(data.drafts) && data.drafts.length === entries.length &&
+            data.drafts.every((row, i) => draft(row) && row.status === 'draft' && link.brandIds.includes(row.brandId) &&
+              row.channel === entries[i].channel && row.ideaId === (entries[i].ideaId ?? body.ideaId)) &&
+            new Set(data.drafts.map(row => row.id)).size === entries.length) output = { drafts: data.drafts };
       } else if (draft(data.draft) && link.brandIds.includes(data.draft.brandId) &&
           (route === 'drafts' ? data.draft.ideaId === body.ideaId : data.draft.id === route.split('/')[1])) {
         output = { draft: data.draft, ...(label(data.message) && { message: data.message }) };

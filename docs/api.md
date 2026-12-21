@@ -39,6 +39,8 @@ If workspace storage cannot be read or validated, the local owner’s `/state` s
 
 For remote work, prefix the usual editorial path with `/workspaces/{linkId}`. For example, an assigned agent can use its existing local key to list links, request `GET /api/v1/workspaces/{linkId}/state`, then create an idea and draft with `POST /api/v1/workspaces/{linkId}/ideas` and `POST /api/v1/workspaces/{linkId}/drafts`. The agent uses a separate credential at the source. Its human owner’s review and delivery permissions do not apply. Replacing the agent’s local key breaks the assignment.
 
+When the source advertises `user.canBatch: true` in a delegate snapshot, a receiving owner with **Draft** permission can use `POST /workspaces/{linkId}/draft-batch` with the [same batch payload](#read-and-act) as a local save. Assigned agents cannot batch. Inference runs through the receiving owner’s local API. No writing credentials travel to the source.
+
 A receiving owner may use `POST /workspaces/{linkId}/drafts/{draftId}/{action}` with the current version and the same payload as a local action. Use the source’s `allowedActions`. Direct publishing still needs explicit confirmation. Keep IDs grouped by workspace. A link never forwards administrative operations, assistant calls or requests to another link. A failed connection or invalid snapshot returns 502. If a write was unconfirmed, check the source before trying again. Responses are limited to 8 MiB.
 
 ## Optional writing and image assistant
@@ -87,7 +89,7 @@ For a single brand, `POST /api/v1/ideas` requires a title (160 characters maximu
 
 `POST /api/v1/drafts` accepts `{"ideaId":"…","channel":"threads","text":"…"}` and returns `{draft}` (201). Use a destination ID from the idea brand's `channels` in state. Built-ins retain `instagram`, `threads`, `facebook_page`, `linkedin`, `facebook_group`, `reddit`, and `email`. Multiple independent variants are allowed. Only external idea intake deduplicates by key. Check state before repeating draft creation after a lost response.
 
-Local owners can save reviewed copies in one transaction with `POST /api/v1/draft-batch` and `{"ideaId":"…","drafts":[{"channel":"…","text":"…"}]}`. Supply 1–32 entries, up to 8,000 characters per draft and 1 MiB total. Each entry defaults to the top-level idea. Set an entry’s optional `ideaId` to another accessible version with the same nonempty `groupId` to include that brand. Each destination must be active for its version and appear only once per version. The same network can appear across brands. Returns `{drafts}` (201). An invalid entry rolls back the batch. This creates drafts only. Check state before repeating an unconfirmed save.
+Local owners and human delegates with **Draft** permission can save reviewed copies in one transaction with `POST /api/v1/draft-batch` and `{"ideaId":"…","drafts":[{"channel":"…","text":"…"}]}`. Supply 1–32 entries, up to 8,000 characters per draft and 1 MiB total. Each entry defaults to the top-level idea. Set an entry’s optional `ideaId` to another accessible version with the same nonempty `groupId` to include that brand. Each destination must be active for its version and appear only once per version. The same network can appear across brands. Returns `{drafts}` (201). An invalid entry rolls back the batch. This creates drafts only. Check state before repeating an unconfirmed save.
 
 ## Manage destinations
 
