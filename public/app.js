@@ -2,6 +2,7 @@ import { passwordPair } from './password.js';
 import { passkeyRequest, securityPanel } from './security.js';
 import { mountHealth } from './health.js';
 import { renderAgenda, renderQueue, scheduleFields, rememberGap, resetPlanner } from './calendar.js';
+import { mountAdaptation, suggestBrand } from './adapt.js';
 import { mountAssistant, mountSettings } from './assistant.js';
 import { mountWorkspaceSettings } from './workspace-settings.js';
 import { localView, combinedView, workspacePath, workspaceKey, ownState, mayCreate, mayAct, combineStates } from './workspaces.js';
@@ -608,7 +609,7 @@ function showPanel(type, id, title) {
   get('drawer-object').replaceChildren();
   get('drawer-form').replaceChildren();
   const drawer = get('drawer');
-  drawer.classList.toggle('idea-stage', type === 'new-idea');
+  drawer.classList.toggle('idea-stage', type === 'new-idea' || type === 'adapt');
   if (!drawer.open) drawer.showModal();
   drawer.scrollTop = 0;
   heading.focus({ preventScroll: true });
@@ -651,7 +652,7 @@ function makeForm(label, submit) {
     form.addEventListener('input', updateGuard);
     form.addEventListener('change', updateGuard);
   };
-  return { form, finish };
+  return { form, finish, save };
 }
 
 async function write(path, payload, onSuccess, onSaved) {
@@ -875,6 +876,16 @@ function openIdea(id, focusComposer = true) {
     }
     return;
   }
+  if (workspaceView === localView && state.user.role === 'owner') {
+    const intro = node('div', null, 'adapt-intro');
+    const start = button('Write a main post', () => openAdaptation(idea, destinations), 'primary');
+    start.id = 'adapt-post';
+    intro.append(start, node('p', destinations.length > 1 ?
+      'Adapt one post for up to ' + destinations.length + ' destinations or write a single draft below.' :
+      'One destination enabled. Assign more to adapt the same post across channels.', 'subtle'));
+    if (destinations.length === 1) intro.append(button('Assign channels', () => manageChannels('', idea.brandId)));
+    context.append(intro);
+  }
   const { form, finish } = makeForm('Create draft', () => {
     const payload = { ideaId: id, channel: channel.value, text: copy.value };
     if (selected().provider === 'instagram' && image.value.trim()) payload.imageUrl = image.value.trim();
@@ -905,7 +916,41 @@ function openIdea(id, focusComposer = true) {
   updateChannel();
   if (workspaceView === localView) assistantGuard = mountAssistant({ form, onGuardChange: updateGuard, input: copy, destination: selected, idea, info: state.inference, api });
   finish();
-  if (focusComposer) focusForm(channel);
+  if (focusComposer) focusForm(get('adapt-post') || channel);
+}
+
+function openAdaptation(idea, destinations, previous) {
+  if (workspaceView !== localView || state.user.role !== 'owner' || !showPanel('adapt', idea.id, 'Write a main post')) return;
+  const current = panel;
+  const { form, finish, save } = makeForm('Save drafts', async () => {
+    const drafts = guard.drafts();
+    if (!drafts || writing) return;
+    form.inert = true;
+    try {
+      await write('/draft-batch', { ideaId: idea.id, drafts }, () => {
+        get('drawer').close();
+        notice('Saved ' + drafts.length + (drafts.length === 1 ? ' draft.' : ' drafts.') + ' Review them in the queue.');
+      });
+    } finally {
+      form.inert = false;
+    }
+  });
+  finish();
+  const guard = mountAdaptation({
+    form, save, idea, destinations, previous, brand: brandFor(idea.brandId),
+    profiles: (state.inference?.profiles || []).filter(p => p.textModel),
+    setup: state.inference ? snapshot => {
+      clearFormGuard();
+      openWriting('', { idea, destinations, snapshot });
+    } : null,
+    active: () => panel === current && form.isConnected && get('drawer').open && workspaceView === localView,
+    networkName: d => state.networks.find(n => n.id === d.network)?.name || d.network,
+    generate: payload => localApi('/inference/generate', payload),
+    onGuardChange: updateGuard,
+    ui: { node, button, textField, field, options, destinationLabel, liveUsage },
+  });
+  assistantGuard = guard;
+  updateGuard();
 }
 
 function renderDraftContext(id) {
@@ -1317,8 +1362,11 @@ function bufferTargets(account, brandId) {
     } else {
       const select = node('select');
       select.setAttribute('aria-label', 'Brand for ' + network + ' · ' + target.name);
+      const match = !brandId && state.brands.length > 1 && suggestBrand(target.name, state.brands);
       options(select, [['', 'Choose brand'], ...state.brands.map(item => [item.id, item.name])],
-        brandId || (state.brands.length === 1 ? state.brands[0].id : ''));
+        brandId || match?.id || (state.brands.length === 1 ? state.brands[0].id : ''));
+      const hint = node('span', 'Suggested match', 'match-hint');
+      if (match) detail.append(hint);
       const assign = button('Assign', () => {
         const brand = brandFor(select.value);
         if (!brand) return;
@@ -1334,7 +1382,11 @@ function bufferTargets(account, brandId) {
       }, 'primary');
       assign.dataset.assignTarget = target.id;
       assign.disabled = !select.value;
-      select.onchange = () => { assign.disabled = !select.value; };
+      select.onchange = () => {
+        select.dataset.edited = 'true';
+        hint.hidden = select.value !== match?.id;
+        assign.disabled = !select.value;
+      };
       row.append(select, assign);
     }
     group.append(row);
@@ -1913,17 +1965,24 @@ function openSettings(message = '') {
   context.append(brands);
 }
 
-function openWriting(message) {
+function openWriting(message, composer) {
   if (!showPanel('writing', null, 'Writing & images')) return;
   const context = get('drawer-object');
   context.append(button('← Settings', () => openSettings(), 'catalog-back'));
+  if (composer) context.append(button('Back to main post', () => {
+    if (settings.isPending() || (settings.isDirty() && !window.confirm('Discard unsaved profile changes?'))) return;
+    clearFormGuard();
+    openAdaptation(composer.idea, composer.destinations, composer.snapshot);
+  }));
   if (message) context.append(node('p', message, 'notice'));
-  assistantGuard = mountSettings({ context, info: state.inference, api, onGuardChange: updateGuard, onChange(next) {
+  const settings = mountSettings({ context, info: state.inference, api, onGuardChange: updateGuard, onChange(next) {
     clearFormGuard();
     state.inference = next;
-    openWriting('Assistant settings saved.');
+    openWriting('Assistant settings saved.', composer);
     get('inference-add')?.focus();
   } });
+  assistantGuard = { isPending: settings.isPending, isDirty: () => settings.isDirty() || composer?.snapshot.changed };
+  updateGuard();
 }
 
 function openBrandForm(brand, onboarding = false, fromPicker = false) {

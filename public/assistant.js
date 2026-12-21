@@ -201,10 +201,11 @@ export function mountAssistant({ form, input, destination, idea, info, api, onGu
   function seed() {
     const name = destination()?.name;
     const target = name ? ' for ' + name : '';
-    if (operation.value === 'edit-text') return 'Polish this draft' + target + '. Preserve the meaning and keep it concise.';
+    const angle = idea?.angle ? '\nBrand angle (use as direction, do not quote): ' + idea.angle : '';
+    if (operation.value === 'edit-text') return 'Polish this draft' + target + '. Preserve the meaning and keep it concise.' + angle;
     if (operation.value === 'edit-image') return 'Improve the composition' + target + '. Preserve the main subject.';
     const task = operation.value === 'generate-image' ? 'Create a social image' : 'Write a social post';
-    return (task + target + (idea?.title ? ' about “' + idea.title + '”' : '') + '.').slice(0, prompt.maxLength);
+    return (task + target + (idea?.title ? ' about “' + idea.title + '”' : '') + '.' + (operation.value === 'generate-text' ? angle : '')).slice(0, prompt.maxLength);
   }
 
   function updateSeed() {

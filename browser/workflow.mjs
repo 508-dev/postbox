@@ -1130,7 +1130,7 @@ test('brand picker, backdrop and guided Buffer connection keep the chosen brand'
     if (remoteId !== 'bay') throw new Error('Incorrect organization');
     return [{ id: 'bay-thread', name: 'Bay weekend', network: 'threads' },
       { id: 'bay-linked', name: 'Bay Club', network: 'linkedin' },
-      { id: 'bay-blue', name: 'Bay Club', network: 'bluesky' }];
+      { id: 'bay-blue', name: '@bay_club', network: 'bluesky' }];
   } });
   const click = name => page.getByRole('button', { name, exact: true }).click();
   const submit = () => page.click('#drawer-form button.primary');
@@ -1179,7 +1179,16 @@ test('brand picker, backdrop and guided Buffer connection keep the chosen brand'
   await page.setViewportSize({ width: 390, height: 844 });
   await capture('channel-assignment-mobile');
   assert.ok(await page.evaluate(() => document.querySelector('#drawer').scrollWidth <= document.querySelector('#drawer').clientWidth));
-  await page.getByLabel('Brand for LinkedIn · Bay Club').selectOption('tide');
+  await page.click('#close-drawer');
+  await page.click('#manage-channels');
+  const suggested = page.getByLabel('Brand for LinkedIn · Bay Club');
+  assert.equal(await suggested.inputValue(), 'bay-club');
+  await page.getByText('Suggested match').first().scrollIntoViewIfNeeded();
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await suggested.scrollIntoViewIfNeeded();
+  await capture('brand-suggestion');
+  await suggested.selectOption('tide');
+  assert.ok(await suggested.locator('..').locator('.match-hint').isHidden());
   await assign('bay-linked').click();
   await page.getByText('LinkedIn assigned to Tide Atlas.').waitFor();
   await assign('bay-blue').click();
@@ -1436,4 +1445,94 @@ test('Buffer Mastodon discovery, brand assignment, instance limits and draft han
   }
   await page.getByText(/Buffer draft ID.*example-pier/).waitFor();
   assert.deepEqual(delivery, { channelId: 'pier', network: 'mastodon', limit: 750, text });
+});
+
+test('adapt a main post for selected channels with a scoped angle and review before saving', async t => {
+  const requests = [];
+  const { page, capture } = await desk(t, { inferenceFetch: async (url, options) => {
+    assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
+    const prompt = JSON.parse(options.body).messages.find(m => m.role === 'user').content;
+    requests.push(prompt);
+    if (requests.length === 2) return new Response(null, { status: 503 });
+    const content = prompt.includes('for LinkedIn') ?
+      'For a car-free day out on 14 June, take the first ferry to Port Vale. The waterfront studios open at 10 am, just a short walk from the pier.' :
+      'Ferry in, wander the studios, sail home. Port Vale opens its waterfront workshops at 10 am on 14 June.';
+    return Response.json({ choices: [{ message: { content } }] });
+  } });
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  const api = page.url() + 'api/v1/';
+  const snapshot = async () => (await page.request.get(api + 'state', { headers })).json();
+  for (const network of ['threads','bluesky']) {
+    const response = await page.request.post(api + 'channels', { headers, data: {
+      network, brandId: 'tide', name: network === 'threads' ? 'Weekend tips' : 'Island updates',
+    } });
+    assert.ok(response.ok(), await response.text());
+  }
+  await page.selectOption('#brand-filter', 'tide');
+  await page.click('#new-idea');
+  await page.fill('#idea-title', 'Port Vale open studios');
+  const main = 'On 14 June the Port Vale waterfront studios open at 10 am. Take the first ferry and walk from the pier.';
+  await page.fill('#idea-body', main);
+  await page.fill('#angle-tide', 'Plan a car-free day trip for first-time visitors.');
+  await page.check('.idea-choice input[value=fern]');
+  await page.fill('#angle-fern', 'Private workshop notes');
+  await page.click('.idea-footer button');
+  await page.click('#adapt-post');
+  const click = name => page.getByRole('button', {name, exact:true}).click();
+  await capture('adapt-setup');
+  await click('Use idea brief');
+  await page.click('#adapt-preview');
+  assert.equal(await page.inputValue('#variant-0'), main);
+  assert.equal(requests.length, 0);
+  page.once('dialog', dialog => dialog.accept());
+  await click('← Main post');
+  await click('Set up writing & images');
+  await page.click('#inference-add');
+  await page.fill('#inference-name', 'Travel writing');
+  await page.selectOption('#inference-provider', 'openrouter');
+  await page.fill('#inference-key', 'synthetic-profile');
+  await page.click('#inference-save');
+  await page.waitForSelector('[data-inference-edit]');
+  await click('Back to main post');
+  assert.equal(await page.inputValue('#main-post'), main);
+  await page.locator('.adapt-choice').filter({hasText:'Bluesky'}).locator('input').uncheck();
+  await page.locator('#drawer').evaluate(d => { d.scrollTop = 0; });
+  await capture('adapt-compose');
+  const initial = (await snapshot()).drafts.length;
+  await page.click('#adapt-preview');
+  await page.getByRole('button', { name: 'Retry this request' }).waitFor();
+  assert.equal(requests.length, 2);
+  assert.ok(await page.getByRole('button', {name:'Save 2 drafts'}).isDisabled());
+  assert.equal((await snapshot()).drafts.length, initial);
+  await click('Retry this request');
+  await page.getByRole('button', {name:'Save 2 drafts', disabled:false}).waitFor();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[1], requests[2]);
+  assert.notEqual(requests[0], requests[1]);
+  for (const request of requests) {
+    assert.match(request, /car-free day trip/);
+    assert.ok(request.includes(main));
+    assert.doesNotMatch(request, /Private workshop|Bluesky/);
+  }
+  assert.ok(requests.some(p => p.includes('Threads') && p.includes('500')));
+  assert.ok(requests.some(p => p.includes('LinkedIn') && p.includes('3000')));
+  await capture('adapt-review');
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await page.locator('#drawer').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture('adapt-mobile');
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.keyboard.press('Escape');
+  const revised = 'A day trip by ferry. Port Vale studios open at 10 am on 14 June.';
+  await page.fill('#variant-1', revised);
+  await click('Save 2 drafts');
+  await page.waitForSelector('#drawer', { state:'hidden' });
+  const {drafts, ideas} = await snapshot();
+  assert.equal(drafts.length, initial + 2);
+  const saved = drafts.filter(d => d.ideaId === ideas.find(i => i.title === 'Port Vale open studios' && i.brandId === 'tide').id);
+  assert.equal(saved.length, 2);
+  assert.ok(saved.every(d => d.status === 'draft'));
+  assert.ok(saved.some(d => d.text === revised));
+  await page.locator('#ideas .card').filter({ hasText:'Port Vale open studios' }).first().click();
+  await page.click('#assistant-panel > summary');
+  assert.match(await page.inputValue('#assistant-prompt'), /car-free day trip/);
 });

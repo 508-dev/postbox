@@ -20,9 +20,18 @@ Postbox works without an AI account. The owner can add several profiles, pick a 
 
 A profile can combine different text and image models. To use Claude for copy and OpenRouter for artwork, for example, add a Claude profile and an OpenRouter profile with only an image model. The profile menu shows profiles that have the corresponding model configured. Changing the provider or server requires a new profile. To rotate a key, edit its profile and enter a replacement. Removing a profile deletes the local entry. Revoke unwanted keys at the provider as well.
 
+## Write one post for several channels
+
+1. As the local owner, open a saved idea, select its brand version and choose **Write a main post**. The [composer](images/adapt-compose.png) lists only destinations enabled for that brand. If a Buffer channel is missing, open **Channels**, check the [suggested brand](images/brand-suggestion.png) and choose **Assign**.
+2. Write the main post or choose **Use idea brief**. Remove any private notes. Review the brand angle and the selected destinations. Your changes here apply only to this batch.
+3. Select a text profile. If you have none, [set one up](images/adapt-setup.png) and choose **Back to main post**. **Adapt** sends one request per selection, in sequence. Each request includes the main post, the displayed angle, the network and its length rules. Your provider may charge for each request. **Manual copies** gives you identical starting text without contacting a provider.
+4. [Review the drafts](images/adapt-review.png) and check facts, links and counters. If a request fails, retry just that request or use the main post. Edit any preview, including on [mobile](images/adapt-mobile.png). **Save drafts** saves the reviewed copies together. The main post and previews are temporary. For a reusable starting point, keep the main post in the idea brief.
+
+Each draft still needs its own approval and schedule. Attach any required Instagram image by editing that draft before approval.
+
 ## Review the result
 
-**Copy.** Edit the visible prompt or add a shortcut. Generate copy from the prompt, or choose **Edit current copy** to send the draft text with it. Postbox suggests instructions using the destination and idea title. The private brief stays out of the request unless you include it. Verify names, claims and dates in the [preview](images/assistant-copy.png). **Apply to draft** replaces the editor contents. Check the channel limit and save separately. Saving a change to approved or scheduled copy clears approval and its scheduled time.
+**Copy.** Edit the visible prompt or add a shortcut. Generate copy from the prompt, or choose **Edit current copy** to send the draft text with it. Postbox suggests instructions using the destination, idea title and selected brand’s angle. The private brief stays out of the request unless you include it. Verify names, claims and dates in the [preview](images/assistant-copy.png). **Apply to draft** replaces the editor contents. Check the channel limit and save separately. Saving a change to approved or scheduled copy clears approval and its scheduled time.
 
 **Images.** Describe the picture to generate. To edit, select a local file or the last generated image and describe the changes. Check the [image preview](images/assistant-image.png) and download it before leaving the composer. Images are temporary. Postbox does not host them or automatically attach them to a draft. Use the downloaded file in your manual workflow. For [direct Instagram publishing](direct.md), convert to JPEG if needed, host it at a stable public HTTPS URL and paste that URL into the draft.
 

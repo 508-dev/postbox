@@ -2,7 +2,7 @@
 
 **Self-hosted social media management for multiple brands, built for humans and AI agents.**
 
-Collect ideas from your team or an [automated feed](docs/api.md). Write a version for each channel, review the copy, and see which brands still need posts this week. A person approves every draft before handoff or publication.
+Collect ideas from your team or an [automated feed](docs/api.md). Write once, [adapt the post for each channel](docs/assistant.md#write-one-post-for-several-channels), review the copy, and see which brands still need posts this week. A person approves every draft before handoff or publication.
 
 ![A week at two fictional brands, with open days, a fare alert and a draft awaiting review](docs/images/week.png)
 
@@ -27,7 +27,7 @@ Compose creates a private PostgreSQL 17 database and generates its passwords. On
 - Open **Edit brand → Connect Buffer** or use the [provider guides and FAQs](docs/providers.md) for Metricool, direct connections and manual destinations.
 - Optionally, open **Settings → Writing & images** to [connect an assistant](docs/assistant.md) for drafting, rewriting and image work.
 - [Connect another Postbox](docs/hosting.md#connect-instances) to plan across installations. Pick a workspace to act on its drafts or view [all calendars together](docs/images/workspaces.png).
-- [Assign channels](docs/images/channel-assignment.png) to the brand or add a manual destination. Then open **New idea**.
+- [Assign channels](docs/images/channel-assignment.png) to the brand or add a manual destination. A unique close match between a Buffer channel name and a brand can preselect that brand. Check the suggestion and choose **Assign** to confirm. Then open **New idea**.
 
 See the [hosting guide](docs/hosting.md) for Coolify, [optional Sentry error reporting](docs/hosting.md#optional-sentry-error-reporting), frequent releases, backups, recovery, migration from SQLite and [read-only federation](docs/images/federation.png).
 

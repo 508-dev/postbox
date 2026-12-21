@@ -779,3 +779,21 @@ test('manual idea versions are all-or-nothing, independently scoped and durable'
   assert.equal(snapshot.ideas.find(i => i.brandId === 'fern').angle, fern.angle);
   assert.deepEqual(snapshot.drafts.map(d => d.ideaId), [idea.id]);
 });
+
+test('saving reviewed variants is owner only, atomic and keeps every result in draft', async t => {
+  const { idea, api } = await fixture(t);
+  const { id: ideaId } = await idea();
+  const first = { channel: 'threads', text: 'A short note', status: 'published' };
+  const body = { ideaId, drafts: [first, { channel: 'linkedin', text: 'A longer note' }] };
+  for (const role of ['editor', 'agent']) await api('draft-batch', { role, body, status: 403 });
+  for (const drafts of [[], [first, first], [first, null], [first, { channel: 'linkedin', text: ' ' }],
+    [first, { channel: 'missing', text: 'Not a real destination' }], Array(33).fill(first)]) {
+    await api('draft-batch', { body: { ideaId, drafts }, status: 400 });
+  }
+  const before = await api('state');
+  assert.equal(before.drafts.length, 0);
+  assert.equal(before.activity.length, 0);
+  const { drafts } = await api('draft-batch', { body, status: 201 });
+  assert.deepEqual(drafts.map(d => [d.status, d.text]), [['draft', first.text], ['draft', 'A longer note']]);
+  assert.equal((await api('state')).activity.length, 2);
+});
