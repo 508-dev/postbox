@@ -1602,9 +1602,13 @@ test('one main post, scoped brand generation, skipped edits and per-channel revi
   page.once('dialog', dialog => dialog.dismiss());
   await page.keyboard.press('Escape');
   await toggle.uncheck();
+  await page.selectOption('#adapt-profile', '');
   await page.route('**/api/v1/state', route => route.fulfill({ status: 503, json: { error: { message: 'Offline' } } }), { times: 1 });
   await click('Save 3 drafts');
   await page.getByText(/skipped drafts are still here/).waitFor();
+  assert.equal(await page.inputValue('#adapt-profile'), '');
+  assert.equal(await page.isVisible('#adapt-preview'), false);
+  await capture('shared-retained');
   const saved = (await snapshot()).drafts;
   assert.equal(saved.length, initial + 3);
   assert.ok(saved.some(d => d.text === workshop && d.brandId === 'fern' && d.status === 'draft'));
@@ -1614,6 +1618,7 @@ test('one main post, scoped brand generation, skipped edits and per-channel revi
   await click('Save 1 draft');
   await page.waitForSelector('#drawer', { state: 'hidden' });
   assert.equal((await snapshot()).drafts.length, initial + 4);
+  assert.equal(requests.length, 5);
   await page.locator('#ideas .card').filter({ hasText:'Port Vale open studios' }).first().click();
   await page.click('#single-draft');
   await page.click('#assistant-panel > summary');

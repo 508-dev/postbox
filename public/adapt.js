@@ -102,7 +102,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   const settings = node('section', null, 'adapt-settings');
   const profile = field(settings, 'adapt-profile', 'Writing profile', node('select'));
   options(profile, [...profiles.map(p => [p.id, p.name + ' · ' + p.textModel]), ['', 'Manual copies']]);
-  if (previous?.profileId && profiles.some(p => p.id === previous.profileId)) profile.value = previous.profileId;
+  // Preserve an explicit manual selection on partial save. Setup can select the newly added profile.
+  if (previous?.profileId !== undefined) {
+    profile.value = profiles.some(p => p.id === previous.profileId) ? previous.profileId : '';
+  }
   const writer = () => profiles.find(p => p.id === profile.value);
   if (setup && !profiles.length) {
     settings.append(node('p', 'Connect a text model to adapt the main post to each brand and channel.', 'subtle'),
@@ -181,6 +184,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       });
       jump.title = 'Go to ' + destinationLabel(destination);
       chip.append(pick, jump);
+      if (row.saved) jump.textContent += ' · Saved';
       strip.append(chip);
     }
   }
@@ -290,7 +294,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       values[row.key] = { saved, enabled: !saved && row.check.checked, text: row.copy.value, note: row.note.value,
         linked: row.linked, basis: row.basis };
     }
-    return { main: main.value, values, changed: changed(), profileId: profile.value,
+    return { main: main.value, values, changed: changed(), profileId: saving ? profile.value : undefined,
       angles: Object.fromEntries(sections.map(s => [s.version.id, s.angle.value])) };
   }
 
@@ -317,7 +321,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     disclosure.textContent = p ? 'Sends the main post, each brand’s name and notes, and channel rules to ' +
       new URL(p.baseUrl).host + ' in ' + requests + (requests === 1 ? ' request.' : ' requests.') +
       ' Brands stay separate. Charges may apply.' : 'Linked drafts follow the main post until you edit them. No provider requests.';
-    start.textContent = (needsAdaptation ? 'Adapt for ' : 'Regenerate ') + n + (n === 1 ? ' channel' : ' channels');
+    start.textContent = !n ? 'Adapt selected channels' : (needsAdaptation ? 'Adapt for ' : 'Regenerate ') + n + (n === 1 ? ' channel' : ' channels');
     start.hidden = !p;
     start.classList.toggle('primary', !!needsAdaptation);
     save.classList.toggle('primary', !needsAdaptation);
@@ -347,11 +351,11 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       row.regen.textContent = row.error.textContent ? 'Retry this request' : row.copy.value && !row.linked ?
         (row.note.value.trim() ? 'Regenerate with note' : 'Regenerate') : 'Generate';
     }
-    save.textContent = 'Save ' + n + (n === 1 ? ' draft' : ' drafts');
+    save.textContent = !n ? 'Save drafts' : 'Save ' + n + (n === 1 ? ' draft' : ' drafts');
     save.disabled = pending || !n || n > 32 || !!missing;
     const over = chosen.filter(r => r.card.querySelector('.over-limit')).length;
     const outdated = chosen.filter(stale).length;
-    if (!pending) status.textContent = n > 32 ? 'Choose up to 32 destinations per save.' :
+    if (!pending) status.textContent = !n ? 'Turn on a channel to continue.' : n > 32 ? 'Choose up to 32 destinations per save.' :
       [brandCount + (brandCount === 1 ? ' brand' : ' brands'), missing ? missing + ' empty' : n + ' filled',
         p && copies && copies + ' unadapted', skipped && skipped + ' skipped', outdated && outdated + ' out of date', over && over + ' over limit', 'Drafts only'].filter(Boolean).join(' · ');
     onGuardChange();
