@@ -61,11 +61,12 @@
     <section id="signin" class="signin" aria-labelledby="signin-title">
       <p class="eyebrow">Social media</p>
       <h1 id="signin-title">Plan your social posts.</h1>
+      <p id="join-guide" class="subtle" hidden>Enter the email address you were invited with and choose a password.</p>
       <form id="email-form">
         <label for="email">Email</label>
         <input id="email" type="email" required autocomplete="username" maxlength="254">
-        <label for="invite-code" hidden>Invitation code</label>
-        <input id="invite-code" type="password" hidden disabled required autocomplete="one-time-code">
+        <label for="reset-code" hidden>Email reset code</label>
+        <input id="reset-code" type="password" hidden disabled required autocomplete="one-time-code">
         <label for="password">Password</label>
         <input id="password" type="password" required autocomplete="current-password">
         <label for="password-confirm" hidden>Confirm password</label>
@@ -83,7 +84,6 @@
       <p id="signin-error" class="error" role="alert"></p>
       <div class="actions signin-options">
         <button type="button" id="use-email" hidden>Use email</button>
-        <button type="button" id="use-invite">Accept invitation</button>
         <button type="button" id="use-passkey" hidden>Sign in with a passkey</button>
         <button type="button" id="use-reset" hidden>Forgot password?</button>
         <button type="button" id="use-token" hidden>Editor or agent token</button>

@@ -24,7 +24,7 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
   const dummy = { salt: salt(), digest: salt() };
   let active = 0;
   function invalid(message) { throw new HttpError(400, 'invalid_input', message); }
-  function denied() { throw new HttpError(401, 'login_failed', 'Check your email and password or invitation code.'); }
+  function denied() { throw new HttpError(401, 'login_failed', 'Check your sign-in details and try again.'); }
   function changed() { throw new HttpError(409, 'login_changed', 'Access changed. Reopen the panel and try again.'); }
   function limited() { throw new HttpError(429, 'try_later', 'Too many attempts. Try again in a few minutes.'); }
 
@@ -138,7 +138,7 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
   const list = () => ({ members: config.users.filter(user => user.role === 'editor' && user.login)
     .map(({ name, brandIds, login }) => ({ name, brandIds, email: login.email, expiresAt: login.expiresAt })) });
 
-  function team(body) {
+  async function team(body, request) {
     if (!body) return list();
     if (body.action === 'revoke') {
       const member = config.users.find(u => u.role === 'editor' && u.login && u.name === body.name);
@@ -153,13 +153,36 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
     if (config.users.some(u => u.login?.email === email)) invalid('That email is already in use.');
     if (!Array.isArray(brands) || !brands.length || new Set(brands).size !== brands.length ||
         !brands.every(id => config.brands.some(brand => brand.id === id))) invalid('Choose at least one valid brand.');
+    if (body.sendEmail !== undefined && typeof body.sendEmail !== 'boolean') invalid('Choose how to share the invitation.');
+    let origin;
+    if (body.sendEmail) {
+      if (!mailer) invalid('Email delivery is unavailable. Create a link to share privately.');
+      // Only use the owner's same-origin browser request, never a submitted URL or forwarded host.
+      const url = URL.parse(request.headers.origin);
+      if (!url || url.origin !== request.headers.origin || url.host !== request.headers.host ||
+          !(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) {
+        invalid('Open Postbox over HTTPS to email an invitation.');
+      }
+      origin = url.origin;
+      throttle('invite:' + email);
+    }
     const code = secret();
     const expiresAt = now() + 24 * 60 * minute;
     // A distinct audit name survives email reuse. No usable permanent API token is issued.
     const name = 'editor-' + randomBytes(8).toString('hex');
     admin.saveUsers([...config.users, { name, role: 'editor', brandIds: brands, tokenHash: hash(secret()),
       login: { email, inviteHash: hash(code), expiresAt } }]);
-    return { code, expiresAt };
+    const result = { code, expiresAt };
+    if (body.sendEmail) {
+      try {
+        await mailer(email, origin + '/#invite=' + code, 'invite');
+        result.emailed = true;
+      } catch {
+        // Keep the same usable link when SMTP delivery cannot be confirmed.
+        result.emailed = false;
+      }
+    }
+    return result;
   }
 
   async function verifyCurrent(request, body, user) {

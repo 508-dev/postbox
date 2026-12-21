@@ -1800,24 +1800,43 @@ function openInvite() {
   if (!showPanel('settings', null, 'Invite editor')) return;
   const context = get('drawer-object');
   context.append(button('← Team', () => openTeam(), 'catalog-back'),
-    node('p', 'Postbox creates a private code for you to share. It won’t send an email.', 'subtle'));
+    node('p', 'Create a private link for one editor. It works once and expires in 24 hours.', 'subtle'));
   const { form, finish } = makeForm('Create invitation', () => {
-    const brands = [...form.querySelectorAll('input:checked')].map(input => input.value);
+    const brands = [...group.querySelectorAll('input:checked')].map(input => input.value);
     if (!brands.length) return drawerError('Choose at least one brand.');
     const address = email.value.trim();
-    write('/team', { action: 'invite', email: address, brandIds: brands }, result => {
+    write('/team', { action: 'invite', email: address, brandIds: brands, sendEmail: send.checked }, result => {
       showPanel('settings', null, 'Invitation ready');
-      const code = node('input');
-      code.readOnly = true;
-      code.value = result.code;
-      code.setAttribute('aria-label', 'One-time invitation code');
-      const copy = button('Copy code', async () => {
-        try { await navigator.clipboard.writeText(code.value); copy.textContent = 'Copied'; }
-        catch { code.select(); }
-      });
-      context.append(node('p', 'Share this code privately with ' + address + '. It works once in the next 24 hours and is only shown here.'),
-        node('p', 'They can open ' + location.origin + ', select Accept invitation, and enter their email, code and a new password.', 'subtle'),
-        code, copy, button('Back to team', () => openTeam()));
+      const url = location.origin + '/#invite=' + result.code;
+      const link = node('input');
+      link.hidden = link.readOnly = true;
+      link.setAttribute('aria-label', 'Private invitation link');
+      const feedback = node('p', '', 'subtle');
+      feedback.setAttribute('role', 'status');
+      const copy = button('Copy invitation link', async () => {
+        try {
+          await navigator.clipboard.writeText(url);
+          feedback.textContent = 'Invitation link copied.';
+        } catch {
+          link.value = url;
+          link.hidden = false;
+          link.select();
+          feedback.textContent = 'Copy the selected link and share it privately.';
+        }
+      }, 'primary');
+      context.append(node('p', result.emailed ? 'Invitation sent to ' + address + '.' :
+        'Share this private invitation link with ' + address + '.'));
+      if (result.emailed === false) context.append(node('p', 'Email delivery couldn’t be confirmed. Copy the link below.', 'error'));
+      const actions = node('div', null, 'actions');
+      actions.append(copy);
+      if (!result.emailed) actions.append(button('Open email draft', () => {
+        const subject = 'Join your team on Postbox';
+        const message = 'Open this private link and use this email address to choose a password. It works once and expires in 24 hours.\n\n' + url;
+        location.href = 'mailto:' + encodeURIComponent(address).replace('%40', '@') +
+          '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(message);
+      }));
+      context.append(node('p', 'The link works once for this email address and expires in 24 hours. You can only copy it here.', 'subtle'),
+        actions, link, feedback, button('Back to team', () => openTeam()));
     });
   });
   const email = textField(form, 'invite-email', 'Editor email', 254);
@@ -1833,7 +1852,20 @@ function openInvite() {
     group.append(label);
   }
   form.append(group);
+  const send = node('input');
+  send.type = 'checkbox';
+  send.id = 'invite-send-email';
+  if (features.smtp) {
+    const label = node('label', null, 'check-row');
+    label.append(send, 'Email the invitation link');
+    form.append(label);
+  } else {
+    form.append(node('p', 'Next, copy the link or open a draft in your email app.', 'subtle'));
+  }
   finish();
+  send.onchange = () => {
+    form.querySelector('.primary').textContent = send.checked ? 'Send invitation' : 'Create invitation';
+  };
 }
 
 function openSettings(message = '') {
@@ -2061,6 +2093,22 @@ get('security-later').onclick = () => { dismissed = get('security-nudge').hidden
 
 let features = {};
 let mode;
+let invitation;
+function takeInvitation() {
+  if (!location.hash.startsWith('#invite=')) return;
+  const code = location.hash.slice('#invite='.length);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  return /^[a-zA-Z0-9_-]{43}$/.test(code) ? code : '';
+}
+function openInvitation(code) {
+  if (get('signin').hidden || get('signin').inert || get('email-form').inert || token || state) {
+    if (state) notice('Open your invitation link in a private window or after signing out.', true);
+    return;
+  }
+  invitation = code;
+  loginMode(code ? 'invite' : 'email');
+  if (!code) get('signin-error').textContent = 'This invitation link is incomplete. Ask the owner for a new link.';
+}
 const checkPassword = passwordPair(get('password'), get('password-confirm'));
 passwordPair(get('setup-password'), get('setup-confirm'));
 function visibleField(id, visible) {
@@ -2075,18 +2123,20 @@ function loginMode(next, email = '') {
   get('email-form').hidden = mode === 'token';
   get('use-email').hidden = mode === 'email';
   get('use-token').hidden = !features.scopedTokens || mode !== 'email';
-  get('use-invite').hidden = mode !== 'email';
+  if (mode !== 'invite') invitation = undefined;
+  get('signin-title').textContent = mode === 'invite' ? 'Join your team.' : 'Plan your social posts.';
+  get('join-guide').hidden = mode !== 'invite';
+  get('use-email').textContent = mode === 'invite' ? 'Back to sign in' : 'Use email';
   get('use-reset').hidden = !features.smtp || mode !== 'email';
   get('use-setup').hidden = !features.ownerSetup || mode !== 'email';
   get('use-passkey').hidden = !window.PublicKeyCredential?.parseRequestOptionsFromJSON || mode !== 'email';
   get('email-form').reset();
   get('signin-form').reset();
   get('email').value = email;
-  visibleField('invite-code', creating);
+  visibleField('reset-code', mode === 'reset');
   visibleField('password-confirm', creating);
   visibleField('password', mode !== 'forgot');
   visibleField('factor', false);
-  get('invite-code').labels[0].textContent = mode === 'reset' ? 'Email reset code' : 'Invitation code';
   get('password').labels[0].textContent = creating ? 'New password' : 'Password';
   get('password').autocomplete = creating ? 'new-password' : 'current-password';
   checkPassword();
@@ -2094,7 +2144,7 @@ function loginMode(next, email = '') {
     ({ invite: 'Join team', forgot: 'Request reset code', reset: 'Reset password' })[mode] || 'Sign in';
   get(mode === 'token' ? 'token' : 'email').focus();
 }
-for (const kind of ['token', 'email', 'invite']) get('use-' + kind).onclick = () => loginMode(kind);
+for (const kind of ['token', 'email']) get('use-' + kind).onclick = () => loginMode(kind);
 get('use-reset').onclick = () => loginMode('forgot', get('email').value);
 get('use-passkey').onclick = async () => {
   const parent = get('signin');
@@ -2119,7 +2169,7 @@ get('email-form').onsubmit = async event => {
     const action = ({ email: 'login', invite: 'join' })[mode] || mode;
     const result = await localApi('/auth/' + action, { email,
       password: get('password').disabled ? undefined : get('password').value,
-      code: get('invite-code').disabled ? undefined : get('invite-code').value,
+      code: mode === 'invite' ? invitation : mode === 'reset' ? get('reset-code').value : undefined,
       factor: get('factor').disabled ? undefined : get('factor').value });
     if (mode === 'forgot') {
       loginMode('reset', email);
@@ -2132,11 +2182,14 @@ get('email-form').onsubmit = async event => {
       get('signin-info').textContent = 'Enter your authenticator code or one unused recovery code.';
     } else {
       form.reset();
+      invitation = undefined;
       rememberSession(result);
       await signIn(token);
     }
   } catch (error) {
-    get('signin-error').textContent = mode === 'reset' && error.status === 401
+    get('signin-error').textContent = mode === 'invite' && error.status === 401
+      ? 'Check the invited email address. If the link expired or was already used, ask the owner for a new one.'
+      : mode === 'reset' && error.status === 401
       ? 'Check the email and reset code or request a new code.' : !get('factor').disabled && error.status === 401
         ? 'Check your password and enter a fresh code.' : error.message;
   } finally {
@@ -2181,11 +2234,18 @@ const setupForm = get('setup-form');
 const setupError = get('setup-error');
 
 async function checkSetup() {
+  const code = takeInvitation();
   try {
     features = await localApi('/setup/status');
     const { required } = features;
     if (token || state) return;
     if (!required) {
+      window.addEventListener('hashchange', () => {
+        const next = takeInvitation();
+        if (next !== undefined) openInvitation(next);
+      });
+      const incoming = takeInvitation() ?? code;
+      if (incoming !== undefined) return openInvitation(incoming);
       if (!mode && !get('email').value && !get('password').value) loginMode('email');
       const sessionId = sessionStorage.getItem('postbox-session');
       if (sessionId && !get('email-form').inert) await signIn({ sessionId });

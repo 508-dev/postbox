@@ -19,7 +19,7 @@ function selectedIdeaBrands(page) {
   return page.locator('.idea-choice input:checked').evaluateAll(checked => checked.map(input => input.value));
 }
 
-async function desk(t, { passkey, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
+async function desk(t, { mailer = null, passkey, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
   if (separate) config.brands[0].overview = false;
@@ -33,7 +33,7 @@ async function desk(t, { passkey, getBufferStatus, monitoring, reporter, unclaim
   const now = new Date('2030-06-03T17:00:00Z');
   if (!unclaimed) await seedDemo({ config, dbPath, databaseUrl, token, now });
   const admin = createAdmin({ dir, config });
-  const app = await createApp({ config, admin, getBufferStatus, authClock: Date.now, mailer: null, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
+  const app = await createApp({ config, admin, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -1222,12 +1222,32 @@ test('email sign-in and invited editors share only chosen brands', async t => {
   await page.check('#drawer-form input[value="tide"]');
   await capture('invite-editor');
   await submit();
-  const code = await page.getByLabel('One-time invitation code').inputValue();
+  await click('Copy invitation link');
+  await page.getByText('Invitation link copied.').waitFor();
+  const url = await page.evaluate(() => navigator.clipboard.readText());
+  assert.ok(url.startsWith(new URL(page.url()).origin + '/#invite='));
+  assert.ok(!url.includes(editor));
+  await page.getByRole('button', { name: 'Open email draft' }).waitFor();
+  await capture('invitation-link');
   await page.click('#close-drawer');
-  await page.click('#sign-out');
-  await page.click('#use-invite');
+  await Promise.all([page.waitForResponse('**/auth/logout'), page.click('#sign-out')]);
+  await page.reload();
+  await page.waitForSelector('#use-token');
+  assert.equal(await page.locator('#use-invite').count(), 0);
+  assert.doesNotMatch(await page.innerText('#signin'), /invitation|join team/i);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture('signin');
+  await page.goto(new URL('/#invite=invalid', url).href);
+  await page.getByText(/invitation link is incomplete/).waitFor();
+  assert.ok(await page.isHidden('#join-guide'));
+  await page.goto(url);
+  await page.waitForSelector('#join-guide');
+  assert.ok(!new URL(page.url()).hash);
+  assert.ok(await page.isHidden('#reset-code'));
   await page.fill('#email', editor);
-  await page.fill('#invite-code', code);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await capture('join-team');
+  await page.setViewportSize({ width: 1440, height: 1024 });
   await page.fill('#password', password);
   await page.fill('#password-confirm', password);
   await page.click('#email-form button');
@@ -1239,6 +1259,15 @@ test('email sign-in and invited editors share only chosen brands', async t => {
   assert.equal(await page.innerText('#identity'), 'Editor');
   await capture('editor-view');
   await Promise.all([page.waitForResponse('**/auth/logout'), page.click('#sign-out')]);
+  await page.goto(url);
+  await page.waitForSelector('#join-guide');
+  await page.fill('#email', editor);
+  await page.fill('#password', password);
+  await page.fill('#password-confirm', password);
+  await page.click('#email-form button');
+  await page.getByText(/link expired or was already used/).waitFor();
+  await click('Back to sign in');
+  assert.ok(await page.isHidden('#password-confirm'));
   await page.fill('#email', owner);
   await page.fill('#password', password);
   await page.click('#email-form button');
@@ -1248,6 +1277,47 @@ test('email sign-in and invited editors share only chosen brands', async t => {
   page.once('dialog', dialog => dialog.accept());
   await click('Revoke access');
   await page.getByText(editor).waitFor({ state: 'detached' });
+});
+
+test('an emailed invitation opens directly, keeps the code out of requests and leaves password recovery separate', async t => {
+  const mail = [];
+  const { page, capture } = await desk(t, { mailer: async (email, link, kind) => mail.push({ email, link, kind }) });
+  const editor = 'island@example.test';
+  const click = name => page.getByRole('button', { name, exact: true }).click();
+  await page.click('#settings');
+  await click('Team');
+  await click('Invite editor');
+  await page.fill('#invite-email', editor);
+  await page.check('#drawer-form input[value="fern"]');
+  await page.check('#invite-send-email');
+  await capture('invite-email');
+  await click('Send invitation');
+  await page.getByText('Invitation sent to ' + editor + '.').waitFor();
+  assert.equal(mail.length, 1);
+  const { link, kind } = mail[0];
+  assert.equal(kind, 'invite');
+  assert.ok(link.startsWith(new URL(page.url()).origin + '/#invite='));
+  await page.click('#close-drawer');
+  await Promise.all([page.waitForResponse('**/auth/logout'), page.click('#sign-out')]);
+  await click('Forgot password?');
+  await page.fill('#email', editor);
+  await click('Request reset code');
+  await page.waitForSelector('#reset-code');
+  await page.goto('about:blank');
+  let leaked = false;
+  const secret = link.split('=')[1];
+  page.on('request', req => { if (req.url().includes(secret) || req.headers().referer?.includes(secret)) leaked = true; });
+  await page.goto(link);
+  await page.waitForSelector('#join-guide');
+  assert.equal(new URL(page.url()).hash, '');
+  assert.ok(await page.isHidden('#reset-code'));
+  await page.fill('#email', editor);
+  await page.fill('#password', ownerPassword);
+  await page.fill('#password-confirm', ownerPassword);
+  await click('Join team');
+  await page.waitForSelector('#queue .card');
+  assert.equal(await page.innerText('#brand-filter'), 'Fern & Fold');
+  assert.equal(leaked, false);
 });
 
 test('owner adds a passkey, signs out and verifies with a resident credential', async t => {
