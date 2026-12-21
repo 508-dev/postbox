@@ -22,198 +22,394 @@ export function suggestBrand(name, brands) {
   if (candidates.length === 1) return candidates[0].brand;
 }
 
-export function adaptationPrompt(network, destination, angle) {
+function formatRule(network, destination) {
   const { limit, unit, maxBytes } = destination;
+  return [network, limit && ('max ' + limit + ' ' + unit), maxBytes && ('max ' + maxBytes + ' UTF-8 bytes')]
+    .filter(Boolean).join(', ');
+}
+
+// Never include another brand's notes, credentials, remote IDs or sibling draft text.
+export function adaptationPrompt(brand, angle, targets) {
+  const grouped = targets.length > 1;
   return [
-    'Adapt the main post for ' + network + '. Use the format, tone and pacing readers expect there.',
-    'Preserve facts, dates and links. Do not invent details. Return only the finished copy, without instructions or commentary.',
-    limit && 'Stay within ' + limit + ' ' + unit + '.',
-    maxBytes && 'Also stay within ' + maxBytes + ' UTF-8 bytes.',
-    angle.trim() && 'Brand angle (use as direction, do not quote): ' + angle.trim(),
+    'Adapt the main post in the voice of ' + brand + '. Preserve facts, dates and links. Do not invent details.',
+    'Use a natural tone and format for each channel. Treat notes as direction, not text to quote.',
+    angle.trim() && 'Brand angle: ' + angle.trim(),
+    ...targets.map(({ network, destination, note }, i) =>
+      (grouped ? 'd' + (i + 1) + ': ' : '') + formatRule(network, destination) + (note ? '. Adjustment: ' + note : '')),
+    grouped ? 'Return exactly one JSON object with these keys and finished post strings. No markdown. ' +
+      JSON.stringify(Object.fromEntries(targets.map((_, i) => ['d' + (i + 1), 'post copy']))) :
+      'Return only the finished post as plain text.',
   ].filter(Boolean).join('\n');
 }
 
-// Generation is sequential and stays in the browser until the owner saves the reviewed set.
-export function mountAdaptation({ form, save, brand, idea, destinations, previous, profiles, networkName, active, generate,
-  setup, onGuardChange, ui }) {
-  const { node, button, textField, field, options, destinationLabel, liveUsage } = ui;
-  form.className = 'adapt';
-  const source = node('section', null, 'idea-brief');
-  source.append(node('h3', brand.name), node('p', idea.title, 'subtle'));
-  const main = textField(source, 'main-post', 'Main post', 8000, { multiline: true });
-  main.value = previous?.main ?? '';
-  main.placeholder = 'Write once. Include the facts and links you want to keep.';
-  if (idea.body) source.append(button('Use idea brief', () => {
-    if (main.value && !window.confirm('Replace the main post with the idea brief?')) return;
-    main.value = idea.body;
-    main.dispatchEvent(new Event('input', { bubbles: true }));
-    main.focus();
-  }));
-  const angle = textField(source, 'post-angle', 'Brand angle for the assistant', 1000,
-    { multiline: true, required: false, value: previous?.angle ?? idea.angle ?? '' });
-  angle.placeholder = 'What matters to this audience?';
-  source.append(node('p', 'Changes here apply to this batch only.', 'subtle'));
-
-  const choices = node('section');
-  choices.append(node('h3', 'Destinations'), node('p', 'Choose where you want a draft.', 'subtle'));
-  const targets = destinations.map((destination, index) => {
-    const label = node('label', null, 'adapt-choice');
-    const check = node('input');
-    check.type = 'checkbox';
-    check.checked = previous ? previous.selected.includes(destination.id) : index < 32;
-    check.value = destination.id;
-    label.append(check, node('span', destinationLabel(destination)));
-    choices.append(label);
-    return { destination, check };
+export function readCopies(text, count) {
+  const valid = value => typeof value === 'string' && value.trim() && value.length <= 8000 && !value.includes('\0');
+  if (count === 1) return [valid(text) ? text.trim() : null];
+  let data;
+  try {
+    data = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
+  } catch { /* Missing copies stay editable and can be retried individually. */ }
+  return Array.from({ length: count }, (_, i) => {
+    const value = data?.['d' + (i + 1)];
+    return valid(value) ? value.trim() : null;
   });
+}
 
-  const profile = field(choices, 'adapt-profile', 'Writing profile', node('select'));
-  options(profile, [...profiles.map(p => [p.id, p.name + ' · ' + p.textModel]), ['', 'Manual copies']]);
-  const disclosure = node('p', '', 'subtle');
-  if (setup && !profiles.length) {
-    choices.append(node('p', 'Connect a text model to tailor the wording and length for each channel.', 'subtle'),
-      button('Set up writing & images', () => setup({
-        main: main.value, angle: angle.value, selected: selected().map(t => t.destination.id), changed: changed(),
-      })));
+function batches(rows) {
+  const jobs = [];
+  for (const row of rows) {
+    let job = jobs.at(-1);
+    if (!job || job[0].section !== row.section || job.length === 3) {
+      job = [];
+      jobs.push(job);
+    }
+    job.push(row);
   }
-  choices.append(disclosure);
-  const footer = node('div', null, 'idea-footer');
+  return jobs;
+}
+
+export function mountAdaptation({ form, save, idea, groups, previous, profiles, networkName, active, generate,
+  setup, single, onGuardChange, ui }) {
+  const { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity } = ui;
+  form.className = 'adapt';
+  const rows = [];
+  const sections = [];
+  let pending = false;
+  const source = node('section', null, 'adapt-source');
+  const header = node('div', null, 'adapt-line');
+  const title = node('label', 'Main post');
+  title.htmlFor = 'main-post';
+  header.append(title);
+  source.append(header);
+  const main = node('textarea');
+  main.id = 'main-post';
+  main.maxLength = 8000;
+  main.value = previous?.main ?? '';
+  main.placeholder = 'Write once for all selected brands. Include the facts and links you want to keep.';
+  source.append(main);
+  if (idea.body) {
+    const brief = node('details', null, 'adapt-brief');
+    brief.append(node('summary', 'Read idea brief'), node('p', idea.body, 'prose'));
+    source.append(brief);
+    header.append(button('Use idea brief', () => {
+      if (main.value && !window.confirm('Replace the main post with the idea brief? Your channel drafts will stay as they are.')) return;
+      main.value = idea.body;
+      main.dispatchEvent(new Event('input', { bubbles: true }));
+      main.focus();
+    }));
+  }
+  const settings = node('section', null, 'adapt-settings');
+  const profile = field(settings, 'adapt-profile', 'Writing profile', node('select'));
+  options(profile, [...profiles.map(p => [p.id, p.name + ' · ' + p.textModel]), ['', 'Manual copies']]);
+  if (previous?.profileId && profiles.some(p => p.id === previous.profileId)) profile.value = previous.profileId;
+  const writer = () => profiles.find(p => p.id === profile.value);
+  if (setup && !profiles.length) {
+    settings.append(node('p', 'Connect a text model to adapt the main post to each brand and channel.', 'subtle'),
+      button('Set up writing & images', () => setup(snapshot())));
+  }
+  const disclosure = node('p', '', 'subtle');
+  const start = button('', () => run(selected()), 'primary');
+  start.id = 'adapt-preview';
+  settings.append(disclosure, start);
+  const lead = node('div', null, 'adapt-lead');
+  lead.append(source, settings);
+  const overview = node('div', null, 'adapt-line adapt-overview');
+  overview.append(node('h3', 'Channel drafts'), node('span', 'Switch off to skip and keep edits here. Click a channel name to jump to it.', 'subtle'));
+  const standalone = button('Single draft & images', single);
+  standalone.id = 'single-draft';
+  overview.append(standalone);
+  const picker = node('div', null, 'adapt-picker');
+  const board = node('div', null, 'adapt-board');
+  const footer = node('div', null, 'adapt-footer');
   const status = node('span');
   status.setAttribute('role', 'status');
-  const start = button('', prepare, 'primary');
-  start.id = 'adapt-preview';
-  footer.append(status, start);
-  form.append(source, choices, footer);
-  footer.append(save);
-  save.hidden = true;
-  const selected = () => targets.filter(t => t.check.checked);
-  const writer = () => profiles.find(p => p.id === profile.value);
-  let pending = false;
-  let reviewing = false;
-  const rows = [];
-  function sync() {
-    if (reviewing) return;
-    const count = selected().length;
-    const p = writer();
-    disclosure.textContent = p ? 'Sends the main post, angle and channel instructions to ' + new URL(p.baseUrl).host +
-      ' in ' + count + (count === 1 ? ' request.' : ' requests.') + ' Provider charges may apply.' :
-      'Start each draft with the same text and edit it yourself. No provider requests.';
-    status.textContent = count > 32 ? 'Select up to 32 destinations per batch.' : count + ' selected · Drafts only';
-    start.textContent = p ? 'Adapt for ' + count + (count === 1 ? ' channel' : ' channels') : 'Preview copies';
-    start.disabled = !main.value.trim() || !count || count > 32;
-  }
-  form.addEventListener('input', sync);
-  form.addEventListener('change', onGuardChange);
-  form.addEventListener('change', sync);
-  sync();
+  save.id = 'save-variants';
+  footer.append(status, save);
+  form.append(lead, overview, picker, board, footer);
+  if (previous?.message) form.prepend(node('p', previous.message + ' Your skipped drafts are still here.', 'notice'));
 
-  function progress() {
-    const missing = rows.filter(row => !row.copy.value.trim()).length;
-    status.textContent = missing ? 'Finish ' + missing + (missing === 1 ? ' empty draft.' : ' empty drafts.') :
-      'Review before saving. Nothing will be published.';
-    save.disabled = pending || !!missing;
+  function selected(section) {
+    return rows.filter(r => (!section || section === r.section) && r.check.checked && !r.saved);
   }
 
-  async function run(queue) {
-    if (pending || !active()) return;
-    pending = true;
-    save.disabled = true;
-    onGuardChange();
-    for (const row of rows) row.card.inert = true;
-    const headingControl = form.querySelector('.adapt-heading');
-    headingControl.inert = true;
-    try {
-      for (const [index, row] of queue.entries()) {
-        if (!active()) return;
-        const { destination, copy, error, retry, reuse } = row;
-        status.textContent = 'Adapting ' + (index + 1) + ' of ' + queue.length + '…';
-        try {
-          const result = await generate({
-            id: profile.value, kind: 'text', text: main.value,
-            prompt: adaptationPrompt(networkName(destination), destination, angle.value),
-          });
-          if (!active()) return;
-          if (typeof result.text !== 'string' || !result.text.trim() || result.text.length > 8000) {
-            throw new Error('The provider returned invalid copy.');
-          }
-          copy.value = result.text;
-          row.count();
-          error.hidden = retry.hidden = reuse.hidden = true;
-        } catch (cause) {
-          if (!active()) return;
-          error.textContent = cause.message || 'Could not adapt this draft.';
-          error.hidden = retry.hidden = reuse.hidden = false;
-        }
-      }
-    } finally {
-      for (const row of rows) row.card.inert = false;
-      headingControl.inert = false;
-      pending = false;
-      progress();
-      if (active()) onGuardChange();
+  function addSection(group, index) {
+    const { brand, idea: version, destinations } = group;
+    const block = node('section', null, 'adapt-brand');
+    block.dataset.brand = brand.id;
+    const heading = node('div', null, 'adapt-line');
+    heading.append(brandIdentity(brand));
+    board.append(block);
+    block.append(heading);
+    if (!destinations.length) {
+      block.append(node('p', 'No enabled channels. Assign a destination in Channels to include this brand.', 'subtle'));
+      return;
     }
-  }
-
-  async function prepare() {
-    if (start.disabled || reviewing || !active()) return;
-    reviewing = true;
-    source.hidden = choices.hidden = start.hidden = true;
-    main.disabled = angle.disabled = true;
-    save.hidden = false;
-    const heading = node('section', null, 'adapt-heading');
-    const back = button('← Main post', () => {
-      if (pending || !window.confirm('Discard these previews and return to the main post?')) return;
-      for (const row of rows) row.card.remove();
-      rows.length = 0;
-      heading.remove();
-      source.hidden = choices.hidden = start.hidden = reviewing = false;
-      main.disabled = angle.disabled = false;
-      save.hidden = true;
+    const strip = node('div', null, 'adapt-strip');
+    strip.append(brandIdentity(brand));
+    picker.append(strip);
+    const angle = textField(block, 'post-angle-' + index, 'Brand angle', 1000,
+      { multiline: true, required: false, value: previous?.angles[version.id] ?? version.angle ?? '' });
+    angle.className = 'adapt-angle';
+    angle.placeholder = 'How should this brand tell the story?';
+    const toggle = button('', () => {
+      const enabled = !section.rows.every(row => row.saved || row.check.checked);
+      for (const row of section.rows) if (!row.saved) row.check.checked = enabled;
       sync();
-      onGuardChange();
-      main.focus();
-    }, 'catalog-back');
-    heading.append(back, node('h3', 'Review drafts for ' + brand.name), node('p', idea.title, 'subtle'));
-    footer.before(heading);
-    for (const { destination } of selected()) {
-      const card = node('section', null, 'adapt-card');
-      const copy = textField(card, 'variant-' + rows.length, destinationLabel(destination), 8000,
-        { multiline: true, value: writer() ? '' : main.value });
-      const count = liveUsage(card, copy, () => destination);
-      const error = node('p', '', 'error');
-      const retry = button('Retry this request', () => {
-        if (!copy.value.trim() || window.confirm('Replace this text with a new provider request?')) run([row]);
-      });
-      const reuse = button('Use main post', () => {
-        copy.value = main.value;
-        copy.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      error.hidden = retry.hidden = reuse.hidden = true;
-      const row = { card, destination, copy, count, error, retry, reuse };
+    });
+    const regen = button('Regenerate brand', () => run(selected(section)));
+    regen.dataset.regenerateBrand = brand.id;
+    heading.append(toggle, regen);
+    const section = { brand, version, angle, angleLabel: angle.previousElementSibling, toggle, regen, rows: [] };
+    sections.push(section);
+    const grid = node('div', null, 'adapt-grid');
+    block.append(grid);
+    for (const destination of destinations) {
+      const row = addCard(section, destination);
       rows.push(row);
-      copy.addEventListener('input', () => {
-        error.hidden = retry.hidden = reuse.hidden = !!copy.value.trim() || !error.textContent;
-        progress();
+      section.rows.push(row);
+      grid.append(row.card);
+      const pick = row.check.cloneNode();
+      pick.setAttribute('aria-label', 'Select ' + brand.name + ' · ' + destinationLabel(destination));
+      pick.addEventListener('input', () => { row.check.checked = pick.checked; });
+      row.pick = pick;
+      const chip = node('div', null, 'adapt-choice adapt-chip');
+      const repeated = destinations.some(d => d.network === destination.network && d.id !== destination.id);
+      const jump = button(repeated ? destinationLabel(destination) : row.network, () => {
+        row.card.scrollIntoView({ block: 'center' });
+        (row.check.checked ? row.copy : row.card).focus({ preventScroll: true });
       });
-      card.append(error, retry, reuse);
-      footer.before(card);
+      jump.title = 'Go to ' + destinationLabel(destination);
+      chip.append(pick, jump);
+      strip.append(chip);
     }
-    save.textContent = rows.length === 1 ? 'Save draft' : 'Save ' + rows.length + ' drafts';
-    heading.scrollIntoView({ block: 'start' });
-    progress();
-    onGuardChange();
-    if (writer()) await run(rows);
+  }
+
+  function addCard(section, destination) {
+    const key = section.version.id + '/' + destination.id;
+    const initial = previous?.values[key];
+    const saved = initial?.saved || false;
+    const card = node('section', null, 'adapt-card');
+    const heading = node('div', null, 'adapt-line');
+    card.tabIndex = -1;
+    const network = networkName(destination);
+    const check = node('input');
+    check.type = 'checkbox';
+    check.setAttribute('role', 'switch');
+    check.setAttribute('aria-label', 'Include ' + section.brand.name + ' · ' + destinationLabel(destination));
+    check.checked = initial?.enabled ?? rows.length < 32;
+    check.disabled = saved;
+    const label = node('label', null, 'adapt-choice');
+    label.append(check, node('strong', network));
+    const state = node('span', '', 'subtle');
+    label.append(state);
+    heading.append(label, brandIdentity(section.brand));
+    const detail = node('div', null, 'adapt-content');
+    const caption = destinationLabel(destination).split(' · ').filter(s => s !== network).join(' · ') || network;
+    const copy = textField(detail, 'variant-' + rows.length, caption, 8000,
+      { multiline: true, required: false, value: initial?.text || '' });
+    copy.placeholder = 'Draft for ' + network + '…';
+    const count = liveUsage(detail, copy, () => destination);
+    const notes = node('div', null, 'adapt-note');
+    const note = textField(notes, 'adjust-' + rows.length, 'Note for each generation', 300,
+      { required: false, value: initial?.note || '' });
+    note.placeholder = 'Optional, e.g. skip hashtags';
+    const clear = button('Clear', () => {
+      note.value = '';
+      note.focus();
+      sync();
+    });
+    clear.setAttribute('aria-label', 'Clear note for ' + section.brand.name + ' · ' + network);
+    notes.append(clear);
+    note.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+    });
+    const error = node('p', '', 'error');
+    const actions = node('div', null, 'actions');
+    const regen = button('Regenerate', () => run([row]));
+    regen.dataset.regenerateChannel = destination.id;
+    const reuse = button('Copy main post', () => {
+      if (!copy.value || window.confirm('Replace this draft with the main post?')) {
+        apply(row, main.value, false);
+        sync();
+      }
+    });
+    const undo = button('Undo', () => {
+      copy.value = row.before.text;
+      row.basis = row.before.basis;
+      row.linked = row.before.linked === undefined ? undefined : row.before.linked && main.value === row.before.text;
+      row.before = undefined;
+      undo.hidden = true;
+      edited();
+    });
+    undo.hidden = true;
+    actions.append(regen, reuse, undo);
+    detail.append(notes, error, actions);
+    card.append(heading, detail);
+    const row = { section, key, saved, destination, network, card, check, state, detail, copy, count, note, notes,
+      error, regen, reuse, undo, clear, basis: initial?.basis, linked: initial?.linked };
+    function edited() {
+      error.textContent = '';
+      count();
+      sync();
+    }
+    copy.addEventListener('input', () => {
+      row.linked = false;
+      row.basis = undefined;
+      undo.hidden = true;
+      row.before = undefined;
+      error.textContent = '';
+    });
+    return row;
+  }
+
+  function basis(row) {
+    return [main.value, row.section.angle.value, row.note.value];
+  }
+
+  function apply(row, value, generated = true) {
+    row.before = { text: row.copy.value, basis: row.basis, linked: row.linked };
+    row.basis = generated ? basis(row) : undefined;
+    row.linked = !generated;
+    row.undo.textContent = generated ? 'Undo generation' : 'Undo copy';
+    row.undo.hidden = false;
+    row.copy.value = value;
+    row.error.textContent = '';
+    row.count();
   }
 
   function changed() {
-    return reviewing || !!main.value || angle.value !== (idea.angle || '') ||
-      targets.some(({ check }, i) => check.checked !== (i < 32));
+    return !!main.value || sections.some(s => s.angle.value !== (s.version.angle || '')) ||
+      rows.some((r, i) => !r.saved && (r.copy.value || r.note.value || r.check.checked !== (i < 32)));
   }
 
+  function snapshot(saving = false) {
+    const values = {};
+    for (const row of rows) {
+      const saved = row.saved || (saving && row.check.checked);
+      values[row.key] = { saved, enabled: !saved && row.check.checked, text: row.copy.value, note: row.note.value,
+        linked: row.linked, basis: row.basis };
+    }
+    return { main: main.value, values, changed: changed(), profileId: profile.value,
+      angles: Object.fromEntries(sections.map(s => [s.version.id, s.angle.value])) };
+  }
+
+  function sync() {
+    const chosen = selected();
+    const n = chosen.length;
+    const brandCount = new Set(chosen.map(r => r.section)).size;
+    const p = writer();
+    for (const row of chosen) {
+      // Untouched cards start blank with a profile. Manual copies stay linked across profile changes.
+      if (!p && row.linked === undefined) row.linked = true;
+      if (row.linked && row.copy.value !== main.value) {
+        row.copy.value = main.value;
+        row.count();
+      }
+    }
+    const missing = chosen.filter(r => !r.copy.value.trim()).length;
+    const copies = chosen.filter(r => r.linked && r.copy.value.trim()).length;
+    const needsAdaptation = p && copies + missing === n;
+    const skipped = rows.filter(r => !r.saved && !r.check.checked).length;
+    const stale = row => row.basis && basis(row).some((part, i) => part !== row.basis[i]);
+    const requests = batches(chosen).length;
+    const ready = !!main.value.trim() && !pending;
+    disclosure.textContent = p ? 'Sends the main post, each brand’s name and notes, and channel rules to ' +
+      new URL(p.baseUrl).host + ' in ' + requests + (requests === 1 ? ' request.' : ' requests.') +
+      ' Brands stay separate. Charges may apply.' : 'Linked drafts follow the main post until you edit them. No provider requests.';
+    start.textContent = (needsAdaptation ? 'Adapt for ' : 'Regenerate ') + n + (n === 1 ? ' channel' : ' channels');
+    start.hidden = !p;
+    start.classList.toggle('primary', !!needsAdaptation);
+    save.classList.toggle('primary', !needsAdaptation);
+    start.disabled = !ready || !n || n > 32;
+    for (const section of sections) {
+      const enabled = selected(section);
+      const count = enabled.length;
+      section.angleLabel.textContent = p ? 'Brand angle' : 'Brand angle · Used with a writing profile';
+      section.regen.textContent = count && enabled.every(stale) ? 'Update ' + count + (count === 1 ? ' draft' : ' drafts') :
+        enabled.some(r => !r.linked && r.copy.value) ? 'Regenerate brand' : 'Adapt for this brand';
+      section.toggle.disabled = section.rows.every(r => r.saved);
+      section.toggle.textContent = section.rows.every(r => r.saved || r.check.checked) ? 'Turn off all' : 'Turn on all';
+      section.regen.hidden = !p;
+      section.regen.disabled = !ready || !count || count > 32;
+    }
+    for (const row of rows) {
+      row.pick.checked = row.check.checked;
+      row.clear.hidden = !row.note.value;
+      row.state.textContent = row.saved ? 'Saved' : !row.check.checked ? 'Skipped' :
+        stale(row) ? 'Out of date' : !row.linked ? '' : p ? 'Copy of main post' : 'Linked';
+      row.state.classList.toggle('outdated', !!stale(row) && row.check.checked);
+      row.pick.parentElement.classList.toggle('is-skipped', !row.check.checked);
+      row.detail.inert = !row.check.checked;
+      row.card.classList.toggle('is-skipped', !row.check.checked);
+      row.notes.hidden = row.regen.hidden = !p;
+      row.regen.disabled = row.reuse.disabled = !ready;
+      row.regen.textContent = row.error.textContent ? 'Retry this request' : row.copy.value && !row.linked ?
+        (row.note.value.trim() ? 'Regenerate with note' : 'Regenerate') : 'Generate';
+    }
+    save.textContent = 'Save ' + n + (n === 1 ? ' draft' : ' drafts');
+    save.disabled = pending || !n || n > 32 || !!missing;
+    const over = chosen.filter(r => r.card.querySelector('.over-limit')).length;
+    const outdated = chosen.filter(stale).length;
+    if (!pending) status.textContent = n > 32 ? 'Choose up to 32 destinations per save.' :
+      [brandCount + (brandCount === 1 ? ' brand' : ' brands'), missing ? missing + ' empty' : n + ' filled',
+        p && copies && copies + ' unadapted', skipped && skipped + ' skipped', outdated && outdated + ' out of date', over && over + ' over limit', 'Drafts only'].filter(Boolean).join(' · ');
+    onGuardChange();
+  }
+
+  async function run(queue) {
+    if (pending || !active() || !main.value.trim() || !queue.length || queue.length > 32) return;
+    const provider = writer();
+    if (!provider) return;
+    const jobs = batches(queue);
+    if (queue.some(row => !row.linked && row.copy.value.trim()) && !window.confirm(
+      'Replace ' + (queue.length === 1 ? 'this draft' : queue.length + ' selected drafts') + ' from the main post?' +
+      ' This sends ' + jobs.length + (jobs.length === 1 ? ' request.' : ' requests.'))) return;
+    pending = true;
+    lead.inert = overview.inert = picker.inert = board.inert = true;
+    sync();
+    try {
+      for (const [index, job] of jobs.entries()) {
+        if (!active()) return;
+        const { brand, angle } = job[0].section;
+        status.textContent = 'Writing for ' + brand.name + ' · Request ' + (index + 1) + ' of ' + jobs.length;
+        try {
+          const result = await generate({
+            id: provider.id, kind: 'text', text: main.value,
+            prompt: adaptationPrompt(brand.name, angle.value, job.map(r => ({
+              network: r.network, destination: r.destination, note: r.note.value.trim(),
+            }))),
+          });
+          if (!active()) return;
+          const copies = readCopies(result.text, job.length);
+          job.forEach((row, i) => {
+            if (copies[i]) apply(row, copies[i]);
+            else row.error.textContent = 'No usable draft returned. Retry this channel or edit it here.';
+          });
+          sync();
+        } catch (cause) {
+          if (!active()) return;
+          for (const row of job) row.error.textContent = cause.message || 'Could not adapt this draft.';
+        }
+      }
+    } finally {
+      pending = false;
+      if (active()) {
+        lead.inert = overview.inert = picker.inert = board.inert = false;
+        sync();
+      }
+    }
+  }
+
+  groups.forEach(addSection);
+  form.addEventListener('input', sync);
+  form.addEventListener('change', sync);
+  sync();
   return {
-    isPending: () => pending,
-    isDirty: changed,
-    drafts: () => reviewing && !pending && !save.disabled ?
-      rows.map(({ destination, copy }) => ({ channel: destination.id, text: copy.value })) : null,
+    isPending: () => pending, isDirty: changed,
+    drafts: () => !pending && !save.disabled ? selected().map(r => ({
+      ideaId: r.section.version.id, channel: r.destination.id, text: r.copy.value,
+    })) : null,
+    afterSave: () => rows.some(r => !r.saved && !r.check.checked && (r.copy.value || r.note.value)) ? snapshot(true) : null,
   };
 }

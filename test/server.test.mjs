@@ -797,3 +797,29 @@ test('saving reviewed variants is owner only, atomic and keeps every result in d
   assert.deepEqual(drafts.map(d => [d.status, d.text]), [['draft', first.text], ['draft', 'A longer note']]);
   assert.equal((await api('state')).activity.length, 2);
 });
+
+test('draft batches span only sibling versions and validate destinations per brand', async t => {
+  const { api, idea } = await fixture(t);
+  const { ideas: [a, b] } = await api('ideas', {
+    body: { title: 'Open studios', variants: [{brandId: 'tide'}, {brandId: 'fern'}] }, status: 201,
+  });
+  const first = { channel: 'linkedin', text: 'A day by the sea' };
+  const second = { ...first, ideaId: b.id, text: 'Meet the artists' };
+  const unrelated = await idea();
+  const other = await idea();
+  const batch = (root, last, status) => api('draft-batch', {
+    body: { ideaId: root.id, drafts: [first, last] }, status,
+  });
+  await batch(a, { ...second, ideaId: unrelated.id }, 404);
+  await batch(unrelated, { ...second, ideaId: other.id }, 404);
+  await batch(a, { ...second, channel: 'missing' }, 400);
+  await batch(a, { ...second, ideaId: a.id }, 400);
+  const before = await api('state');
+  assert.deepEqual(before.drafts, []);
+  assert.deepEqual(before.activity, []);
+  const { drafts } = await batch(a, second, 201);
+  assert.deepEqual(drafts.map(d => [d.ideaId, d.brandId, d.status]), [[a.id, 'tide', 'draft'], [b.id, 'fern', 'draft']]);
+  assert.deepEqual((await api('state', { role: 'editor' })).drafts.map(d => d.text), [first.text]);
+  const onlySibling = await api('draft-batch', { body: { ideaId: a.id, drafts: [second] }, status: 201 });
+  assert.equal(onlySibling.drafts[0].brandId, 'fern');
+});

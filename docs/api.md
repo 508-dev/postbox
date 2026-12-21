@@ -87,7 +87,7 @@ For a single brand, `POST /api/v1/ideas` requires a title (160 characters maximu
 
 `POST /api/v1/drafts` accepts `{"ideaId":"…","channel":"threads","text":"…"}` and returns `{draft}` (201). Use a destination ID from the idea brand's `channels` in state. Built-ins retain `instagram`, `threads`, `facebook_page`, `linkedin`, `facebook_group`, `reddit`, and `email`. Multiple independent variants are allowed. Only external idea intake deduplicates by key. Check state before repeating draft creation after a lost response.
 
-Local owners can save reviewed copies in one transaction with `POST /api/v1/draft-batch` and `{"ideaId":"…","drafts":[{"channel":"…","text":"…"}]}`. Supply 1–32 distinct active destination IDs for the same brand, up to 8,000 characters per draft and 1 MiB total. Returns `{drafts}` (201). An invalid entry rolls back the batch. This creates drafts only. Check state before repeating an unconfirmed save.
+Local owners can save reviewed copies in one transaction with `POST /api/v1/draft-batch` and `{"ideaId":"…","drafts":[{"channel":"…","text":"…"}]}`. Supply 1–32 entries, up to 8,000 characters per draft and 1 MiB total. Each entry defaults to the top-level idea. Set an entry’s optional `ideaId` to another accessible version with the same nonempty `groupId` to include that brand. Each destination must be active for its version and appear only once per version. The same network can appear across brands. Returns `{drafts}` (201). An invalid entry rolls back the batch. This creates drafts only. Check state before repeating an unconfirmed save.
 
 ## Manage destinations
 
