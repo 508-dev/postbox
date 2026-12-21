@@ -20,6 +20,7 @@ const staticFiles = new Map([
   ['/postbox.svg', ['postbox.svg', 'image/svg+xml; charset=utf-8']],
   ['/health.js', ['health.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/adapt.js', ['adapt.js', 'text/javascript; charset=utf-8']],
   ['/assistant.js', ['assistant.js', 'text/javascript; charset=utf-8']],
   ['/assistant.css', ['assistant.css', 'text/css; charset=utf-8']],
   ['/calendar.js', ['calendar.js', 'text/javascript; charset=utf-8']],
@@ -366,22 +367,33 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     });
   }
 
-  function createDraft(user, body) {
+  function createDraft(user, body, batch = false) {
+    const entries = batch ? body.drafts : [body];
+    if (!Array.isArray(entries) || !entries.length || entries.length > 32 ||
+        entries.some(entry => typeof entry?.channel !== 'string') ||
+        new Set(entries.map(entry => entry.channel)).size !== entries.length) {
+      invalid('Choose 1 to 32 distinct destinations.');
+    }
     return db.transaction(async () => {
       const idea = await sql('SELECT * FROM ideas WHERE id = ?').get(string(body.ideaId, 'ideaId', 100));
       if (!idea) missing();
       brandFor(user, idea.brandId);
       const at = now();
       if (expired(idea, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
-      const channel = (await catalog.channels(idea.brandId)).find(channel => channel.id === body.channel);
-      if (!channel || channel.archived) invalid('Invalid or archived channel.');
-      const text = string(body.text, 'text', 8000);
-      const imageUrl = validateImageUrl(channel, body.imageUrl);
-      const id = randomUUID();
-      await sql(`INSERT INTO drafts (id, ideaId, channel, text, imageUrl, status, version, updatedAt)
-        VALUES (?, ?, ?, ?, ?, 'draft', 1, ?)`).run(id, idea.id, body.channel, text, imageUrl, at);
-      await log(id, 'create', user.name, at);
-      return { draft: await viewDraft(await getDraft(id), user, at) };
+      const channels = await catalog.channels(idea.brandId);
+      const drafts = [];
+      for (const entry of entries) {
+        const channel = channels.find(channel => channel.id === entry.channel);
+        if (!channel || channel.archived) invalid('Invalid or archived channel.');
+        const text = string(entry.text, 'text', 8000);
+        const imageUrl = validateImageUrl(channel, entry.imageUrl);
+        const id = randomUUID();
+        await sql(`INSERT INTO drafts (id, ideaId, channel, text, imageUrl, status, version, updatedAt)
+          VALUES (?, ?, ?, ?, ?, 'draft', 1, ?)`).run(id, idea.id, entry.channel, text, imageUrl, at);
+        await log(id, 'create', user.name, at);
+        drafts.push(await viewDraft(await getDraft(id), user, at));
+      }
+      return batch ? { drafts } : { draft: drafts[0] };
     });
   }
 
@@ -718,8 +730,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       response.statusCode = result.duplicate ? 200 : 201;
       return result;
     }
-    if (path === '/api/v1/drafts') {
-      const result = await createDraft(user, await readAuthorized());
+    if (path === '/api/v1/drafts' || path === '/api/v1/draft-batch') {
+      const batch = path === '/api/v1/draft-batch';
+      if (batch && user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only the owner can save a batch.');
+      const result = await createDraft(user, await readAuthorized(batch ? 1024 * 1024 : undefined), batch);
       operations?.milestone('draft_created');
       response.statusCode = 201;
       return result;

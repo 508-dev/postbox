@@ -340,3 +340,27 @@ input[aria-invalid=true] { border-color: #aa452a; }
   .idea-footer { padding: .8rem 0 max(.8rem, env(safe-area-inset-bottom)); }
   .idea-footer button { padding-inline: .8rem; }
 }
+
+.match-hint { color: #206445; font-size: .8rem; font-weight: 650; }
+.adapt-intro { border-block: 1px solid var(--line); padding-block: 1rem; margin-top: 1rem; }
+.adapt-intro .subtle { margin-bottom: 0; }
+#drawer .adapt { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem 2.5rem; }
+.adapt #main-post { min-height: 14rem; line-height: 1.6; }
+.adapt #post-angle { min-height: 6rem; }
+.adapt-choice { display: flex; align-items: center; gap: .75rem; padding: .85rem; margin-bottom: .55rem;
+  border: 1px solid var(--line); border-radius: .65rem; cursor: pointer; overflow-wrap: anywhere; }
+.adapt-choice:has(:checked) { background: var(--paper); }
+.adapt-choice input { flex: none; width: 1.2rem; height: 1.2rem; accent-color: var(--accent); }
+.adapt #adapt-profile { margin: .5rem 0; }
+.adapt-heading { grid-column: 1/-1; }
+.adapt-heading h3 { margin-top: 1rem; }
+.adapt-card label { display: block; margin-bottom: .7rem; overflow-wrap: anywhere; }
+.adapt-card textarea { min-height: 12rem; line-height: 1.55; }
+.adapt-card button { margin-right: .5rem; }
+.adapt .idea-footer { flex-wrap: wrap; }
+@media (max-width: 800px) {
+  #drawer .adapt { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .adapt #main-post { min-height: 9rem; }
+  .adapt .idea-footer { gap: .5rem; }
+  .adapt .idea-footer span { font-size: .85rem; }
+}
