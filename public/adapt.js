@@ -70,7 +70,7 @@ function batches(rows) {
 }
 
 export function mountAdaptation({ form, save, idea, groups, previous, profiles, networkName, active, generate,
-  setup, single, onGuardChange, ui }) {
+  setup, single, workspace, onGuardChange, ui }) {
   const { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity } = ui;
   form.className = 'adapt';
   const rows = [];
@@ -100,7 +100,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     }));
   }
   const settings = node('section', null, 'adapt-settings');
-  const profile = field(settings, 'adapt-profile', 'Writing profile', node('select'));
+  const profile = field(settings, 'adapt-profile', workspace ? 'Local writing profile' : 'Writing profile', node('select'));
+  if (workspace) settings.append(node('p', profiles.length ?
+    'Generation uses this instance’s profile. Drafts save to ' + workspace + '.' :
+    'Drafts save to ' + workspace + '. Add a writing profile in your local workspace for automatic adaptation.', 'subtle'));
   options(profile, [...profiles.map(p => [p.id, p.name + ' · ' + p.textModel]), ['', 'Manual copies']]);
   // Preserve an explicit manual selection on partial save. Setup can select the newly added profile.
   if (previous?.profileId !== undefined) {
@@ -119,7 +122,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   lead.append(source, settings);
   const overview = node('div', null, 'adapt-line adapt-overview');
   overview.append(node('h3', 'Channel drafts'), node('span', 'Switch off to skip and keep edits here. Click a channel name to jump to it.', 'subtle'));
-  const standalone = button('Single draft & images', single);
+  const standalone = button(workspace ? 'Single draft' : 'Single draft & images', single);
   standalone.id = 'single-draft';
   overview.append(standalone);
   const picker = node('div', null, 'adapt-picker');
@@ -128,7 +131,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   const status = node('span');
   status.setAttribute('role', 'status');
   save.id = 'save-variants';
-  footer.append(status, save);
+  const summary = node('div');
+  if (workspace) summary.append(node('strong', 'Save to ' + workspace, 'adapt-workspace'));
+  summary.append(status);
+  footer.append(summary, save);
   form.append(lead, overview, picker, board, footer);
   if (previous?.message) form.prepend(node('p', previous.message + ' Your skipped drafts are still here.', 'notice'));
 
@@ -405,12 +411,47 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     }
   }
 
+  function showRecovery(message) {
+    const recovery = node('section', null, 'adapt adapt-recovery');
+    const summary = node('p', message + ' ' + workspace +
+      ' no longer supports batch saves. Copy your skipped drafts and notes before closing.', 'notice');
+    summary.setAttribute('role', 'status');
+    recovery.append(summary);
+    const grid = node('div', null, 'adapt-grid');
+    function showText(parent, label, value) {
+      if (!value) return;
+      const caption = node('label', label);
+      const text = node('textarea');
+      text.readOnly = true;
+      text.value = value;
+      caption.append(text);
+      parent.append(caption);
+    }
+    for (const row of rows) {
+      const card = node('section', null, 'adapt-card');
+      const saved = row.saved || row.check.checked;
+      card.append(brandIdentity(row.section.brand), node('h3', destinationLabel(row.destination)),
+        node('strong', saved ? 'Saved' : 'Skipped'));
+      showText(card, 'Draft copy', row.copy.value);
+      if (!saved) {
+        showText(card, 'Generation note', row.note.value);
+        showText(card, 'Brand angle', row.section.angle.value);
+      }
+      grid.append(card);
+    }
+    recovery.append(grid);
+    showText(recovery, 'Main post', main.value);
+    form.replaceWith(recovery);
+    summary.tabIndex = -1;
+    summary.focus();
+  }
+
   groups.forEach(addSection);
   form.addEventListener('input', sync);
   form.addEventListener('change', sync);
   sync();
   return {
-    isPending: () => pending, isDirty: changed,
+    isPending: () => pending, isDirty: changed, showRecovery,
     drafts: () => !pending && !save.disabled ? selected().map(r => ({
       ideaId: r.section.version.id, channel: r.destination.id, text: r.copy.value,
     })) : null,

@@ -154,6 +154,29 @@ If the source moved to a new hostname, unlink its old address before connecting 
 
 The receiving server supports up to eight distinct connections. Use a public HTTPS DNS name with no path, credentials, query or fragment. All resolved addresses must be public. Redirects, local hosts and private networks are refused. A proxy requiring interactive sign-in ahead of the API will block pairing. No environment changes or restarts are needed to pair.
 
+### Cloudflare Access in front of the granting server
+
+Create a [dedicated service token](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/) per receiving instance. Attach a **Service Auth** policy matching only that token to the granting Postbox application. Keep existing human login policies. No public API bypass is needed.
+
+On the receiving server, put `workspace-access.json` beside `config.json` in the private data directory. Use a secret manager or a private editor, make the file readable only by the app user (mode `0600` on Linux), and protect it in backups. Each key must match a canonical HTTPS origin exactly, including a nonstandard port, with no trailing slash. Replace these example values privately.
+
+```json
+{
+  "https://studio.example": {
+    "clientId": "example-client.access",
+    "clientSecret": "example-secret"
+  }
+}
+```
+
+Postbox reads the file for each outgoing workspace request. A missing file leaves direct HTTPS connections unchanged. An invalid file prevents outgoing workspace requests. Cloudflare receives its two service headers during invitation inspection, redemption and delegated requests. Postbox still requires its own invitation and scoped grant. Never enter service credentials in the invitation form. Use the normal pairing steps above after installing the file.
+
+Rotate the token before its expiry and replace the file atomically. To disconnect, revoke the Postbox grant, unlink the workspace, remove the credential entry and revoke the dedicated service token in Cloudflare.
+
+### Write for a connected workspace
+
+With **Draft** permission, the receiving owner can open a shared idea in the [full composer](images/remote-compose.png). Both servers need batch support. Older sources keep the single-draft flow. Check the destination next to **Save** on [desktop or mobile](images/remote-compose-mobile.png). The receiving server uses its own writing profile only when you request generation. This can send the main post, shared brand name, angle, adjustments and channel rules to that profile’s provider. Choose **Manual copies** to work without inference. Only selected drafts save on the granting server. Each save stays within one workspace.
+
 Protect `workspaces.json` in the private configuration volume. The granting side stores hashes of codes and access keys. The receiving side stores scoped credentials in this file with mode 0600. Review grants after restoring a backup because older configuration can restore previously revoked grants. Keep owner keys and provider secrets on their own installations.
 
 ### Counts only

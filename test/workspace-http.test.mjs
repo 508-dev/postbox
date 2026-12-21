@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import test from 'node:test';
@@ -145,4 +148,43 @@ test('rejects unsafe paths and tokens before DNS', async t => {
     await assert.rejects(workspaceRequest({ origin, path, ...options }), { message: 'Workspace request failed.' });
   }
   assert.equal(lookup.mock.callCount(), 0);
+});
+
+test('service credentials are origin-bound, rotated live, and separate from grant authorization', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'workspace-access-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'workspace-access.json');
+  const pair = { clientId: 'test-client.access', clientSecret: 'synthetic-service-secret' };
+  const save = () => writeFile(file, JSON.stringify({ [origin]: pair }), { mode: 0o600 });
+  t.mock.method(dns, 'lookup', async () => [publicAnswer]);
+  const { mock } = mockRequest(t);
+  await save();
+  for (const stage of ['inspect', 'redeem']) {
+    await workspaceRequest({ origin, dir, path: '/api/v1/workspaces/' + stage, body: { code: 'fixture' } });
+    const { headers } = mock.mock.calls.at(-1).arguments[1];
+    assert.equal(headers['CF-Access-Client-Id'], pair.clientId);
+    assert.equal(headers['CF-Access-Client-Secret'], pair.clientSecret);
+    assert.ok(!headers.Authorization);
+  }
+  pair.clientSecret = 'rotated-fixture';
+  await save();
+  await workspaceRequest({ origin: origin + ':443/', dir, path, token: 'fixture-grant' });
+  const { headers } = mock.mock.calls.at(-1).arguments[1];
+  assert.equal(headers.Authorization, 'Bearer fixture-grant');
+  assert.equal(headers['CF-Access-Client-Secret'], pair.clientSecret);
+  for (const other of [origin + ':444', origin + '.example', 'https://other.example']) {
+    await workspaceRequest({ origin: other, dir, path });
+    assert.deepEqual(mock.mock.calls.at(-1).arguments[1].headers, { Accept: 'application/json' });
+  }
+  mock.mock.restore();
+  const echo = mockRequest(t, { status: 403,
+    chunks: [Buffer.from(JSON.stringify({ error: { message: pair.clientSecret } }))] });
+  const failed = () => assert.rejects(workspaceRequest({ origin, dir, path }), { message: 'Workspace request failed.' });
+  await failed();
+  for (const invalid of ['{', 'null', JSON.stringify({ [origin]: { ...pair, clientId: 'bad\r\nheader' } }),
+    JSON.stringify({ [origin + '/path']: pair })]) {
+    await writeFile(file, invalid);
+    await failed();
+  }
+  assert.equal(echo.mock.mock.callCount(), 1);
 });

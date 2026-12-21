@@ -358,6 +358,9 @@ input[aria-invalid=true] { border-color: #aa452a; }
 .compose-stage #drawer-form :is(textarea,input,button,select,summary) { scroll-margin-block: 7rem; }
 #drawer .adapt { display: block; margin-top: 1.2rem; }
 .adapt button { font-size: .9rem; }
+.adapt-recovery label { display: grid; gap: .4rem; margin-top: 1rem; color: var(--muted); font-size: .9rem; }
+.adapt-recovery textarea { width: 100%; min-width: 0; min-height: 5rem; font-size: 1rem; color: var(--ink); }
+.adapt-recovery h3 { margin: .25rem 0 .6rem; }
 .adapt-line { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
 .adapt-line > :first-child { margin-right: auto; }
 .adapt-lead {
@@ -424,6 +427,7 @@ input[aria-invalid=true] { border-color: #aa452a; }
   display: flex; gap: .65rem; align-items: center; justify-content: space-between;
   margin: 0 -1rem; padding: .85rem 1rem max(.85rem, env(safe-area-inset-bottom));
 }
+.adapt-workspace { display: block; color: #22654c; overflow-wrap: anywhere; }
 .adapt-footer #save-variants { flex: none; padding-inline: 1.3rem; }
 @media (max-width: 780px) {
   .adapt-lead { grid-template-columns: minmax(0,1fr); gap: .65rem; padding: 1rem; }

@@ -26,7 +26,7 @@ Compose creates a private PostgreSQL 17 database and generates its passwords. On
 - Choose **Add new brand** in the brand picker or open [Settings](docs/images/settings.png) to manage brands and invite editors.
 - Open **Edit brand → Connect Buffer** or use the [provider guides and FAQs](docs/providers.md) for Metricool, direct connections and manual destinations.
 - Optionally, open **Settings → Writing & images** to [connect an assistant](docs/assistant.md) for drafting, rewriting and image work.
-- [Connect another Postbox](docs/hosting.md#connect-instances) to plan across installations. Pick a workspace to act on its drafts or view [all calendars together](docs/images/workspaces.png).
+- [Connect another Postbox](docs/hosting.md#connect-instances) to plan across installations. Use your local writing profile to [compose for a shared workspace](docs/hosting.md#write-for-a-connected-workspace) with Draft permission or view [all calendars together](docs/images/workspaces.png).
 - [Assign channels](docs/images/channel-assignment.png) to the brand or add a manual destination. A unique close match between a Buffer channel name and a brand can preselect that brand. Check the suggestion and choose **Assign** to confirm. Then open **New idea**.
 
 See the [hosting guide](docs/hosting.md) for Coolify, [optional Sentry error reporting](docs/hosting.md#optional-sentry-error-reporting), frequent releases, backups, recovery, migration from SQLite and [read-only federation](docs/images/federation.png).

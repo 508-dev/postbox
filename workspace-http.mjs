@@ -1,4 +1,6 @@
 import dns from 'node:dns/promises';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import https from 'node:https';
 import { BlockList, isIP } from 'node:net';
 
@@ -51,7 +53,26 @@ export function normalizeOrigin(input) {
   }
 }
 
-export async function workspaceRequest({ origin, path, body, token } = {}) {
+// Operator-provisioned only. A browser or remote workspace cannot select credentials
+// independently of the validated TLS origin. Re-read for rotation without restart.
+function serviceAccess(dir, origin) {
+  if (!dir) return;
+  let entries;
+  try {
+    entries = JSON.parse(readFileSync(join(dir, 'workspace-access.json'), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw failure();
+  }
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) throw failure();
+  for (const [key, pair] of Object.entries(entries)) {
+    if (key !== normalizeOrigin(key) || ![pair?.clientId, pair?.clientSecret].every(
+      field => typeof field === 'string' && /^[!-~]{8,1024}$/.test(field))) throw failure();
+  }
+  return entries[origin];
+}
+
+export async function workspaceRequest({ origin, path, body, token, dir } = {}) {
   let timeout;
   const controller = new AbortController();
   try {
@@ -62,6 +83,7 @@ export async function workspaceRequest({ origin, path, body, token } = {}) {
       throw failure();
     }
 
+    const access = serviceAccess(dir, url.origin);
     const mutation = body !== undefined;
     const deadline = new Promise((_, reject) => {
       timeout = setTimeout(() => {
@@ -76,6 +98,10 @@ export async function workspaceRequest({ origin, path, body, token } = {}) {
       const { address, family } = addresses[0];
       const payload = mutation ? Buffer.from(JSON.stringify(body)) : undefined;
       const headers = { Accept: 'application/json' };
+      if (access) {
+        headers['CF-Access-Client-Id'] = access.clientId;
+        headers['CF-Access-Client-Secret'] = access.clientSecret;
+      }
       if (token !== undefined) headers.Authorization = 'Bearer ' + token;
       if (payload) {
         headers['Content-Type'] = 'application/json';
@@ -110,7 +136,15 @@ export async function workspaceRequest({ origin, path, body, token } = {}) {
               if (bytes > maxReplyBytes) throw failure();
               chunks.push(chunk);
             }
-            resolve({ status, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+            const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            // Never relay credentials echoed by an upstream proxy, even in JSON errors.
+            if (access) {
+              const result = JSON.stringify(data);
+              if ([access.clientId, access.clientSecret].some(value => result.includes(JSON.stringify(value).slice(1, -1)))) {
+                throw failure();
+              }
+            }
+            resolve({ status, body: data });
           } catch {
             req.destroy();
             reject(failure());

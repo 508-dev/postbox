@@ -225,7 +225,7 @@ test('scopes read-only snapshots and rejects delegated writes, administration an
   for (const path of ['workspaces', 'federation', 'workspaces/' + upstream.id + '/state']) {
     await denied(source, path, { token });
   }
-  for (const path of ['brands', 'accounts', 'channels', 'inference/generate', 'workspaces/invite', 'workspaces/connect']) {
+  for (const path of ['brands', 'accounts', 'channels', 'inference/generate', 'workspaces/invite', 'workspaces/connect', 'draft-batch']) {
     await denied(source, path, { token, body: {} });
     await denied(hub, 'workspaces/' + link.id + '/' + path, { body: {} });
   }
@@ -271,6 +271,8 @@ test('requires explicit agent assignment and uses a separate creation-only crede
   assert.notEqual(agentToken, humanToken);
   assert.equal(agentToken, exchange.result.body.agentToken);
   assert.ok(!Object.hasOwn(state, 'workspaces'));
+  await agentApi('draft-batch', { body: {}, status: 403 });
+  await source.api('draft-batch', { token: agentToken, body: {}, status: 403 });
   const item = await idea(agentApi);
   const row = await draft(agentApi, item);
   assert.deepEqual(row.allowedActions, []);
@@ -406,7 +408,7 @@ test('hub rejects inconsistent remote data and never repeats an unconfirmed muta
   const hub = await instance('https://planner.example', [{ id: 'local', name: 'Home', timezone: 'UTC' }], {
     async workspaceRequest({ path, token, body }) {
       const result = await source.raw(path.slice('/api/v1/'.length), { token, role: 'anonymous', body });
-      if (path.endsWith('/state')) transform(result.body);
+      if (path.endsWith('/state') || path.endsWith('/draft-batch')) transform(result.body);
       if (path.endsWith('/submit')) {
         mutations++;
         throw new Error('Response lost');
@@ -434,10 +436,18 @@ test('hub rejects inconsistent remote data and never repeats an unconfirmed muta
     const { error } = await api('state', { status: 502 });
     assert.equal(error.code, 'workspace_unavailable');
   }
+  transform = result => { result.drafts[0].channel = 'other'; };
+  const batch = { ideaId: item.id, drafts: ['linkedin', 'threads', 'email'].map(channel => ({
+    channel, text: '海'.repeat(8000),
+  })) };
+  assert.ok(Buffer.byteLength(JSON.stringify(batch)) > 65536);
+  const unconfirmed = await api('draft-batch', { body: batch, status: 502 });
+  assert.match(unconfirmed.error.message, /before trying again/);
+  assert.equal((await source.api('state')).drafts.length, 4);
   const { error } = await action(api, row, 'submit', {}, 502);
   assert.match(error.message, /before trying again/);
   assert.equal(mutations, 1);
-  assert.equal((await source.api('state')).drafts[0].status, 'review');
+  assert.equal((await source.api('state')).drafts.find(d => d.id === row.id).status, 'review');
 });
 
 test('inspection requires the invitation alone and discloses only the source ID', async t => {
@@ -520,4 +530,33 @@ test('shared idea versions stay within one delegated workspace and its grant', a
   const { ideas } = await api('ideas', { status: 201, body: { title: 'Trip', variants } });
   assert.deepEqual(ideas.map(({ brandId, angle }) => ({ brandId, angle })), variants);
   assert.equal((await api('state')).ideas.filter(i => i.groupId === ideas[0].groupId).length, 2);
+});
+
+test('a draft grant saves sibling versions on the source only, scoped and atomic', async t => {
+  const { source, hub, invite, connect, forwarded, instance } = await fixture(t);
+  const { link } = await connect((await invite(['draft'], { body: {
+    name: grantName, brandIds: ['studio', 'hidden'], permissions: ['draft'],
+  } })).code);
+  const api = remote(hub, link);
+  assert.equal((await api('state')).user.canBatch, true);
+  const { ideas: [first, second] } = await api('ideas', { status: 201, body: {
+    title: 'Port Vale', variants: [{ brandId: 'studio' }, { brandId: 'hidden' }],
+  } });
+  const copy = { channel: 'linkedin', text: 'Seaside stories' };
+  const other = { ...copy, ideaId: second.id };
+  const body = { ideaId: first.id, drafts: [copy, other] };
+  const narrow = await separateWorkspace(instance, invite, ['draft']);
+  await narrow('draft-batch', { body, status: 404 });
+  assert.equal((await api('state')).drafts.length, 0);
+  const { drafts } = await api('draft-batch', { body, status: 201 });
+  assert.deepEqual(drafts.map(d => [d.brandId, d.status]), [['studio', 'draft'], ['hidden', 'draft']]);
+  assert.equal((await hub.api('state')).drafts.length, 0);
+  const state = await source.api('state');
+  assert.equal(state.activity.length, 2);
+  assert.ok(state.activity.every(entry => entry.actor === grantName));
+  const grant = (await source.api('workspaces')).grants.find(g => g.brandIds.length === 2);
+  await source.api('workspaces/revoke', { body: { id: grant.id } });
+  await api('draft-batch', { body, status: 403 });
+  assert.equal(forwarded.at(-1).result.status, 401);
+  assert.equal((await source.api('state')).drafts.length, 2);
 });

@@ -26,7 +26,8 @@ export function ownState(snapshot, link, localUser) {
     now: snapshot.now, brands, drafts, networks: snapshot.networks,
     ideas: snapshot.ideas.filter(({ brandId }) => brandIds.has(brandId)),
     activity: snapshot.activity.filter(({ draftId }) => draftIds.has(draftId)),
-    user: { name: link.name, role: agent ? 'agent' : 'delegate', permissions },
+    user: { name: link.name, role: agent ? 'agent' : 'delegate', permissions,
+      canBatch: snapshot.user.canBatch === true && permissions.includes('draft') },
   };
 }
 
