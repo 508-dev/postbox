@@ -805,6 +805,14 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const body = await readAuthorized();
       const brand = brandFor(user, body.brandId);
       const destination = await catalog.delivery(brand.id, body.channel);
+      // A disconnected Page can still have a private library from an earlier
+      // scan. Keep it usable for drafting, without discovery or a background scan.
+      if (!destination && body.mode === 'list') {
+        const channel = (await catalog.channels(brand.id)).find(c => c.id === body.channel);
+        if (channel?.provider === 'buffer' && !channel.archived && channel.network === network && channel.id !== network) {
+          return { offline: true, pages: library.pages(channel.id) };
+        }
+      }
       if (destination?.network !== network || !destination.organizationId) {
         invalid('Choose a matching connected Buffer destination.');
       }

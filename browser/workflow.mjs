@@ -2196,10 +2196,10 @@ test('edit a shared idea and generate a separate editable main post for each bra
 
 test('Facebook Page mentions use one opt-in scan and require a choice at Buffer handoff', async t => {
   const sends = [];
-  let scans = 0;
+  let scans = 0, facebookAvailable = true;
   const { page, capture } = await desk(t, {
     discover: async () => [{ network: 'facebook_page', id: 'ferry', name: 'Tide Atlas' },
-      { network: 'linkedin', id: 'studio', name: 'Ferry Studio' }],
+      { network: 'linkedin', id: 'studio', name: 'Ferry Studio' }].filter(t => facebookAvailable || t.id !== 'ferry'),
     lookupPages: async ({ network }) => {
       scans++;
       if (network === 'linkedin') return [{ id: '800', name: 'Port Vale Prints', vanityName: 'port-vale-prints' }];
@@ -2250,6 +2250,29 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   await page.fill('#draft-text', 'Meet @Port Vale Studios and @Fern & Fold at the pier this Saturday.');
   const confirm = () => page.click('#drawer-form button.primary');
   await confirm();
+  await page.locator('#open-idea').waitFor();
+  facebookAvailable = false;
+  await post('accounts/port/discover', {});
+  await page.reload();
+  await page.click('#open-idea');
+  const facebook = page.locator('.adapt-card').filter({ hasText: 'Facebook Pages' });
+  await facebook.locator('.mention-warning').waitFor();
+  const pending = 'Meet @Port Vale Studios and @Fern & Fold at the pier this Saturday. Bring a friend!';
+  await facebook.locator('textarea').fill(pending);
+  await facebook.locator('.page-picker summary').click();
+  await facebook.getByRole('button', { name: 'Port Vale Studios', exact: true }).waitFor();
+  await click('Recheck Buffer');
+  await facebook.getByText(/Still unavailable/).waitFor();
+  await facebook.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture('offline-page-tags');
+  facebookAvailable = true;
+  await click('Recheck Buffer');
+  await facebook.getByText('Buffer channel reconnected.').waitFor();
+  assert.equal(await facebook.locator('.mention-warning').isVisible(), false);
+  assert.equal(await facebook.locator('textarea').inputValue(), pending);
+  assert.equal(scans, 1);
+  await facebook.getByText('Cancel edits').click();
+  await facebook.locator('.saved-draft-link').click();
   for (const action of ['submit', 'approve']) {
     await page.click('[data-action="' + action + '"]');
     await confirm();

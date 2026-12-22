@@ -431,9 +431,23 @@ function usageDisplay(container, output) {
 
 function pageLookup(destination) {
   if (workspaceView !== localView || state.user.role !== 'owner' || !state.settingsEnabled ||
-      !['facebook_page', 'linkedin'].includes(destination.network) || !destination.canBuffer || destination.id === destination.network) return;
+      !['facebook_page', 'linkedin'].includes(destination.network) || destination.provider !== 'buffer' ||
+      destination.archived || destination.id === destination.network) return;
   const brand = state.brands.find(b => b.channels.some(c => c.id === destination.id));
-  if (brand) return options => api(destination.network === 'linkedin' ? '/linkedin-pages' : '/facebook-pages', { brandId: brand.id, channel: destination.id, ...options });
+  if (!brand) return;
+  const path = destination.network === 'linkedin' ? '/linkedin-pages' : '/facebook-pages';
+  const current = token;
+  return async options => {
+    if (options.mode === 'recheck') {
+      const account = state.accounts.find(a => !a.archived && a.provider === 'buffer' && a.name === destination.accountName);
+      if (!account) throw new Error('Check the Buffer connection in Channels.');
+      await localApi('/accounts/' + encodeURIComponent(account.id) + '/discover', {});
+      if (current === token && workspaceView === localView) await refresh(false);
+      if (token !== current || workspaceView !== localView) throw new Error('Reopen the draft to check its connection.');
+      options = { mode: 'list' };
+    }
+    return api(path, { brandId: brand.id, channel: destination.id, ...options });
+  };
 }
 
 function formattingWarning() {
@@ -470,7 +484,8 @@ function liveUsage(form, input, destination, initial) {
       if (picker) picker.remove();
       const request = pageLookup(channel);
       const tags = current ? [] : initial;
-      picker = request || tags?.length ? pagePicker({ input, request, button, node, network: channel.network, initial: tags }) : undefined;
+      picker = request || tags?.length ? pagePicker({ input, request, button, node, network: channel.network,
+        unavailable: !channel.canBuffer, initial: tags }) : undefined;
       current = channel.id;
     }
     if (picker) picker.update(event);

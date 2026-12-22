@@ -415,6 +415,43 @@ test('a refreshed Mastodon limit gates approved Buffer drafts before delivery', 
   assert.equal(sent[0].limit, 800);
 });
 
+test('missing Buffer channels allow owner-only cached Page selection until reconnected', async t => {
+  let online = true, scans = 0;
+  const page = { name: 'East Pier', id: '124' };
+  const { api, editor, account, sent } = await fixture(t, undefined, () =>
+    online ? [{ network: 'facebook_page', id: 'east', name: 'East' }] : [], async () => {
+    scans++;
+    return [page];
+  });
+  await account('east');
+  const { channel } = await api('channels', { brandId: 'fern', accountId: 'east',
+    targetId: 'east', network: 'facebook_page', name: 'East' });
+  const body = { brandId: 'fern', channel: channel.id, mode: 'list' };
+  await api('facebook-pages', { ...body, mode: 'scan' });
+  online = false;
+  await api('accounts/east/discover', {});
+  await api('facebook-pages', body, 403, editor);
+  await api('facebook-pages', { ...body, brandId: 'tide' }, 400);
+  await api('linkedin-pages', body, 400);
+  await api('facebook-pages', { ...body, mode: 'scan' }, 400);
+  assert.deepEqual(await api('facebook-pages', body), { offline: true, pages: [page] });
+  const { idea } = await api('ideas', { brandId: 'fern', title: 'Visit' }, 201);
+  const mentions = [{ ...page, start: 0 }];
+  let { draft } = await api('drafts', { ideaId: idea.id, channel: channel.id, text: '@East Pier', mentions }, 201);
+  assert.deepEqual(draft.mentions, mentions);
+  const path = 'drafts/' + draft.id + '/';
+  for (const action of ['submit', 'approve']) draft = (await api(path + action, { version: draft.version })).draft;
+  assert.ok(!draft.allowedActions.includes('buffer'));
+  await api(path + 'buffer', { version: draft.version, mentions }, 403);
+  assert.equal(scans, 1);
+  assert.equal(sent.length, 0);
+  online = true;
+  await api('accounts/east/discover', {});
+  assert.equal((await api('facebook-pages', body)).offline, undefined);
+  await api('channels/' + channel.id + '/archive', {});
+  await api('facebook-pages', body, 400);
+});
+
 test('Page lookup stays with its owner and channel, handoff rechecks saved tags before reserving', async t => {
   let scans = 0;
   const page = { name: 'Port Vale', id: '123' };

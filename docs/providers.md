@@ -31,6 +31,8 @@ Postbox remembers up to 100 Page names and IDs per connected destination, includ
 
 Automatic refresh is off by default. **Manage saved Pages → Enable daily refresh** lets Postbox check in the background when you open the picker or Buffer handoff, at most once every 24 hours. The existing list stays available if the check fails. No idle polling, account-wide search or automatic tagging.
 
+If Buffer stops listing a channel, [the picker keeps its saved Pages available](images/offline-page-tags.png) for drafting. New scans and sending are unavailable. [Refresh the channel in Buffer](https://support.buffer.com/articles/refreshing-a-channel-in-buffer-7oDS4jk7l1), then choose **Recheck Buffer** inside the picker. This refreshes the account’s channels and keeps your edits in place.
+
 ## Metricool
 
 Use **Add provider account → Metricool**. Give the connection a name and enter your numeric Metricool user ID. Save the account, choose **Manage connection → Set token** and enter the API token from [Metricool's API settings](https://help.metricool.com/basic-guide-for-api-integration-r97af). Choose **Refresh** and then **Add destination**. Select your Postbox brand, network, Metricool account and [Metricool brand](images/metricool.png).
