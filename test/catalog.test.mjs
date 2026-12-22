@@ -480,7 +480,67 @@ test('missing Buffer channels allow owner-only cached Page selection until recon
   await api('facebook-pages', body, 400);
 });
 
-test('Page lookup stays with its owner and channel, handoff rechecks saved tags before reserving', async t => {
+test('owners reuse saved Pages across brands and accounts with separate networks and channel-local scans', async t => {
+  const scans = [];
+  const page = { id: '123', name: 'Pier Gallery' };
+  const company = { id: '123', name: 'Tide Studio', vanityName: 'tide-studio' };
+  const { api, sent, account, editor, restart } = await fixture(t, undefined, ({ remoteId }) =>
+    ['facebook_page', 'linkedin'].map(network => ({ network, name: network, id: remoteId + network })),
+    async ({ network, channelId }) => {
+      scans.push(channelId);
+      return network === 'linkedin' ? [company] : [page];
+    });
+  async function bind(accountId, brandId, network) {
+    const { channel } = await api('channels', { brandId, accountId, network,
+      name: accountId + network, targetId: accountId + network });
+    const body = { channel: channel.id, brandId };
+    const path = network === 'linkedin' ? 'linkedin-pages' : 'facebook-pages';
+    const lookup = (mode = 'list', automatic) => api(path, { ...body, mode, automatic });
+    return { lookup, body, path };
+  }
+  await account('north');
+  await account('south');
+  const pairs = [];
+  for (const network of ['facebook_page', 'linkedin']) {
+    const source = await bind('north', 'tide', network);
+    const dest = await bind('south', 'fern', network);
+    const expected = network === 'linkedin' ? company : page;
+    const foreign = network === 'linkedin' ? page : company;
+    await source.lookup('scan');
+    await source.lookup('configure', true);
+    await restart();
+    const result = await dest.lookup();
+    assert.deepEqual(result.pages, [expected]);
+    assert.equal(result.checked, null);
+    assert.equal(result.automatic, false);
+    await api(dest.path, { ...dest.body, mode: 'list' }, 403, editor);
+    const { idea } = await api('ideas', { brandId: 'fern', title: 'New show' }, 201);
+    const save = ({ id, name }, status) => api('drafts', { ideaId: idea.id, channel: dest.body.channel,
+      text: '@' + name, mentions: [{ id, name, start: 0 }] }, status);
+    await save(foreign, 400);
+    let { draft } = await save(expected, 201);
+    assert.equal(draft.mentions[0].name, expected.name);
+    const path = 'drafts/' + draft.id + '/';
+    for (const action of ['submit', 'approve']) draft = (await api(path + action, { version: draft.version })).draft;
+    await api(path + 'buffer', { version: draft.version, mentions: draft.mentions });
+    const payload = sent.at(-1);
+    assert.equal(payload.channelId, 'south' + network);
+    assert.equal(payload.token, 'mock-south');
+    assert.equal(payload.annotations[0].text, expected.name);
+    assert.equal(payload.annotations[0].vanityName, expected.vanityName);
+    assert.deepEqual((await dest.lookup('scan')).pages, [expected]);
+    pairs.push({ source, dest, expected });
+  }
+  for (const { source, dest, expected } of pairs) {
+    assert.deepEqual((await source.lookup()).pages, [expected]);
+    assert.deepEqual((await source.lookup('forget')).pages, [expected]);
+    await api('channels/' + dest.body.channel + '/archive', {});
+    assert.deepEqual((await source.lookup()).pages, []);
+  }
+  assert.deepEqual(scans, ['northfacebook_page', 'southfacebook_page', 'northlinkedin', 'southlinkedin']);
+});
+
+test('Page lookup stays owner-only and handoff rechecks saved tags before reserving', async t => {
   let scans = 0;
   const page = { name: 'Port Vale', id: '123' };
   const { api, sent, editor, account, restart } = await fixture(t, undefined, () =>
@@ -503,7 +563,7 @@ test('Page lookup stays with its owner and channel, handoff rechecks saved tags 
   assert.deepEqual((await api('facebook-pages', body)).pages, [page]);
   await restart();
   assert.deepEqual((await api('facebook-pages', { ...body, mode: 'list' })).pages, [page]);
-  assert.deepEqual((await api('facebook-pages', { ...body, channel: await bind('west'), mode: 'list' })).pages, []);
+  assert.deepEqual((await api('facebook-pages', { ...body, channel: await bind('west'), mode: 'list' })).pages, [page]);
   assert.equal(scans, 1);
   const { idea } = await api('ideas', { brandId: 'fern', title: 'Open studios' }, 201);
   const text = 'Meet @Port Vale';

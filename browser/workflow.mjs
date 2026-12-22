@@ -2198,13 +2198,16 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   const sends = [];
   let scans = 0, facebookAvailable = true;
   const { page, capture } = await desk(t, {
-    discover: async ({ reportIssue }) => {
+    discover: async ({ reportIssue, remoteId }) => {
+      if (remoteId === 'garden') return [{ network: 'facebook_page', id: 'fern-page', name: 'Fern & Fold' },
+        { network: 'facebook_page', id: 'prints', name: 'Print shop' }];
       if (!facebookAvailable) reportIssue('ferry', 'disconnected');
       return [{ network: 'facebook_page', id: 'ferry', name: 'Tide Atlas' },
         { network: 'linkedin', id: 'studio', name: 'Ferry Studio' }].filter(t => facebookAvailable || t.id !== 'ferry');
     },
-    lookupPages: async ({ network }) => {
+    lookupPages: async ({ network, channelId }) => {
       scans++;
+      if (channelId === 'prints') return [{ id: '105', name: 'Island Arts' }];
       if (network === 'linkedin') return [{ id: '800', name: 'Port Vale Prints', vanityName: 'port-vale-prints' }];
       return [{ id: '101', name: 'Port Vale Studios' }, { id: '102', name: 'Fern & Fold' }];
     },
@@ -2430,4 +2433,34 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   await page.getByText(/Buffer draft ID.*example-247/).waitFor();
   assert.deepEqual(sends[1].annotations.map(a => a.content), ['800']);
   assert.equal(scans, 2);
+
+  await page.click('#close-drawer');
+  await post('accounts', { id: 'garden', name: 'Garden', provider: 'buffer', plan: 'free', remoteId: 'garden' });
+  await post('accounts/garden/token', { token: 'mock-other-key' });
+  await post('accounts/garden/discover', {});
+  await post('channels', { brandId: 'fern', name: 'Fern & Fold', network: 'facebook_page', accountId: 'garden', targetId: 'fern-page' });
+  await post('channels', { brandId: 'fern', name: 'Print shop', network: 'facebook_page', accountId: 'garden', targetId: 'prints' });
+  await post('ideas', { brandId: 'fern', title: 'Printmaking on the pier' });
+  await page.click('#refresh');
+  await page.selectOption('#brand-filter', 'fern');
+  await page.locator('#ideas .card').filter({ hasText: 'Printmaking on the pier' }).click();
+  const garden = page.locator('.adapt-card').filter({ hasText: 'Fern & Fold · Buffer' });
+  await garden.locator('textarea').fill('Join us for a weekend of printmaking with ');
+  await page.keyboard.type('@port');
+  await garden.getByText('Facebook Pages · All brands').waitFor();
+  const reused = garden.getByRole('button', { name: 'Port Vale Studios', exact: true });
+  await reused.waitFor();
+  assert.doesNotMatch(await garden.innerText(), /Port Vale Prints/);
+  await garden.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture('shared-facebook-pages');
+  await reused.click();
+  assert.equal(await garden.locator('.mention-highlights mark').innerText(), '@Port Vale Studios');
+  assert.equal(scans, 2);
+  const prints = page.locator('.adapt-card').filter({ hasText: 'Print shop' });
+  await prints.locator('.page-picker summary').click();
+  await prints.getByText('Scan for more Pages').click();
+  await prints.getByText('Island Arts').waitFor();
+  await garden.locator('.page-picker > summary').click();
+  await garden.getByText('Island Arts').waitFor();
+  assert.equal(scans, 3);
 });

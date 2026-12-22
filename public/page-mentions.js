@@ -69,6 +69,10 @@ export function markedCopy(text, tags, node) {
   return line;
 }
 
+// Invalidate other open composers' suggestions on a scan or forget, without
+// storing Page data outside the picker or fetching the list on each keystroke.
+const libraryVersions = new Map();
+
 // The picker is local until opened. A scan always requires a separate action
 // unless the owner has already enabled daily refresh for this channel.
 export function pagePicker({ input, network, request, button, node, issue, initial = [] }) {
@@ -176,7 +180,7 @@ export function pagePicker({ input, network, request, button, node, issue, initi
     if (!results) {
       results = mountPages({ container: menu, network, request, node, button, choose, filter,
         onAvailability: ready => { warning.hidden = ready; } });
-    }
+    } else results.refreshIfChanged();
     filter();
     menu.scrollIntoView({ block: 'nearest' });
   });
@@ -247,15 +251,15 @@ export function mountPages({ container, node, button, request, draft, save, onCh
   const preview = node('div', null, 'page-preview');
   const controls = node('div', null, 'actions');
   const manage = node('details', null, 'manage-pages');
-  manage.append(node('summary', 'Manage saved Pages'));
+  manage.append(node('summary', 'Manage scans for this channel'));
   const options = node('div', null, 'actions');
   manage.append(options);
   const help = node('p', '', 'subtle');
-  if (draft) root.append(node('strong', site + ' Page mentions'));
+  root.append(node('strong', site + ' Pages · All brands'));
   root.append(help, list, empty, preview, status, controls, manage);
   manage.hidden = true;
   container.append(root);
-  let data, busy = false;
+  let data, busy = false, version;
   const selected = new Map();
   let restored = false, touched = false;
   const choices = () => [...selected.values()].sort((a, b) => a.start - b.start);
@@ -283,11 +287,11 @@ export function mountPages({ container, node, button, request, draft, save, onCh
     empty.textContent = offline ? 'No matching saved Pages.' : 'No matching Pages. Scan saved Buffer drafts for more.';
     status.textContent = refreshing ? 'Refreshing in the background. Reopen to see new tags.' :
       failed ? 'Refresh failed. Showing saved Pages.' :
-      checked == null ? '' : 'Last scanned ' + new Date(checked).toLocaleDateString() + ' · ' + pages.length + ' saved';
-    help.textContent = checked == null
+      checked == null ? '' : 'This channel last scanned ' + new Date(checked).toLocaleDateString();
+    help.textContent = !pages.length && checked == null
       ? 'Scan up to 20 saved Buffer drafts on this channel for Page tags. Saves Page names and IDs' + (network === 'linkedin' ? ' and company slugs' : '') + '. Requires posts:read.'
       : !pages.length ? 'Tag a Page in a saved ' + site + ' draft in Buffer, then scan again.' :
-        choose ? 'Select a Page to tag in Buffer.' :
+        choose ? 'Reuse a saved Page or scan up to 20 drafts on this channel.' :
           'Check the names to tag. Unchecked names stay plain text. A leading @ is removed for selected tags.';
     list.replaceChildren();
     for (const page of pages) {
@@ -339,13 +343,13 @@ export function mountPages({ container, node, button, request, draft, save, onCh
       controls.replaceChildren(button('Recheck Buffer', () => load('recheck')), guide);
       return;
     }
-    const scan = button(checked == null ? 'Scan once' : 'Scan for more Pages', () => load('scan'));
+    const scan = button(checked == null && !pages.length ? 'Scan once' : 'Scan for more Pages', () => load('scan'));
     controls.replaceChildren(scan);
     manage.hidden = checked == null;
     if (checked != null) {
       options.replaceChildren(button(automatic ? 'Disable daily refresh' : 'Enable daily refresh', () => load('configure', !automatic)),
-        button('Forget Pages', () => {
-          if (window.confirm('Forget all saved Pages for this channel and stop refreshes?')) load('forget');
+        button('Forget this channel’s scans', () => {
+          if (window.confirm('Stop refreshes and remove Pages found only on this channel from all brands? Pages found elsewhere will stay.')) load('forget');
         }), node('span', automatic ? 'Refreshes at most once a day when used.' : 'Automatic refresh is off.', 'subtle'));
     }
   }
@@ -361,7 +365,12 @@ export function mountPages({ container, node, button, request, draft, save, onCh
     status.textContent = mode === 'scan' ? 'Scanning Buffer drafts…' : mode === 'recheck' ? 'Checking Buffer…' : 'Loading…';
     update();
     try {
+      const requestedVersion = libraryVersions.get(network) ?? 0;
       data = await request({ mode, automatic });
+      if (mode === 'scan' || mode === 'forget') {
+        version = (libraryVersions.get(network) ?? 0) + 1;
+        libraryVersions.set(network, version);
+      } else version = requestedVersion;
       if (!root.isConnected) return;
       if (draft && !restored && !data.offline) {
         restored = true;
@@ -384,7 +393,9 @@ export function mountPages({ container, node, button, request, draft, save, onCh
     }
   }
   load('list');
-  if (choose) return { empty };
+  if (choose) return { empty, refreshIfChanged() {
+    if (data?.refreshing || version !== (libraryVersions.get(network) ?? 0)) load('list');
+  } };
   return { isDirty: () => touched, isPending: () => false,
     payload: () => save.disabled ? null : selected.size ? { mentions: choices() } : {} };
 }

@@ -99,6 +99,7 @@ test('one-time scans persist, optional daily updates coalesce, failures back off
   const day = 86_400_000;
   let deferred;
   const make = () => createPageLibrary({ dir, clock: () => new Date(now), HttpError: Error,
+    sources: [{ id: 'local-id', network: 'facebook_page' }],
     lookup: async () => {
       calls++;
       if (calls === 1) return [page];

@@ -173,7 +173,6 @@ function viewIdea(row, now) {
 
 export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir,
   monitoring, reporter, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
-  const library = admin && dataDir && createPageLibrary({ dir: dataDir, clock, lookup: lookupPages, HttpError });
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, now: authClock ?? (() => clock().getTime()) });
   const workspaces = admin && dataDir && createWorkspaces({ dir: dataDir, config, clock, HttpError,
@@ -185,9 +184,15 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     'INSERT INTO activity (draftId, action, actor, at) VALUES (?, ?, ?, ?)',
   ).run(id, action, actor, at);
 
-  let catalog;
+  let catalog, library;
   try {
     catalog = createCatalog({ db, config, admin, discover, HttpError });
+    if (admin && dataDir) {
+      const sources = await sql(`SELECT d.id,d.network,d.brandId FROM destinations d JOIN accounts a ON d.accountId=a.id
+        WHERE d.archived=0 AND a.archived=0 AND a.provider='buffer' AND d.network IN ('facebook_page','linkedin')`).all();
+      library = createPageLibrary({ dir: dataDir, clock, lookup: lookupPages, HttpError,
+        sources: sources.filter(row => config.brands.some(brand => brand.id === row.brandId)) });
+    }
     await db.transaction(async () => {
       const at = now();
       const recovered = await sql(`UPDATE drafts SET status = 'uncertain', version = version + 1, updatedAt = ?
@@ -251,9 +256,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
 
   async function viewDraft(row, user, at, channels) {
     channels ??= await catalog.channels(row.brandId);
+    const channel = channels.find(channel => channel.id === row.channel);
     const { expiresAt, pageTags, ...draft } = row;
     if (pageTags && user.role === 'owner' && library) {
-      const pages = library.pages(row.channel);
+      const pages = library.pages(channel?.network);
       const matches = JSON.parse(pageTags).filter(choice =>
         pages.some(page => page.id === choice.id && page.name === choice.name));
       if (matches.length) draft.mentions = matches;
@@ -264,7 +270,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       ...draft,
       expired: isExpired,
       due: !isExpired && draft.status === 'scheduled' && draft.scheduledAt <= at,
-      allowedActions: actions(row, user, channels.find(channel => channel.id === row.channel), at),
+      allowedActions: actions(row, user, channel, at),
       scheduledDate: draft.scheduledAt ? localDate(brand, draft.scheduledAt) : null,
     };
   }
@@ -422,11 +428,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   // Draft selections are suggestions for the handoff screen, never authorization to tag or send.
   function selectedPages(user, channel, text, mentions) {
     if (mentions === undefined) return null;
-    if (user.role !== 'owner' || !library || channel?.provider !== 'buffer' ||
+    if (user.role !== 'owner' || !library || channel?.provider !== 'buffer' || channel.id === channel.network ||
         !['facebook_page', 'linkedin'].includes(channel.network)) {
       throw new HttpError(403, 'forbidden', 'Only owners can select Pages on connected Buffer channels.');
     }
-    if (!annotate(text, library.pages(channel.id), mentions, channel.network)) {
+    if (!annotate(text, library.pages(channel.network), mentions, channel.network)) {
       invalid('A selected Page no longer matches this draft. Remove the tag or choose the Page again.');
     }
     return JSON.stringify(mentions.map(({ id, name, start }) => ({ id, name, start })));
@@ -578,7 +584,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
             if (user.role !== 'owner' || !library || !['facebook_page', 'linkedin'].includes(destination.network) || !destination.organizationId) {
               throw new HttpError(403, 'forbidden', 'Only owners can tag Pages on connected Buffer channels.');
             }
-            const tagged = annotate(row.text, library.pages(row.channel), body.mentions, destination.network);
+            const tagged = annotate(row.text, library.pages(destination.network), body.mentions, destination.network);
             if (!tagged) invalid('Choose up to ten matching Page tags. Reopen this action if the list changed.');
             Object.assign(delivery, tagged);
           }
@@ -810,7 +816,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (!destination && body.mode === 'list') {
         const channel = (await catalog.channels(brand.id)).find(c => c.id === body.channel);
         if (channel?.provider === 'buffer' && !channel.archived && channel.network === network && channel.id !== network) {
-          return { offline: true, pages: library.pages(channel.id) };
+          return { offline: true, pages: library.pages(network) };
         }
       }
       if (destination?.network !== network || !destination.organizationId) {
