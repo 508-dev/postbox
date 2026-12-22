@@ -64,6 +64,7 @@ test('SQLite migrates legacy drafts in place and preserves native fields across 
   const legacy = await openDatabase({ dbPath, instanceId });
   try {
     await seed(legacy);
+    await legacy.exec('ALTER TABLE destinations DROP COLUMN bufferIssue');
     await legacy.exec('ALTER TABLE ideas DROP COLUMN groupId; ALTER TABLE ideas DROP COLUMN angle; ALTER TABLE ideas DROP COLUMN mainPost; ALTER TABLE ideas DROP COLUMN brandPost; ALTER TABLE ideas DROP COLUMN ideaRevision; ALTER TABLE drafts DROP COLUMN imageUrl; ALTER TABLE drafts DROP COLUMN postId; ALTER TABLE drafts DROP COLUMN pageTags;');
   } finally {
     await legacy.close();
@@ -71,6 +72,7 @@ test('SQLite migrates legacy drafts in place and preserves native fields across 
 
   const migrated = await openDatabase({ dbPath, instanceId });
   try {
+    assert.deepEqual(await migrated.prepare('SELECT bufferIssue FROM destinations').all(), []);
     assert.deepEqual({ ...await migrated.prepare('SELECT groupId, angle, mainPost, brandPost, ideaRevision FROM ideas LIMIT 1').get() }, { groupId: null, angle: null, mainPost: null, brandPost: null, ideaRevision: null });
     const draft = await migrated.prepare('SELECT * FROM drafts WHERE id = ?').get('draft-1');
     assert.equal(draft.text, 'Example');

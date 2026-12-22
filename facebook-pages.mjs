@@ -4,13 +4,30 @@ import { writePrivate } from './admin.mjs';
 
 const day = 86_400_000;
 
-// Destination IDs are immutable. Never share Page suggestions across brands or accounts.
-export function createPageLibrary({ dir, clock, lookup, HttpError }) {
+// Keep scans and refresh preferences per destination. Only the local owner
+// can use the network-wide index. Existing files need no rewrite or rescan.
+export function createPageLibrary({ dir, clock, lookup, HttpError, sources }) {
   const path = join(dir, 'facebook-pages.json');
   let entries = {};
   try { entries = JSON.parse(readFileSync(path, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   const pending = new Map();
+  const networks = new Map(sources.map(({ id, network }) => [id, network]));
+  const lists = new Map();
+
+  function pages(network) {
+    if (network !== 'facebook_page' && network !== 'linkedin') return [];
+    if (!lists.has(network)) {
+      const byId = new Map();
+      const scans = Object.entries(entries).filter(([id]) => networks.get(id) === network)
+        .sort(([, a], [, b]) => b.checked - a.checked);
+      for (const [, scan] of scans) {
+        for (const page of scan.pages) if (!byId.has(page.id)) byId.set(page.id, page);
+      }
+      lists.set(network, [...byId.values()]);
+    }
+    return lists.get(network);
+  }
 
   function save(id, entry) {
     const next = { ...entries };
@@ -18,6 +35,7 @@ export function createPageLibrary({ dir, clock, lookup, HttpError }) {
     else delete next[id];
     writePrivate(path, JSON.stringify(next));
     entries = next;
+    lists.clear();
   }
 
   function forget(id) {
@@ -32,10 +50,11 @@ export function createPageLibrary({ dir, clock, lookup, HttpError }) {
     if (previous) save(id, { ...previous, attempted: started });
     const task = Promise.resolve().then(() => lookup(destination)).then(found => {
       if (pending.get(id) !== task) return;
-      const pages = new Map(found.map(page => [page.id, page]));
-      for (const page of previous?.pages ?? []) if (!pages.has(page.id)) pages.set(page.id, page);
+      const merged = new Map(found.map(page => [page.id, page]));
+      for (const page of previous?.pages ?? []) if (!merged.has(page.id)) merged.set(page.id, page);
       save(id, { automatic: entries[id]?.automatic ?? false, attempted: started, checked: started,
-        pages: [...pages.values()].slice(0, 100) });
+        pages: [...merged.values()].slice(0, 100) });
+      networks.set(id, destination.network);
     }).finally(() => {
       if (pending.get(id) === task) pending.delete(id);
     });
@@ -57,9 +76,9 @@ export function createPageLibrary({ dir, clock, lookup, HttpError }) {
       }
     } else throw new HttpError(400, 'invalid_request', 'Choose a Page library action.');
     const entry = entries[id];
-    return { pages: entry?.pages ?? [], automatic: !!entry?.automatic, checked: entry?.checked ?? null,
+    return { pages: pages(destination.network), automatic: !!entry?.automatic, checked: entry?.checked ?? null,
       refreshing: pending.has(id), failed: !!entry && entry.attempted > entry.checked && !pending.has(id) };
   }
 
-  return { handle, forget, pages: id => entries[id]?.pages ?? [] };
+  return { handle, forget, pages };
 }

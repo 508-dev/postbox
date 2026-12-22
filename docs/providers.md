@@ -18,18 +18,24 @@ Sign in as the local owner. Open [Settings → Edit brand](images/edit-brand.png
 4. Choose **Connect and assign channels**. Postbox stores the key privately. For each [channel found](images/channel-assignment.png), select a brand and click **Assign**. Repeat for every channel you want.
 5. Select the new destination when drafting. After approval, **Send to Buffer drafts** creates one draft. The local owner can use [Check Buffer status](images/buffer-status.png) on a draft with a returned ID. This preserves the original handoff record. Scheduling in Postbox creates a reminder. It never starts a background send.
 
+### Reconnect a Buffer channel
+
+The [planner](images/buffer-alert.png) shows owners which brand and channel need attention, including [on mobile](images/buffer-alert-mobile.png). **Channels** puts [affected accounts](images/buffer-account-alert.png) first. You can keep editing drafts while a channel is offline.
+
+For **Disconnected**, choose **Open Buffer channels**, select **Refresh** beside the affected channel and sign in again. For **Locked**, check the plan in Buffer. For **Missing API key**, choose **Manage connection** in Postbox. **Unavailable** means the last check lacked a usable match or a specific reason. Choose **Recheck Buffer** to update that account’s channels and clear resolved warnings.
+
 ### Reuse Facebook Page mentions
 
-The same flow works for [LinkedIn company Pages](images/linkedin-tags). Each destination has its own list. Personal profiles are excluded.
+Local owners can [reuse saved Facebook Pages across brands and Buffer accounts](images/shared-facebook-pages.png) on this Postbox instance. [LinkedIn company Pages](images/linkedin-tags) have a separate shared list. Existing scans work immediately. Editors, agents and connected workspaces cannot browse either list. Personal profiles are excluded.
 
-1. In Buffer, tag each Page once using its Page picker. Save the Facebook or LinkedIn draft on the channel you want to use.
+1. If a Page is missing, tag it once in a saved Buffer draft on any connected channel for that network. Scan that channel in Postbox. You can then type `@` on another brand’s channel and select the Page without scanning again.
 2. As the local owner, type `@` at the start of a word on a connected Buffer channel. Keep typing to [filter saved Pages](images/mention-dropdown.png) or [use the mobile picker](images/mention-mobile.png). Click a Page or use the arrow keys and Enter. **Scan once** or **Scan for more Pages** reads tag metadata from up to 20 saved Buffer drafts on this channel. It never requests the post body.
 3. Postbox [highlights and underlines the selected name in your draft](images/inline-draft.png). Only that occurrence gets a tag. The [label below the editor](images/inline-tag-mobile.png) confirms the network. Choose **×** to remove the tag and keep the text. Editing the tagged name clears the selection. On saved drafts choose **Save changes** to keep the edit. Changes to a reviewed, approved or scheduled draft return it to draft and clear its scheduled time.
 4. After approval, choose **Send to Buffer drafts**. [Check the highlighted preview](images/mention-review.png). Your saved selections start checked. Check or uncheck individual occurrences to change which ones go to Buffer. Use **View Page** to distinguish similar names. Unchecked names stay plain text. Only the Buffer copy loses the leading `@` for selected mentions. Choose up to ten tags.
 
-Postbox remembers up to 100 Page names and IDs per connected destination, including the company URL slug for LinkedIn, in the private `facebook-pages.json` file. **Scan for more Pages** merges new tags with saved ones. Removing the original draft from Buffer does not clear the saved list. **Forget Pages** clears it and disables automatic refresh. Archiving the destination also clears it.
+Postbox remembers up to 100 Page names and IDs per scanned destination, including the company URL slug for LinkedIn, in the private `facebook-pages.json` file. Each network lists a given Page ID once. Removing the original draft from Buffer leaves the saved Page available. **Forget this channel’s scans** or archiving that destination stops its refreshes and removes Pages found only there from all brands. Pages found elsewhere stay available.
 
-Automatic refresh is off by default. **Manage saved Pages → Enable daily refresh** lets Postbox check in the background when you open the picker or Buffer handoff, at most once every 24 hours. The existing list stays available if the check fails. No idle polling, account-wide search or automatic tagging.
+Automatic refresh is off by default. **Manage scans for this channel → Enable daily refresh** lets Postbox check that channel in the background when you open its picker or Buffer handoff, at most once every 24 hours. The existing list stays available if the check fails. No idle polling, account-wide search or automatic tagging.
 
 If Buffer stops listing a channel, [the picker keeps its saved Pages available](images/offline-page-tags.png) for drafting. New scans and sending are unavailable. [Refresh the channel in Buffer](https://support.buffer.com/articles/refreshing-a-channel-in-buffer-7oDS4jk7l1), then choose **Recheck Buffer** inside the picker. This refreshes the account’s channels and keeps your edits in place.
 

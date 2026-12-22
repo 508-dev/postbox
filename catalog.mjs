@@ -117,7 +117,7 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
   }
 
   // One lookup per brand regardless of how many drafts reference its destinations.
-  async function channels(brandId) {
+  async function channels(brandId, owner = false) {
     const brand = findBrand(brandId);
     if (!brand) return [];
     const result = builtins.map(id => {
@@ -142,13 +142,16 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
       const target = targets.get(row.accountId)?.get(row.targetId);
       const mastodon = row.provider === 'buffer' && row.network === 'mastodon';
       const effectiveLimit = mastodon ? Math.min(row.maxLength ?? 8000, target?.limit ?? limit) : row.maxLength ?? limit;
-      const canBuffer = row.provider === 'buffer' && !row.archived &&
-        !!credentials({ provider: row.provider, id: row.accountId }).token &&
-        target?.network === row.network;
+      const buffer = row.provider === 'buffer' && !row.archived;
+      const hasKey = buffer && !!credentials({ provider: row.provider, id: row.accountId }).token;
+      const canBuffer = hasKey && target?.network === row.network;
       result.push({
         id: row.id, name: row.name, network: row.network, maxBytes, limit: effectiveLimit, unit,
         provider: row.provider ?? 'manual', accountName: row.accountName, targetName: row.targetName,
         archived: !!row.archived, canBuffer,
+        ...(owner && buffer && !canBuffer && {
+          bufferIssue: hasKey ? row.bufferIssue || 'unavailable' : 'key', bufferAccountId: row.accountId,
+        }),
         canPublish: !!nativeCredentials(row),
       });
     }
@@ -248,10 +251,12 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
     inFlight.add(id);
     try {
       let targets, denied = false;
+      const issues = new Map();
       try {
         const native = isNative(account.provider);
         const discoverAccount = discover ?? (native ? discoverNative : discoverTargets);
         const input = { provider: account.provider, remoteId: account.remoteId, token };
+        if (account.provider === 'buffer') input.reportIssue = (id, reason) => issues.set(id, reason);
         if (!discover) input.fetchImpl = async (...args) => {
           const response = await fetch(...args);
           denied = [401, 403].includes(response.status);
@@ -277,6 +282,15 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
         const result = await sql('UPDATE accounts SET targets=? WHERE id=? AND archived=0')
           .run(JSON.stringify(targets), id);
         if (!result.changes) conflict('Account was archived during discovery.');
+        // Keep only the reason for previously assigned channels. Unusable
+        // targets must never enter the assignable or deliverable target list.
+        if (account.provider === 'buffer') {
+          const assigned = await sql('SELECT id,targetId,bufferIssue FROM destinations WHERE accountId=? AND archived=0').all(id);
+          for (const row of assigned) {
+            const issue = issues.get(row.targetId) ?? null;
+            if (row.bufferIssue !== issue) await sql('UPDATE destinations SET bufferIssue=? WHERE id=?').run(issue, row.id);
+          }
+        }
       });
       return { targets };
     } finally {
