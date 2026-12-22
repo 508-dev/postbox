@@ -1,0 +1,152 @@
+import { markedCopy } from './page-mentions.js';
+
+const delivered = new Set(['sending', 'uncertain', 'buffer_draft', 'queueing', 'queue_uncertain',
+  'buffer_queued', 'handed_off', 'published']);
+
+function reason(draft, channel, drafts, statuses, over) {
+  if (!['draft', 'review', 'approved'].includes(draft.status)) return statuses[draft.status];
+  if (channel.archived) return 'Archived channel';
+  if (!channel.canBuffer) return 'Check the Buffer connection';
+  if (channel.id === channel.network) return 'Connect this account in Channels';
+  if (draft.staleMentions) return 'Review missing Page tags in the editor';
+  if (over) return 'Over the channel limit';
+  if (drafts.some(d => d.channel === draft.channel && delivered.has(d.status))) return 'Previous handoff on this channel';
+  return '';
+}
+
+// Review only saved revisions. The server repeats all checks and loads the
+// copy and credentials itself. A request is never replayed on a lost reply.
+export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, networkName,
+  statuses, textUsage, node, button, brandIdentity, displayTime, back, send, busy, active, refresh }) {
+  const intro = node('div', null, 'queue-intro');
+  const count = node('strong');
+  count.id = 'queue-count';
+  const all = button('Select all', () => {
+    const seen = new Set();
+    for (const row of rows) {
+      row.check.checked = !row.block && !seen.has(row.draft.channel);
+      if (row.check.checked) seen.add(row.draft.channel);
+    }
+    sync();
+  });
+  const none = button('Clear selection', () => {
+    for (const row of rows) row.check.checked = false;
+    sync();
+  });
+  const controls = node('div', null, 'actions');
+  controls.append(all, none);
+  intro.append(count, controls);
+  const grid = node('div', null, 'queue-grid');
+  const footer = node('div', null, 'adapt-footer queue-footer');
+  const progress = node('p', '', 'queue-progress');
+  progress.setAttribute('role', 'status');
+  const confirm = node('input');
+  confirm.type = 'checkbox';
+  confirm.id = 'queue-confirm';
+  const permission = node('label');
+  permission.append(confirm, 'I approve these posts for public release at each channel’s next Buffer slot.');
+  const submit = button('', run, 'primary');
+  submit.id = 'queue-submit';
+  const edit = button('Back to editor', back);
+  footer.append(edit, progress, permission, submit);
+  root.append(node('p', 'Review saved posts · Buffer', 'eyebrow'), intro,
+    node('p', 'Each channel uses its own posting schedule. Slots may be soon. Highlighted names will be sent as Page tags.', 'subtle'));
+  if (!enabled) root.append(node('p', 'Review only. To enable queueing, set POSTBOX_ENABLE_BUFFER_QUEUE=1 on this server.', 'notice'));
+  root.append(grid, footer);
+
+  const rows = drafts.map(draft => {
+    const channel = destinationFor(draft);
+    const brand = brandFor(draft.brandId);
+    const network = networkName(channel);
+    const card = node('article', null, 'queue-post');
+    const check = node('input');
+    check.type = 'checkbox';
+    check.setAttribute('aria-label', [brand.name, network, channel.name].join(' · '));
+    const label = node('label');
+    label.append(check, node('strong', network), brandIdentity(brand));
+    const identity = [...new Set([channel.targetName || channel.name, channel.accountName].filter(Boolean))].join(' · ');
+    const block = draft.expiresAt ? 'Expiring idea · choose a specific time instead' :
+      reason(draft, channel, drafts, statuses, textUsage(draft.text, channel).over);
+    const outcome = node('p', block || 'Next available slot', 'queue-outcome');
+    check.disabled = !!block;
+    // Multiple saved versions must be chosen deliberately.
+    check.checked = !block && drafts.filter(d => d.channel === draft.channel).length === 1;
+    check.onchange = () => {
+      for (const other of rows) {
+        if (check.checked && other.check !== check && other.draft.channel === draft.channel) other.check.checked = false;
+      }
+      sync();
+    };
+    card.append(label, node('div', identity, 'subtle'), markedCopy(draft.text, draft.mentions, node), outcome);
+    if (draft.note) card.append(node('div', 'Review note · ' + draft.note, 'subtle'));
+    grid.append(card);
+    return { card, check, draft, brand, block, outcome };
+  });
+  const selected = () => rows.filter(row => row.check.checked && !row.block);
+  function sync() {
+    confirm.checked = false;
+    const n = selected().length;
+    const skipped = rows.filter(row => row.block).length;
+    count.textContent = n + ' of ' + rows.length + ' selected' + (skipped ? ' · ' + skipped + ' unavailable' : '');
+    for (const row of rows) {
+      row.card.classList.toggle('included', row.check.checked);
+      if (!row.block) row.outcome.textContent = row.check.checked ? 'Next available slot' : 'Skipped';
+    }
+    submit.textContent = 'Approve & queue ' + n;
+    submit.disabled = true;
+    permission.hidden = !enabled || !n;
+    submit.hidden = !enabled;
+  }
+  confirm.onchange = () => { submit.disabled = !enabled || !confirm.checked || !selected().length; };
+  sync();
+
+  let started = false;
+  async function run() {
+    const chosen = selected();
+    if (started || !enabled || !active() || !confirm.checked || !chosen.length) return;
+    started = true;
+    busy(true);
+    edit.disabled = true;
+    permission.hidden = submit.hidden = controls.hidden = true;
+    let queued = 0, attempted = 0;
+    for (const row of rows) {
+      row.check.disabled = true;
+      if (!row.block) row.outcome.textContent = row.check.checked ? 'Waiting' : 'Skipped';
+    }
+    try {
+      for (const { draft, outcome, brand, card } of chosen) {
+        if (!active()) break;
+        attempted++;
+        progress.textContent = 'Queueing ' + attempted + ' of ' + chosen.length + '…';
+        outcome.textContent = 'Sending to Buffer…';
+        try {
+          const result = await send(draft);
+          if (!active()) break;
+          if (result.draft.status === 'buffer_queued') {
+            queued++;
+            outcome.textContent = 'Queued · ' + displayTime(result.draft.scheduledAt, brand.timezone);
+            card.classList.add('queued');
+          } else {
+            card.classList.add('blocked');
+            outcome.textContent = result.message || 'Check Buffer before retrying.';
+          }
+        } catch (error) {
+          card.classList.add('blocked');
+          outcome.textContent = error.status >= 400 && error.status < 500 ? error.message :
+            'Result unknown. Check the Buffer queue and sent posts before retrying.';
+          if (error.status === 401 || !error.status || error.status >= 500) break;
+        }
+      }
+      if (!active()) return;
+      for (const row of chosen.slice(attempted)) row.outcome.textContent = 'Not attempted';
+      progress.textContent = queued + ' queued' + (attempted > queued ? ' · Check ' + (attempted - queued) + ' in Buffer' : '') +
+        (chosen.length > attempted ? ' · ' + (chosen.length - attempted) + ' not attempted' : '');
+      try { await refresh(); }
+      catch { progress.append(' · Refresh the planner to check status.'); }
+      if (active()) root.closest('dialog').scrollTop = 0;
+    } finally {
+      busy(false);
+      edit.disabled = false;
+    }
+  }
+}

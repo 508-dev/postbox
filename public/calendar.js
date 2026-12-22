@@ -22,7 +22,7 @@ function selectView(view) {
 }
 
 function occupiesCalendar(draft) {
-  return draft.scheduledDate && (['handed_off', 'buffer_draft', 'published'].includes(draft.status) ||
+  return draft.scheduledDate && (['handed_off', 'buffer_draft', 'buffer_queued', 'published'].includes(draft.status) ||
     (!draft.expired && ['scheduled', 'sending', 'uncertain', 'publishing', 'publish_uncertain'].includes(draft.status)));
 }
 
@@ -118,7 +118,7 @@ function draftDestination(draft, destinationFor, destinationLabel, compact = fal
   return destination ? destinationLabel(destination, compact) : draft.channel;
 }
 
-const needsReconciliation = (draft) => ['uncertain', 'publish_uncertain'].includes(draft.status);
+const needsReconciliation = (draft) => ['uncertain', 'publish_uncertain', 'queue_uncertain'].includes(draft.status);
 
 export function renderQueue(ctx) {
   const { view, brands, drafts, get, node, button, brandIdentity, badge, draftTitle,

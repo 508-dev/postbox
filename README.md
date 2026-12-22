@@ -143,11 +143,13 @@ Connect accounts you manage with credentials from your own developer apps. Use [
 
 Public posting is **off by default**. With `POSTBOX_ENABLE_PUBLISH=1`, the owner or a delegate with explicit publishing permission can [confirm publication](docs/images/direct-confirm.png) for an approved post or a scheduled post that is due. Check the provider if the [outcome is uncertain](docs/images/direct-resolve.png). Postbox never retries automatically.
 
-### Buffer drafts
+### Buffer drafts and queue
 
 Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for discovery and `posts:write` for new drafts. Add `posts:read` for [optional status checks](docs/images/buffer-status.png) and [reusable Facebook and LinkedIn Page mentions](docs/providers.md#reuse-facebook-page-mentions).
 
 After approval, the owner or a delegate with delivery permission can choose [**Send to Buffer drafts**](docs/images/buffer.png) immediately or after scheduling. Postbox sends one text draft to the chosen account via the [official draft mutation](https://developers.buffer.com/examples/create-draft-post.html) with `saveToDraft: true`. A [successful response](docs/images/saved.png) records its Buffer ID. No automatic posting, thread splitting, retries or account switching.
+
+For public scheduling, set `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. This option defaults to off and is independent of direct publishing. Only a local owner can [review and queue saved posts](docs/providers.md#queue-saved-posts-for-publication) across brands. Buffer publishes each confirmed selection at its channel’s next available slot.
 
 Each profile marked Free permits up to three active Buffer destinations across all brands. This is a local check against the declared plan. Buffer controls actual connected channels, lifetime limits, [plan access](https://support.buffer.com/en-us/articles/buffer-pricing-and-features-6pJrOPuzIt) and [API quotas](https://developers.buffer.com/guides/api-limits.html). Postbox only maps existing channels. A definite rejection restores the prior approval or schedule. For an uncertain outcome, [check Buffer and record whether the draft exists](docs/images/reconcile.png) before any retry.
 

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { protectedLogin } from './login-security.mjs';
 import { createLogins } from './auth.mjs';
 import { readFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { openDatabase } from './database.mjs';
 import { readFederation } from './federation.mjs';
 import { createPageLibrary } from './facebook-pages.mjs';
 import { annotate } from './public/page-mentions.js';
-import { sendBufferDraft, readBufferPages, readBufferStatus } from './buffer.mjs';
+import { sendBufferDraft, queueBufferPost, readBufferPages, readBufferStatus } from './buffer.mjs';
 import { measureText } from './public/text-length.js';
 import { createCatalog } from './catalog.mjs';
 import { createInference } from './inference.mjs';
@@ -24,6 +25,7 @@ const staticFiles = new Map([
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/social-copy.js', ['social-copy.js', 'text/javascript; charset=utf-8']],
   ['/page-mentions.js', ['page-mentions.js', 'text/javascript; charset=utf-8']],
+  ['/buffer-queue.js', ['buffer-queue.js', 'text/javascript; charset=utf-8']],
   ['/adapt.js', ['adapt.js', 'text/javascript; charset=utf-8']],
   ['/assistant.js', ['assistant.js', 'text/javascript; charset=utf-8']],
   ['/assistant.css', ['assistant.css', 'text/css; charset=utf-8']],
@@ -110,6 +112,7 @@ const delegatedActionPermissions = new Map([
 ]);
 
 function actions(row, user, channel, now) {
+  if (row.status === 'queue_uncertain') return user.role === 'owner' && !user.delegated ? ['resolve'] : [];
   if (!user.delegated) return workflowActions(row, user.role, channel, now);
   if (user.role === 'agent') return [];
 
@@ -171,7 +174,7 @@ function viewIdea(row, now) {
   return { ...row, expired: expired(row, now) };
 }
 
-export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir,
+export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost,
   monitoring, reporter, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, now: authClock ?? (() => clock().getTime()) });
@@ -198,6 +201,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const recovered = await sql(`UPDATE drafts SET status = 'uncertain', version = version + 1, updatedAt = ?
         WHERE status = 'sending' RETURNING id`).all(at);
       for (const { id } of recovered) await log(id, 'buffer_uncertain', 'System', at);
+      const interruptedQueues = await sql(`UPDATE drafts SET status = 'queue_uncertain', version = version + 1, updatedAt = ?
+        WHERE status = 'queueing' RETURNING id`).all(at);
+      for (const { id } of interruptedQueues) await log(id, 'queue_uncertain', 'System', at);
       const interrupted = await sql(`UPDATE drafts SET status = 'publish_uncertain', version = version + 1, updatedAt = ?
         WHERE status = 'publishing' RETURNING id`).all(at);
       for (const { id } of interrupted) await log(id, 'publish_uncertain', 'System', at);
@@ -217,7 +223,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const drafts = await sql(`SELECT d.id, i.brandId, i.expiresAt, d.status, d.scheduledAt,
         (SELECT a.action FROM activity a WHERE a.draftId=d.id ORDER BY a.id DESC LIMIT 1) AS action
         FROM drafts d JOIN ideas i ON i.id=d.ideaId
-        WHERE d.status IN ('scheduled','approved','uncertain','publish_uncertain')
+        WHERE d.status IN ('scheduled','approved','uncertain','publish_uncertain','queue_uncertain')
           OR d.scheduledAt >= ?`).all(new Date(Date.parse(at) - 2 * 86400000).toISOString());
       const brands = config.brands.map(brand => {
         const today = localDate(brand, at);
@@ -226,7 +232,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         const after = end.toISOString().slice(0, 10);
         const planned = drafts.some(d => {
           if (d.brandId !== brand.id || !d.scheduledAt || d.status === 'archived' ||
-              (expired(d, at) && !['buffer_draft', 'published', 'handed_off'].includes(d.status))) return false;
+              (expired(d, at) && !['buffer_draft', 'buffer_queued', 'published', 'handed_off'].includes(d.status))) return false;
           const day = localDate(brand, d.scheduledAt);
           return day >= today && day < after;
         });
@@ -260,9 +266,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const { expiresAt, pageTags, ...draft } = row;
     if (pageTags && user.role === 'owner' && library) {
       const pages = library.pages(channel?.network);
-      const matches = JSON.parse(pageTags).filter(choice =>
+      const savedTags = JSON.parse(pageTags);
+      const matches = savedTags.filter(choice =>
         pages.some(page => page.id === choice.id && page.name === choice.name));
       if (matches.length) draft.mentions = matches;
+      if (matches.length !== savedTags.length) draft.staleMentions = true;
     }
     const brand = brandFor(user, draft.brandId);
     const isExpired = expired({ expiresAt }, at);
@@ -287,7 +295,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const gaps = [];
     const counts = user.brands.map(brand => {
       const rows = drafts.filter(draft => draft.brandId === brand.id);
-      const filled = new Set(rows.filter(draft => ['handed_off', 'buffer_draft', 'published'].includes(draft.status)
+      const filled = new Set(rows.filter(draft => ['handed_off', 'buffer_draft', 'buffer_queued', 'published'].includes(draft.status)
         || (!draft.expired && ['scheduled', 'sending', 'uncertain', 'publishing', 'publish_uncertain'].includes(draft.status))).map(draft => draft.scheduledDate));
       const today = new Date(`${localDate(brand, at)}T00:00:00.000Z`);
       let gapCount = 0;
@@ -302,7 +310,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         id: brand.id, name: brand.name, gaps: gapCount,
         due: rows.filter(row => row.due).length,
         review: rows.filter(row => !row.expired && row.status === 'review').length,
-        uncertain: rows.filter(row => ['uncertain', 'publish_uncertain'].includes(row.status)).length,
+        uncertain: rows.filter(row => ['uncertain', 'publish_uncertain', 'queue_uncertain'].includes(row.status)).length,
       };
     });
     const base = { instanceId: config.instanceId, now: at };
@@ -328,6 +336,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       };
     });
     const accounts = user.role === 'owner' ? {
+      bufferQueueEnabled: process.env.POSTBOX_ENABLE_BUFFER_QUEUE === '1',
       ...(operations ? { outstandingAlerts: operations.outstanding() } : {}),
       accounts: await catalog.accounts(), settingsEnabled: !!admin, inference: inference?.info(),
     } : {};
@@ -516,7 +525,24 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const at = now();
       if (!Number.isSafeInteger(body.version) || body.version < 1) invalid('Invalid version.');
       if (row.version !== body.version) throw new HttpError(409, 'revision_conflict', 'The draft changed. Refresh and try again.');
-      if (!actions(row, user, channel, at).includes(action)) {
+      if (action === 'queue_buffer') {
+        if (user.delegated || user.role !== 'owner' || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1' ||
+            !['draft', 'review', 'approved'].includes(row.status) || row.expiresAt || row.scheduledAt ||
+            row.bufferId || row.postId || !channel?.canBuffer || channel.archived || channel.id === channel.network) {
+          throw new HttpError(403, 'action_forbidden', 'Public queueing is unavailable for this draft.');
+        }
+        if (body.confirm !== true || body.ideaId !== row.ideaId || body.channel !== row.channel) {
+          invalid('Review and confirm the saved post and destination before queueing.');
+        }
+        if (!isDeepStrictEqual(body.mentions, JSON.parse(row.pageTags ?? '[]'))) {
+          invalid('The saved Page selections changed. Review the post again.');
+        }
+        if (await sql(`SELECT 1 FROM drafts WHERE ideaId=? AND channel=? AND
+            status IN ('sending','uncertain','buffer_draft','queueing','queue_uncertain','buffer_queued','handed_off','published')`)
+          .get(row.ideaId, row.channel)) {
+          throw new HttpError(409, 'duplicate_delivery', 'Check the previous handoff for this idea and channel.');
+        }
+      } else if (!actions(row, user, channel, at).includes(action)) {
         throw new HttpError(403, 'action_forbidden', 'This action is unavailable for this draft.');
       }
 
@@ -557,6 +583,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
           break;
         case 'resolve': {
           if (typeof body.found !== 'boolean') invalid('Invalid found value.');
+          if (row.status === 'queue_uncertain') {
+            row.status = body.found ? 'buffer_queued' : 'approved';
+            auditAction = body.found ? 'queue_resolve_found' : 'queue_resolve_absent';
+            break;
+          }
           const native = row.status === 'publish_uncertain';
           row.status = body.found ? (native ? 'published' : 'buffer_draft') : beforeDelivery(row);
           auditAction = body.found ? 'resolve_found' : 'resolve_absent';
@@ -575,12 +606,14 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
           row.status = 'publishing';
           break;
         }
+        case 'queue_buffer':
         case 'buffer': {
+          const queue = action === 'queue_buffer';
           enforceTextLimit(channel, row.text);
           const destination = await catalog.delivery(row.brandId, row.channel);
           if (!destination) throw new HttpError(403, 'action_forbidden', 'Buffer is unavailable for this draft.');
           delivery = { ...destination, text: row.text };
-          if (Object.hasOwn(body, 'mentions')) {
+          if (queue ? body.mentions.length : Object.hasOwn(body, 'mentions')) {
             if (user.role !== 'owner' || !library || !['facebook_page', 'linkedin'].includes(destination.network) || !destination.organizationId) {
               throw new HttpError(403, 'forbidden', 'Only owners can tag Pages on connected Buffer channels.');
             }
@@ -588,7 +621,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
             if (!tagged) invalid('Choose up to ten matching Page tags. Reopen this action if the list changed.');
             Object.assign(delivery, tagged);
           }
-          row.status = 'sending';
+          if (queue && row.status !== 'approved') await log(id, 'approve', user.name, at);
+          row.status = queue ? 'queueing' : 'sending';
           break;
         }
       }
@@ -597,8 +631,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (!delivery) return result;
 
     const native = action === 'publish';
+    const queue = action === 'queue_buffer';
+    const send = native ? publish : queue ? queueBuffer : sendBuffer;
     let denied = false;
-    if (native ? publish === publishNative : sendBuffer === sendBufferDraft) {
+    if ([publishNative, queueBufferPost, sendBufferDraft].includes(send)) {
       delivery.fetchImpl = async (...args) => {
         const response = await fetch(...args);
         if ([401, 403].includes(response.status)) denied = true;
@@ -607,17 +643,35 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
     let outcome;
     try {
-      outcome = await (native ? publish(delivery) : sendBuffer(delivery));
+      outcome = await send(delivery);
     } catch {
       outcome = { status: 'uncertain' };
     }
 
     return db.transaction(async () => {
       const row = await getDraft(id);
-      if (row.status !== (native ? 'publishing' : 'sending') || row.version !== result.draft.version) {
+      if (row.status !== result.draft.status || row.version !== result.draft.version) {
         throw new HttpError(409, 'revision_conflict', 'The draft changed. Refresh and try again.');
       }
       const rejected = outcome?.status === 'rejected';
+      if (queue) {
+        const known = typeof outcome?.id === 'string' && outcome.id.trim() && !outcome.id.includes(delivery.token);
+        if (known && outcome.status === 'queued' && typeof outcome.dueAt === 'string' && Number.isFinite(Date.parse(outcome.dueAt))) {
+          row.bufferId = outcome.id;
+          row.scheduledAt = new Date(outcome.dueAt).toISOString();
+          row.status = 'buffer_queued';
+          return save(row, user, now(), row.status);
+        }
+        if (known && outcome.status === 'draft') {
+          row.bufferId = outcome.id;
+          row.status = 'buffer_draft';
+          return { ...await save(row, user, now(), row.status), message: 'Saved as a draft only. Check approvals in Buffer.' };
+        }
+        row.status = rejected ? 'approved' : 'queue_uncertain';
+        const saved = await save(row, user, now(), rejected ? (denied ? 'access_denied' : 'queue_rejected') : row.status);
+        return { ...saved, message: rejected ? 'Buffer declined this post. Check permissions, copy and queue capacity.' :
+          'Queueing unconfirmed. Check the Buffer queue and sent posts before retrying.' };
+      }
       if (native) {
         if (outcome?.status === 'success' && typeof outcome.id === 'string' &&
             /^[A-Za-z0-9._:/%~-]{1,512}$/.test(outcome.id) && !outcome.id.includes(delivery.token)) {
@@ -868,7 +922,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can check Buffer.');
       await readAuthorized();
       const row = await sql(joinedDrafts + ' WHERE d.id=?').get(statusCheck[1]);
-      if (!row?.bufferId || row.status !== 'buffer_draft') missing();
+      if (!row?.bufferId || !['buffer_draft', 'buffer_queued'].includes(row.status)) missing();
       const destination = await catalog.delivery(row.brandId, row.channel);
       if (!destination) throw new HttpError(409, 'unavailable', 'Check the Buffer connection for this destination.');
       try {
