@@ -25,13 +25,24 @@ Only the local owner can queue public posts. Enable `POSTBOX_ENABLE_BUFFER_QUEUE
 1. Save your edits. Open the idea and choose [**Review & queue**](images/queue-editor.png) in the footer. Opening the review sends nothing.
 2. Check the [saved text, Page tags, brands and Buffer destinations](images/queue-review.png). Deselect any posts to skip. When a channel has multiple drafts, choose one. Edit copy or tags in the editor before confirming. Existing Buffer drafts must be scheduled in Buffer. Scheduled reminders and time-limited ideas are excluded because the next slot could conflict with them.
 3. Check the [public release confirmation](images/queue-review-mobile.png) and choose **Approve & queue**. Each post goes to the [next available slot](https://developers.buffer.com/guides/posts-and-scheduling.html) in its own channel’s schedule. A slot could be very soon. Keep the page open until the [results](images/queue-results.png) appear.
-4. Postbox records the time Buffer returns in the brand’s timezone. Manage queued posts in Buffer. If approval is required there, a draft may remain unscheduled. For an unconfirmed result, inspect the queue, drafts and sent posts in Buffer before resolving it in Postbox. Check each card before another attempt. Postbox never automatically retries a public request.
+4. Choose [**Go home**](images/queue-complete.png) to return to the planner with the result count. Postbox records the time Buffer returns in the brand’s timezone. Manage queued posts in Buffer. If approval is required there, a draft may remain unscheduled. For an unconfirmed result, inspect the queue, drafts and sent posts in Buffer before resolving it in Postbox. Check each card before another attempt. Postbox never automatically retries a public request.
 
 ### Reconnect a Buffer channel
 
 The [planner](images/buffer-alert.png) shows owners which brand and channel need attention, including [on mobile](images/buffer-alert-mobile.png). **Channels** puts [affected accounts](images/buffer-account-alert.png) first. You can keep editing drafts while a channel is offline.
 
 For **Disconnected**, choose **Open Buffer channels**, select **Refresh** beside the affected channel and sign in again. For **Locked**, check the plan in Buffer. For **Missing API key**, choose **Manage connection** in Postbox. **Unavailable** means the last check lacked a usable match or a specific reason. Choose **Recheck Buffer** to update that account’s channels and clear resolved warnings.
+
+### Cross-mentions in generated drafts
+
+1. As the local owner, open [**Settings → Mentions**](images/mention-handles.png). Enter the exact name used in your copy. A property can have saved handles without having a Postbox brand or channel.
+2. Check suggestions from connected channels and earlier local drafts. A **Name guess** is unverified. Use **View profile** to check the account, then select a suggestion or enter the handle yourself. Save only the networks you know. Editing or removing an entry affects future generations.
+3. [**Mention other saved accounts in generated drafts**](images/mention-preference.png) starts on. Switch it off in the composer to remember that choice in this browser. It applies to new channel generations and accepted revisions. Opening or typing in a draft never adds a tag automatically.
+4. [Review the draft cards](images/mention-generated.png). A unique exact name can match once per property. The posting brand and destination are excluded by name. Check the text before saving, especially if you post under several names.
+
+For Facebook and LinkedIn, scan Buffer once as described below. Postbox preselects known Page tags and highlights them. Click the × to leave a name as plain text. Matching reads saved lists locally, without another scan or model request.
+
+Threads and Bluesky use [full handles in the text](https://support.buffer.com/articles/adding-mentions-tags-in-posts-ulm0tGb2Ej). Edit the text to remove a handle. Direct Bluesky posts are plain text without mention facets. X (Twitter) is available for manual handoff only. Its counter is an estimate. Check the weighted length in X.
 
 ### Reuse Facebook Page mentions
 

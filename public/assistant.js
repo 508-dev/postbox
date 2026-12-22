@@ -98,7 +98,7 @@ async function readImage(file) {
   return value;
 }
 
-export function mountAssistant({ form, input, destination, brand, idea, info, api, onGuardChange }) {
+export function mountAssistant({ form, input, destination, brand, idea, info, api, onGuardChange, tags }) {
   if (!info) return;
   const profiles = info.profiles || [];
   const panel = node('details', null, 'inference-box inference-composer');
@@ -288,7 +288,8 @@ export function mountAssistant({ form, input, destination, brand, idea, info, ap
   function applyCopy() {
     sync();
     if (apply.disabled || !isActive(panel)) return;
-    input.value = copyResult.text;
+    if (tags) tags.generated(copyResult.text, copyResult.pages);
+    else input.value = copyResult.text;
     copyResult = undefined;
     preview.hidden = true;
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -323,7 +324,8 @@ export function mountAssistant({ form, input, destination, brand, idea, info, ap
         if (!payload.image) throw new Error('Choose an image to edit.');
       }
       if (!isActive(panel)) return;
-      const result = await api('/inference/generate', payload);
+      const [result, pages] = await Promise.all([api('/inference/generate', payload),
+        payload.kind === 'text' ? tags?.loadPages() : undefined]);
       if (!isActive(panel)) return;
       const stale = snapshot.channel !== channel() || (payload.kind === 'text' &&
         (snapshot.version !== copyVersion || original !== input.value));
@@ -363,7 +365,7 @@ export function mountAssistant({ form, input, destination, brand, idea, info, ap
         if (typeof result.text !== 'string' || !result.text.trim() || result.text.length > 8000) {
           throw new Error('The provider did not return draft copy within the 8,000-character limit.');
         }
-        copyResult = { ...snapshot, text: result.text };
+        copyResult = { ...snapshot, text: result.text, pages };
         copyPreview.textContent = result.text;
       }
       const resultPanel = imageResult ? media : preview;

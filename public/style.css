@@ -400,6 +400,12 @@ input[aria-invalid=true] { border-color: #aa452a; }
 .adapt-settings select { margin-top: .45rem; }
 .adapt-settings p { margin: .65rem 0 .9rem; }
 .adapt-settings #generate-brand-posts { min-width: 12rem; }
+.auto-pages-setting { margin: .85rem 0; }
+.auto-pages-setting .auto-pages { display: flex; align-items: flex-start; gap: .55rem; line-height: 1.35; margin: 0; }
+.auto-pages input { width: 1.1rem; height: 1.1rem; flex: none; accent-color: #225d4a; margin: .1rem 0 0; }
+.auto-pages-setting p { margin: .3rem 0 0 1.65rem; font-size: .83rem; }
+.handle-options > div { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; margin-top: .4rem; font-size: .85rem; }
+.handle-options button { background: #e6f1e8; color: #184932; font-size: .85rem; overflow-wrap: anywhere; }
 .rewrite-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; margin-top: .5rem; }
 .rewrite-tools button { font-size: .88rem; padding: .45rem .75rem; }
 .rewrite-tools .subtle { flex: 1 1 14rem; font-size: .8rem; overflow-wrap: anywhere; }

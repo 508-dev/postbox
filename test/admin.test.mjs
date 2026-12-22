@@ -127,3 +127,26 @@ test('failed setup attempts persist across restart and a new code restores acces
   assert.ok(admin.setup({ ...brand, code: replacement }, HttpError).token);
   assert.equal(admin.claimed(), true);
 });
+
+test('owner mention directory validates per-network handles and guards stale edits and deletions', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'postbox-handles-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = newInstance([]);
+  provision(config, 'owner', 'owner', []);
+  const admin = createAdmin({ dir, config });
+  const save = (entry, previous) => admin.saveMention({ entry, previous }, HttpError);
+  const input = { name: 'Port Vale', threads: '@port.vale', bluesky: 'pv.example', twitter: 'pv' };
+  for (const invalid of [{ threads: 'a b' }, { threads: 'bad..tag' }, { bluesky: 'guess' }, { twitter: 'a.b' },
+    { name: '' }, { twitter: 'a'.repeat(16) }, { bluesky: 'https://foo.test' }, { threads: 3 }]) {
+    assert.throws(() => save({ ...input, ...invalid }), { status: 400 });
+  }
+  save(input);
+  const [saved] = config.mentionHandles;
+  assert.equal(saved.threads, 'port.vale');
+  assert.throws(() => save({ ...input, name: 'PORT VALE' }), { status: 400 });
+  save({ name: 'Port Vale', twitter: 'new' }, saved);
+  assert.throws(() => save(null, saved), { status: 409 });
+  assert.equal(JSON.parse(readFileSync(join(dir, 'config.json'))).mentionHandles[0].twitter, 'new');
+  save(null, config.mentionHandles[0]);
+  assert.deepEqual(config.mentionHandles, []);
+});

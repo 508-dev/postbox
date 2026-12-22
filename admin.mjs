@@ -1,4 +1,5 @@
 import { isNative } from './native.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -129,6 +130,23 @@ export function createAdmin({ dir, config, clock = Date.now }) {
     return { brand };
   }
 
+  function saveMention({ previous, entry }, HttpError) {
+    const mentionHandles = [...(config.mentionHandles ?? [])];
+    const i = previous ? mentionHandles.findIndex(item => isDeepStrictEqual(item, previous)) : mentionHandles.length;
+    if (i < 0) throw new HttpError(409, 'revision_conflict', 'This mention changed. Reopen Mentions and try again.');
+    if (entry === null && previous) mentionHandles.splice(i, 1);
+    else {
+      const handle = key => typeof entry?.[key] === 'string' ? entry[key].trim().replace(/^@/, '') : entry?.[key] ?? '';
+      mentionHandles[i] = { name: typeof entry?.name === 'string' ? entry.name.trim() : '',
+        threads: handle('threads'), bluesky: handle('bluesky'), twitter: handle('twitter') };
+    }
+    const next = { ...config, mentionHandles };
+    try { validate(next); }
+    catch (error) { throw new HttpError(400, 'invalid_input', error.message); }
+    commit(next);
+    return { ok: true };
+  }
+
   function tokenPath(provider, id) {
     if ((!['buffer', 'metricool'].includes(provider) && !isNative(provider)) || typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(id)) {
       throw new Error('Invalid provider account.');
@@ -173,5 +191,5 @@ export function createAdmin({ dir, config, clock = Date.now }) {
     commit(next);
   }
 
-  return { claimed, setup, saveBrand, getToken, setToken, saveUsers, expiry };
+  return { claimed, setup, saveBrand, saveMention, getToken, setToken, saveUsers, expiry };
 }

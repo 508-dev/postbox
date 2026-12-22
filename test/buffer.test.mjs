@@ -119,6 +119,7 @@ test('counts raw text as UTF-8 bytes, Unicode code points, or graphemes', () => 
     ['reddit', null, 'characters', false],
     ['email', null, 'characters', false],
     ['bluesky', 300, 'graphemes', true],
+    ['twitter', 280, 'characters', false],
     ['mastodon', 500, 'characters', true],
     ['custom', null, 'characters', false],
   ]);

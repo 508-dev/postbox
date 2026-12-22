@@ -195,7 +195,8 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
     const spec = byNetwork.get(network);
     if (!spec) invalid('Unknown network.');
     const title = label(name);
-    if (/^(twitter|x)$/i.test(title)) invalid('Unsupported network.');
+    if (network === 'twitter' && accountId !== null) invalid('X drafts require manual handoff.');
+    if (network !== 'twitter' && /^(twitter|x)$/i.test(title)) invalid('Choose X for manual Twitter drafts.');
     if ((await channels(brandId)).some(c => !c.archived && !(c.provider === 'manual' && builtins.includes(c.id)) && c.name.toLowerCase() === title.toLowerCase())) {
       conflict('Choose a distinct destination name for this brand.');
     }

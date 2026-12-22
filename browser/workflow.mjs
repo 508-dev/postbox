@@ -2547,4 +2547,97 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   await page.click('#review-buffer');
   await page.getByText('1 of 4 selected · 3 unavailable').waitFor();
   assert.equal(sent.length, 3);
+  await page.check('#queue-confirm');
+  await page.click('#queue-submit');
+  await page.getByText('Post queued', { exact: true }).waitFor();
+  await page.locator('#queue-home:enabled').waitFor();
+  await capture('queue-complete');
+  await page.click('#queue-home');
+  await page.waitForFunction(() => location.hash === '' && !document.querySelector('#drawer').open);
+  assert.match(await page.innerText('#workspace-message'), /1 queued/);
+  assert.equal(sent.length, 4);
+});
+
+test('generated cross-mentions use local owner choices for Pages and per-network handles', async t => {
+  let scans = 0;
+  const copy = 'Tide Atlas joins Island Arts for a harbour walk this weekend.';
+  const { page, capture } = await desk(t, {
+    inferenceFetch: async (url, options) => {
+      assert.doesNotMatch(options.body, /island_arts|island\.example/);
+      const content = options.body.includes('d2') ? JSON.stringify({ d1: copy, d2: copy, d3: copy }) : copy;
+      return Response.json({ choices: [{ message: { content } }] });
+    },
+    discover: async () => [{ id: 'tide-page', name: 'Tide Atlas', network: 'facebook_page' }],
+    lookupPages: async () => {
+      scans++;
+      return [{ id: '151', name: 'Tide Atlas' }, { id: '217', name: 'Island Arts' }];
+    },
+  });
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  async function post(path, data) {
+    const response = await page.request.post(new URL('/api/v1/' + path, page.url()).href, { headers, data });
+    assert.ok(response.ok(), await response.text());
+    return response.json();
+  }
+  await post('inference/save', { provider: 'openrouter', name: 'Studio writing', textModel: 'fixture/writer', apiKey: 'synthetic' });
+  await post('accounts', { id: 'art', name: 'Ferry', provider: 'buffer', plan: 'free', remoteId: 'org' });
+  await post('accounts/art/token', { token: 'synthetic' });
+  await post('accounts/art/discover', {});
+  const { channel } = await post('channels', { brandId: 'tide', name: 'Ferry', network: 'facebook_page', accountId: 'art', targetId: 'tide-page' });
+  await post('facebook-pages', { brandId: 'tide', channel: channel.id, mode: 'scan' });
+  const { channel: threads } = await post('channels', { brandId: 'tide', name: 'Ferry desk', network: 'threads' });
+  await post('channels', { brandId: 'tide', name: 'X', network: 'twitter' });
+  await post('channels', { brandId: 'tide', name: 'Sky', network: 'bluesky' });
+  const { idea: earlier } = await post('ideas', { brandId: 'tide', title: 'Earlier visit' });
+  await post('drafts', { ideaId: earlier.id, channel: threads.id, text: 'Island Arts (@island_arts) hosted our previous visit.' });
+  const { idea } = await post('ideas', { brandId: 'tide', title: 'Harbour walk', body: 'Walk by the water.' });
+  await page.reload();
+  await page.click('#settings');
+  await page.getByRole('button', { name: 'Mentions', exact: true }).click();
+  await page.fill('#mention-name', 'Island Arts');
+  assert.equal(await page.getByRole('link', { name: 'Check @islandarts on twitter' }).getAttribute('href'), 'https://x.com/islandarts');
+  await page.fill('#mention-bluesky', '@island.example');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#mention-twitter').scrollIntoViewIfNeeded();
+  await capture('mention-mobile-handles');
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  await capture('mention-handles');
+  await page.getByRole('button', { name: 'Name guess · @islandarts', exact: true }).click();
+  await page.getByRole('button', { name: /Past mention · @island_arts/ }).click();
+  assert.equal(await page.inputValue('#mention-threads'), '@island_arts');
+  await page.click('#drawer-form button.primary');
+  await page.getByText('Handles saved.').waitFor();
+  await page.click('#close-drawer');
+  await page.evaluate(id => history.replaceState(null, '', '#/ideas/' + id), idea.id);
+  await page.reload();
+  await page.fill('#main-post', 'A waterfront walk hosted by Island Arts.');
+  assert.ok(await page.isChecked('#auto-pages'));
+  await page.click('#adapt-preview');
+  const card = name => page.locator('.adapt-card').filter({ hasText: name }).first();
+  const fb = card('Facebook Pages');
+  await fb.locator('.mention-highlights mark').waitFor();
+  await page.waitForSelector('#save-variants:enabled');
+  assert.deepEqual(await fb.locator('mark').allTextContents(), ['Island Arts']);
+  assert.equal(await fb.locator('textarea').first().inputValue(), copy);
+  for (const [site, handle] of [['Threads', '@island_arts'], ['Bluesky', '@island.example'], ['X (Twitter)', '@islandarts']]) {
+    assert.equal(await card(site).locator('textarea').first().inputValue(), copy.replace('Island Arts', handle));
+  }
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  await capture('mention-preference');
+  await fb.evaluate(el => el.scrollIntoView({ block: 'start' }));
+  await capture('mention-generated');
+  await fb.getByRole('button', { name: 'Remove tag for Island Arts' }).click();
+  assert.equal(await fb.locator('mark').count(), 0);
+  await page.uncheck('#auto-pages');
+  page.once('dialog', dialog => dialog.accept());
+  await page.click('#adapt-preview');
+  await page.waitForSelector('#save-variants:enabled');
+  assert.equal(await card('Threads').locator('textarea').first().inputValue(), copy);
+  assert.equal(await fb.locator('mark').count(), 0);
+  assert.equal(scans, 1);
+  await page.click('#save-variants');
+  await page.waitForSelector('#drawer', { state: 'hidden' });
+  await page.locator('#ideas .card').filter({ hasText: 'Harbour walk' }).click();
+  assert.ok(!await page.isChecked('#auto-pages'));
 });
