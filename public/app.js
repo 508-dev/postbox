@@ -471,7 +471,6 @@ function liveUsage(form, input, destination, initial) {
       const request = pageLookup(channel);
       const tags = current ? [] : initial;
       picker = request || tags?.length ? pagePicker({ input, request, button, node, network: channel.network, initial: tags }) : undefined;
-      if (picker) input.after(picker.element);
       current = channel.id;
     }
     if (picker) picker.update(event);
