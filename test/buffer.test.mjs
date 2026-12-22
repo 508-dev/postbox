@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readBufferStatus, countText, discoverTargets, networks, sendBufferDraft } from '../buffer.mjs';
+import { queueBufferPost, readBufferStatus, countText, discoverTargets, networks, sendBufferDraft } from '../buffer.mjs';
 
 const input = {
   token: 'fictional-test-token',
@@ -353,4 +353,28 @@ test('Mastodon Buffer drafts weight links and remote mentions against the instan
   assert.equal((await sendBufferDraft({ ...options, fetchImpl })).status, 'success');
   assert.equal((await sendBufferDraft({ ...options, fetchImpl, limit: 529 })).status, 'rejected');
   assert.equal(calls, 1);
+});
+
+test('queue requests use automatic next slots and require proof of the returned channel and schedule', async () => {
+  const post = { id: 'queued-1', status: 'scheduled', schedulingType: 'automatic', channelId: input.channelId,
+    dueAt: '2030-05-01T01:00:00Z' };
+  for (const [override, status] of [[{}, 'queued'], [{ channelId: 'wrong' }, 'uncertain'],
+    [{ status: 'needs_approval' }, 'draft'], [{ status: 'draft' }, 'draft'],
+    [{ schedulingType: 'notification' }, 'uncertain'], [{ dueAt: null }, 'uncertain'], [{ status: 'error' }, 'uncertain']]) {
+    let calls = 0;
+    const result = await queueBufferPost({ ...input, fetchImpl: async (_, opts) => {
+      calls++;
+      const { query, variables } = JSON.parse(opts.body);
+      assert.match(query, /channelId status dueAt schedulingType/);
+      assert.equal(variables.input.saveToDraft, false);
+      assert.equal(variables.input.mode, 'addToQueue');
+      assert.equal(variables.input.schedulingType, 'automatic');
+      assert.equal(variables.input.needsApproval, false);
+      assert.equal(opts.redirect, 'error');
+      return Response.json({ data: { createPost: { __typename: 'PostActionSuccess', post: { ...post, ...override } } } });
+    } });
+    assert.equal(calls, 1);
+    assert.equal(result.status, status);
+    if (status === 'queued') assert.equal(result.dueAt, '2030-05-01T01:00:00.000Z');
+  }
 });

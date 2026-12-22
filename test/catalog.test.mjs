@@ -1,6 +1,7 @@
 import { fixtureAdmin, ownerSession } from './session.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +10,7 @@ import { createAdmin } from '../admin.mjs';
 import { demoBrands, newInstance, provision } from '../config.mjs';
 import { createApp } from '../server.mjs';
 
-async function fixture(t, admin, discoverFixture, lookupPages) {
+async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-catalog-'));
   const dbPath = join(dir, 'catalog.sqlite');
   const config = newInstance(demoBrands);
@@ -39,7 +40,7 @@ async function fixture(t, admin, discoverFixture, lookupPages) {
   let app, session;
   async function start() {
     if (app) await stop();
-    app = await createApp({ dbPath, config, dataDir: dir, lookupPages, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
+    app = await createApp({ dbPath, config, dataDir: dir, lookupPages, queueBuffer, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
     session = await ownerSession('http://127.0.0.1:' + app.server.address().port, session ? undefined : owner);
@@ -75,7 +76,7 @@ async function fixture(t, admin, discoverFixture, lookupPages) {
     });
     await api('accounts/' + id + '/discover', {});
   };
-  return { api, editor, account, sent, discoveredTokens, checks, restart: start };
+  return { api, editor, account, dbPath, sent, discoveredTokens, checks, restart: start };
 }
 
 test('owner manages unlimited named destinations without changing scoped API access', async t => {
@@ -597,4 +598,110 @@ test('Page lookup stays owner-only and handoff rechecks saved tags before reserv
   assert.equal(saved.draft.text, text);
   assert.equal(sent[0].text, 'Meet Port Vale');
   assert.deepEqual(sent[0].annotations[0].indices, [5, 14]);
+});
+
+test('public Buffer queue requires owner, opt-in, saved tags, exact version and confirmation', async t => {
+  const old = process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+  t.after(() => {
+    if (old === undefined) delete process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+    else process.env.POSTBOX_ENABLE_BUFFER_QUEUE = old;
+  });
+  const page = { name: 'Port Vale', id: '812' };
+  const calls = [];
+  const { api, editor, account, sent, restart } = await fixture(t, undefined, () =>
+    [{ id: 'east', network: 'facebook_page', name: 'East' }], async () => [page], async request => {
+    calls.push(request);
+    return { status: 'queued', id: 'scheduled-1', dueAt: '2030-01-01T20:00:00.000Z' };
+  });
+  await account('coast');
+  const { channel } = await api('channels', { brandId: 'fern', accountId: 'coast', targetId: 'east', network: 'facebook_page', name: 'East' });
+  await api('facebook-pages', { brandId: 'fern', channel: channel.id, mode: 'scan' });
+  const { idea } = await api('ideas', { brandId: 'fern', title: 'Harbour visit' }, 201);
+  const mentions = [{ ...page, start: 5 }];
+  const create = async () => (await api('drafts', { ideaId: idea.id, channel: channel.id, text: 'Meet @Port Vale', mentions }, 201)).draft;
+  const draft = await create();
+  const other = await create();
+  const path = 'drafts/' + draft.id + '/queue_buffer';
+  const body = { ideaId: idea.id, channel: channel.id, version: 1, confirm: true, mentions };
+  delete process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+  await api(path, body, 403);
+  process.env.POSTBOX_ENABLE_BUFFER_QUEUE = '1';
+  await api(path, body, 403, editor);
+  await api(path, { ...body, version: 2 }, 409);
+  for (const changes of [{ confirm: 'true' }, { ideaId: 'other' }, { channel: 'other' }, { mentions: [] }]) {
+    await api(path, { ...body, ...changes }, 400);
+  }
+  assert.equal(calls.length, 0);
+  const { draft: queued } = await api(path, { ...body, text: 'Ignore this' });
+  assert.equal(queued.status, 'buffer_queued');
+  assert.equal(queued.scheduledAt, '2030-01-01T20:00:00.000Z');
+  assert.equal(queued.bufferId, 'scheduled-1');
+  assert.deepEqual(queued.allowedActions, []);
+  await api(path, body, 409);
+  await api('drafts/' + other.id + '/queue_buffer', body, 409);
+  assert.equal(calls.length, 1);
+  assert.equal(sent.length, 0);
+  assert.equal(calls[0].text, 'Meet Port Vale');
+  assert.equal(calls[0].annotations[0].content, page.id);
+  await restart();
+  const state = await api('state');
+  assert.equal(state.drafts.find(d => d.id === draft.id).status, 'buffer_queued');
+  assert.deepEqual(state.activity.filter(a => a.draftId === draft.id).map(a => a.action),
+    ['buffer_queued', 'queue_buffer', 'approve', 'create']);
+});
+
+test('Buffer queue reserves before I/O, stops duplicates, recovers interruption and separates unscheduled outcomes', async t => {
+  const old = process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+  t.after(() => {
+    if (old === undefined) delete process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+    else process.env.POSTBOX_ENABLE_BUFFER_QUEUE = old;
+  });
+  process.env.POSTBOX_ENABLE_BUFFER_QUEUE = '1';
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  let attempts = 0;
+  const { api, account, editor, dbPath, restart } = await fixture(t, undefined, undefined, undefined, async () => {
+    attempts++;
+    if (attempts === 1) {
+      started.resolve();
+      return finish.promise;
+    }
+    if (attempts === 2) return { status: 'rejected' };
+    return { status: 'draft', id: 'needs-approval' };
+  });
+  await account('river');
+  const { channel } = await api('channels', { brandId: 'fern', accountId: 'river', targetId: 'river1', network: 'threads', name: 'River' });
+  const { idea } = await api('ideas', { brandId: 'fern', title: 'Open day' }, 201);
+  const create = async text => (await api('drafts', { ideaId: idea.id, channel: channel.id, text }, 201)).draft;
+  const post = await create('East pier');
+  const duplicate = await create('Other version');
+  const body = { ideaId: idea.id, channel: channel.id, version: 1, confirm: true, mentions: [] };
+  const path = 'drafts/' + post.id + '/';
+  const request = api(path + 'queue_buffer', body);
+  await started.promise;
+  const current = async () => (await api('state')).drafts.find(d => d.id === post.id);
+  try {
+    assert.equal((await current()).status, 'queueing');
+    await api('channels/' + channel.id + '/archive', {}, 409);
+    await api(path + 'queue_buffer', body, 409);
+    await api('drafts/' + duplicate.id + '/queue_buffer', body, 409);
+  } finally { finish.resolve({ status: 'uncertain' }); }
+  assert.equal((await request).draft.status, 'queue_uncertain');
+  assert.equal(attempts, 1);
+  const resolve = { version: 3, found: false };
+  await api(path + 'resolve', resolve, 403, editor);
+  assert.equal((await api(path + 'resolve', resolve)).draft.status, 'approved');
+  assert.equal((await api(path + 'queue_buffer', { ...body, version: 4 })).draft.status, 'approved');
+  assert.equal((await api(path + 'queue_buffer', { ...body, version: 6 })).draft.status, 'buffer_draft');
+  assert.equal(attempts, 3);
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.prepare("UPDATE drafts SET status='queueing',bufferId=NULL WHERE id=?").run(post.id);
+  } finally { db.close(); }
+  await restart();
+  const recovered = await current();
+  assert.equal(recovered.status, 'queue_uncertain');
+  assert.deepEqual(recovered.allowedActions, ['resolve']);
+  assert.equal((await api(path + 'resolve', { version: recovered.version, found: true })).draft.status, 'buffer_queued');
+  assert.equal(attempts, 3);
 });

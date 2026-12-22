@@ -130,12 +130,12 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
       for (const d of drafts) {
         const name = brands.find(b => b.id === d.brandId)?.name;
         if (!name) continue;
-        if (['publish_uncertain', 'uncertain'].includes(d.status)) {
-          items.push(alert(d.id, 'uncertain', 'critical', name + (d.status === 'uncertain' ? ' · Check Buffer drafts.' : ' · Check the public account.'), d.id));
+        if (['publish_uncertain', 'uncertain', 'queue_uncertain'].includes(d.status)) {
+          items.push(alert(d.id, 'uncertain', 'critical', name + (d.status === 'queue_uncertain' ? ' · Check the Buffer queue and sent posts.' : d.status === 'uncertain' ? ' · Check Buffer drafts.' : ' · Check the public account.'), d.id));
         } else if (['scheduled', 'approved'].includes(d.status) && !(d.expiresAt && Date.parse(d.expiresAt) <= time)) {
           if (d.action === 'access_denied') {
             items.push(alert(d.id, 'denied', 'critical', name + ' · Check provider permissions before retrying.', d.id));
-          } else if (['publish_rejected', 'buffer_rejected'].includes(d.action)) {
+          } else if (['publish_rejected', 'buffer_rejected', 'queue_rejected'].includes(d.action)) {
             items.push(alert(d.id, 'rejected', 'warning', name + ' · Review the destination and copy.', d.id));
           } else if (d.status === 'scheduled' && Date.parse(d.scheduledAt) <= time - 15 * minute) {
             items.push(alert(d.id, 'overdue', 'warning', name + ' · Due more than 15 minutes ago.', d.id));
@@ -176,7 +176,7 @@ export function createOperations({ dir, clock, collect, peers, send = deliver, s
             ...carry(id).filter(a => a.code !== 'workspace'),
           ];
           const list = [];
-          if (drafts.some(d => ['publish_uncertain', 'uncertain'].includes(d.status))) {
+          if (drafts.some(d => ['publish_uncertain', 'uncertain', 'queue_uncertain'].includes(d.status))) {
             list.push(incident('uncertain', 'critical', 'Open workspace to reconcile.'));
           }
           if (drafts.some(d => d.due && Date.parse(d.scheduledAt) <= time - 15 * minute)) {

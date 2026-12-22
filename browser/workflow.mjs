@@ -19,7 +19,7 @@ function selectedIdeaBrands(page) {
   return page.locator('.idea-choice input:checked').evaluateAll(checked => checked.map(input => input.value));
 }
 
-async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
+async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, queueBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
   if (separate) config.brands[0].overview = false;
@@ -33,7 +33,7 @@ async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, m
   const now = new Date('2030-06-03T17:00:00Z');
   if (!unclaimed) await seedDemo({ config, dbPath, databaseUrl, token, now });
   const admin = createAdmin({ dir, config });
-  const app = await createApp({ config, admin, lookupPages, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, discover, publish, clock: () => now });
+  const app = await createApp({ config, admin, lookupPages, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, queueBuffer, discover, publish, clock: () => now });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -2463,4 +2463,88 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   await garden.locator('.page-picker > summary').click();
   await garden.getByText('Island Arts').waitFor();
   assert.equal(scans, 3);
+});
+
+test('owner reviews saved posts across brands and explicitly queues selected Buffer channels only', async t => {
+  const old = process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+  t.after(() => {
+    if (old === undefined) delete process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+    else process.env.POSTBOX_ENABLE_BUFFER_QUEUE = old;
+  });
+  process.env.POSTBOX_ENABLE_BUFFER_QUEUE = '0';
+  const sent = [];
+  const targets = [
+    ['tide', 'facebook_page', 'Tide Atlas', 'Sailing with @Island Arts this Saturday. Join our sunrise print walk along the harbour.'],
+    ['tide', 'threads', 'tideatlas', 'First ferry at 7. Bring a sketchbook and meet us by the blue kiosk. Who’s coming?'],
+    ['fern', 'linkedin', 'Fern & Fold', 'We’re bringing our print workshop to the waterfront. Meet the artists behind this year’s coastal series.'],
+    ['fern', 'bluesky', 'fern.example', 'One ferry, two inks and a morning by the water. See you on the pier!'],
+  ];
+  const { page, capture } = await desk(t, {
+    discover: async () => targets.map(([, network, name]) => ({ network, name, id: network })),
+    lookupPages: async () => [{ id: '121', name: 'Island Arts' }],
+    queueBuffer: async delivery => {
+      sent.push(delivery);
+      if (delivery.network === 'threads') return { status: 'uncertain' };
+      return { status: 'queued', id: 'test-' + delivery.network, dueAt: '2030-06-05T18:00:00.000Z' };
+    },
+  });
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  const post = async (route, data) => {
+    const response = await page.request.post(new URL('/api/v1/' + route, page.url()).href, { headers, data });
+    assert.ok(response.ok(), await response.text());
+    return response.json();
+  };
+  const { ideas } = await post('ideas', { title: 'Printmaking by the harbour', variants: [{ brandId: 'tide' }, { brandId: 'fern' }] });
+  await post('accounts', { id: 'studio', name: 'Harbour Studio', provider: 'buffer', plan: 'paid', remoteId: 'org' });
+  await post('accounts/studio/token', { token: 'fixture-only' });
+  await post('accounts/studio/discover', {});
+  for (const [brandId, network, name, text] of targets) {
+    const { channel } = await post('channels', { brandId, network, accountId: 'studio', name, targetId: network });
+    let mentions;
+    if (network === 'facebook_page') {
+      await post('facebook-pages', { brandId, channel: channel.id, mode: 'scan' });
+      mentions = [{ id: '121', name: 'Island Arts', start: text.indexOf('@') }];
+    }
+    await post('drafts', { ideaId: ideas.find(i => i.brandId === brandId).id, channel: channel.id, text, mentions });
+  }
+  await page.evaluate(id => history.replaceState(null, '', '#/ideas/' + id), ideas[0].id);
+  await page.reload();
+  await page.click('#review-buffer');
+  await page.getByText(/Review only/).waitFor();
+  assert.ok(await page.isHidden('#queue-submit'));
+  process.env.POSTBOX_ENABLE_BUFFER_QUEUE = '1';
+  await page.reload();
+  const editor = page.locator('.adapt-card').filter({ hasText: 'Threads' }).locator('textarea').first();
+  const before = await editor.inputValue();
+  await editor.fill('Unsaved draft');
+  await page.click('#review-buffer');
+  await page.getByText(/Save or cancel your edits/).waitFor();
+  await editor.fill(before);
+  await capture('queue-editor');
+  await page.click('#review-buffer');
+  await page.getByText('4 of 4 selected').waitFor();
+  assert.equal(await page.innerText('.queue-post mark'), '@Island Arts');
+  assert.equal(sent.length, 0);
+  assert.ok(await page.isDisabled('#queue-submit'));
+  await capture('queue-review');
+  await page.check('#queue-confirm');
+  await page.locator('.queue-post').filter({ hasText: 'Bluesky' }).locator('input').uncheck();
+  assert.ok(!await page.isChecked('#queue-confirm'));
+  assert.ok(await page.isDisabled('#queue-submit'));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.check('#queue-confirm');
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  assert.ok(await page.locator('#drawer').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture('queue-review-mobile');
+  await page.click('#queue-submit');
+  await page.getByText('2 queued · Check 1 in Buffer').waitFor();
+  await page.locator('.queue-footer button:enabled').first().waitFor();
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await capture('queue-results');
+  assert.deepEqual(sent.map(x => x.network).sort(), ['facebook_page', 'linkedin', 'threads']);
+  assert.equal(sent.find(x => x.network === 'facebook_page').annotations[0].content, '121');
+  await page.getByText('Back to editor').click();
+  await page.click('#review-buffer');
+  await page.getByText('1 of 4 selected · 3 unavailable').waitFor();
+  assert.equal(sent.length, 3);
 });

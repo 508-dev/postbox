@@ -1,5 +1,6 @@
 import { markdownExample } from './social-copy.js';
 import { mountPages, pagePicker, markedCopy } from './page-mentions.js';
+import { reviewQueue } from './buffer-queue.js';
 import { passwordPair } from './password.js';
 import { passkeyRequest, securityPanel } from './security.js';
 import { mountHealth } from './health.js';
@@ -39,6 +40,7 @@ function isDirect(provider) {
 const statuses = {
   draft: 'Draft', review: 'In review', approved: 'Approved', scheduled: 'Scheduled',
   handed_off: 'Handed off', sending: 'Sending', buffer_draft: 'Buffer draft',
+  queueing: 'Queueing in Buffer', buffer_queued: 'Queued in Buffer', queue_uncertain: 'Buffer queue unconfirmed',
   publishing: 'Publishing', publish_uncertain: 'Public post unconfirmed', published: 'Published',
   uncertain: 'Needs reconciliation', archived: 'Archived',
 };
@@ -57,6 +59,9 @@ const historyLabels = {
   approve: 'Approved', request_changes: 'Requested changes', schedule: 'Set schedule',
   handoff: 'Confirmed manual handoff', buffer: 'Requested Buffer draft',
   buffer_draft: 'Saved to Buffer drafts', buffer_rejected: 'Buffer rejected draft',
+  queue_buffer: 'Requested public scheduling in Buffer', buffer_queued: 'Queued in Buffer',
+  queue_rejected: 'Buffer declined scheduling', queue_uncertain: 'Buffer queue unconfirmed',
+  queue_resolve_found: 'Confirmed in Buffer queue or sent posts', queue_resolve_absent: 'Confirmed absent from Buffer',
   buffer_uncertain: 'Buffer outcome unconfirmed', resolve: 'Recorded Buffer outcome',
   resolve_found: 'Confirmed draft in Buffer', resolve_absent: 'Confirmed draft absent from Buffer',
   archive: 'Archived',
@@ -677,7 +682,7 @@ function render() {
 }
 
 function draftAttention(draft) {
-  if (['handed_off', 'buffer_draft', 'published', 'archived'].includes(draft.status)) return '';
+  if (['handed_off', 'buffer_draft', 'buffer_queued', 'published', 'archived'].includes(draft.status)) return '';
   if (draft.expired) return 'Expired';
   return draft.due ? 'Due' : '';
 }
@@ -1246,7 +1251,45 @@ function openAdaptation(idea, groups, previous) {
     ui: { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity },
   });
   assistantGuard = guard;
+  if (workspaceView === localView && state.user.role === 'owner' &&
+      attached.some(draft => destinationFor(draft)?.provider === 'buffer')) {
+    const review = button('Review & queue', () => {
+      if (writing || reading || panel !== current || workspaceView !== localView) return;
+      if (guard.isPending()) return drawerError('Wait for the current operation before reviewing.');
+      if (guard.isDirty()) return drawerError('Save or cancel your edits before reviewing saved posts.');
+      openBufferReview(idea, included);
+    });
+    review.id = 'review-buffer';
+    form.querySelector('.adapt-footer').append(review);
+  }
   updateGuard();
+}
+
+function openBufferReview(idea, included) {
+  const drafts = state.drafts.filter(d => included.has(d.ideaId) && d.status !== 'archived' &&
+    destinationFor(d)?.provider === 'buffer').map(d => ({
+      ...d, expiresAt: state.ideas.find(i => i.id === d.ideaId)?.expiresAt,
+    }));
+  if (!showPanel('adapt', idea.id, idea.title)) return;
+  const current = panel, session = token;
+  const dialog = get('drawer');
+  reviewQueue({
+    root: get('drawer-object'), drafts, enabled: state.bufferQueueEnabled,
+    destinationFor, brandFor, networkName: d => state.networks.find(n => n.id === d.network).name,
+    statuses, textUsage, node, button, brandIdentity, displayTime,
+    active: () => current === panel && dialog.open && token === session && workspaceView === localView,
+    busy(value) {
+      writing = value;
+      get('close-drawer').disabled = value;
+      updateGuard();
+    },
+    back: () => openIdea(idea.id),
+    send: draft => localApi('/drafts/' + draft.id + '/queue_buffer', {
+      version: draft.version, ideaId: draft.ideaId, channel: draft.channel,
+      mentions: draft.mentions ?? [], confirm: true,
+    }, AbortSignal.timeout(45000)),
+    refresh: () => refresh(false),
+  });
 }
 
 function renderDraftContext(id) {
@@ -1273,7 +1316,7 @@ function renderDraftContext(id) {
     target.append(compose);
   }
   target.append(markedCopy(draft.text, draft.status === 'buffer_draft' ? [] : draft.mentions, node));
-  if (draft.mentions?.length && draft.status !== 'buffer_draft') {
+  if (draft.mentions?.length && !['buffer_draft', 'buffer_queued', 'queue_uncertain', 'queueing'].includes(draft.status)) {
     target.append(node('p', 'Highlighted Pages are selected for review when sending to Buffer.', 'subtle'));
   }
   const overLimit = usageDisplay(target, node('p', '', 'copy-count'))(draft.text, destination);
@@ -1308,8 +1351,8 @@ function renderDraftContext(id) {
   const post = viewPostLink(draft, destination);
   if (post) target.append(post);
   if (draft.bufferId) {
-    target.append(node('p', 'Buffer draft ID · ' + draft.bufferId, 'subtle'));
-    if (workspaceView === localView && state.user.role === 'owner' && draft.status === 'buffer_draft') {
+    target.append(node('p', (draft.status === 'buffer_queued' ? 'Buffer post ID · ' : 'Buffer draft ID · ') + draft.bufferId, 'subtle'));
+    if (workspaceView === localView && state.user.role === 'owner' && ['buffer_draft', 'buffer_queued'].includes(draft.status)) {
       const result = node('p', '', 'subtle');
       result.setAttribute('role', 'status');
       const check = button('Check Buffer status', async () => {
@@ -1339,7 +1382,8 @@ function renderDraftContext(id) {
   for (const action of draft.allowedActions) {
     if (workspaceView !== localView && !mayAct(state, draft, action)) continue;
     if (action === 'publish' && !(draft.status === 'approved' || (draft.status === 'scheduled' && draft.due))) continue;
-    const name = action === 'resolve' && draft.status === 'publish_uncertain' ? 'Resolve public post' : action === 'schedule' && draft.status === 'scheduled' ? 'Reschedule' : labels[action];
+    const name = action === 'resolve' && draft.status === 'queue_uncertain' ? 'Resolve Buffer queue' :
+      action === 'resolve' && draft.status === 'publish_uncertain' ? 'Resolve public post' : action === 'schedule' && draft.status === 'scheduled' ? 'Reschedule' : labels[action];
     if (!name) continue;
     const control = button(name, () => showAction(draft, action, name), action === 'publish' ? 'public-action' : undefined);
     control.dataset.action = action;
@@ -1430,6 +1474,12 @@ function showAction(draft, action, name) {
     const gap = workspaceGaps.get(workspaceKey(workspaceView, draft.ideaId));
     if (gap) rememberGap(draft.ideaId, gap);
     payload = scheduleFields({ form, draft, brand: brandFor(draft.brandId), state, field, node, drawerError, displayTime });
+  } else if (action === 'resolve' && draft.status === 'queue_uncertain') {
+    form.append(node('p', 'Check the Buffer queue and sent posts. Marking a post absent allows another attempt and could create a duplicate.', 'subtle'));
+    const found = field(form, 'queue-found', 'Buffer queue outcome', node('select'));
+    options(found, [['', 'Choose an outcome'], ['yes', 'Queued or already sent'], ['no', 'Absent · return to approved']]);
+    found.required = true;
+    payload = () => ({ found: found.value === 'yes' });
   } else if (action === 'resolve') {
     const direct = draft.status === 'publish_uncertain';
     const priorStatus = draft.scheduledAt ? 'Scheduled' : 'Approved';
@@ -1510,7 +1560,7 @@ function accountCapacity(account) {
 function bufferScopes() {
   const help = node('div', null, 'account-card buffer-scopes');
   help.append(node('strong', 'Recommended Buffer permissions'));
-  for (const [scope, purpose] of [['account:read', 'Find organizations and channels'], ['posts:write', 'Create drafts in Buffer'], ['posts:read', 'Check status and find Facebook or LinkedIn Page tags (optional)']]) {
+  for (const [scope, purpose] of [['account:read', 'Find organizations and channels'], ['posts:write', 'Create Buffer drafts and queue approved posts when enabled'], ['posts:read', 'Check status and find Facebook or LinkedIn Page tags (optional)']]) {
     const row = node('div');
     row.append(node('code', scope), ' ', purpose);
     help.append(row);
@@ -1557,7 +1607,7 @@ function openProviderGuide(brandId) {
   topic('Can I reuse an account?', 'Yes. Add another destination for each channel. Each Buffer channel can be assigned once. Postbox limits Free accounts to three active destinations. Connect another organization separately.');
   topic('Why is a channel missing?', 'Check the organization and your access in Buffer. Reconnect any disconnected or locked channels and rediscover targets. Only unassigned Threads, LinkedIn, Facebook Pages, Bluesky and Mastodon channels appear for the selected network.');
   topic('What does Archive do?', 'It removes a destination from new drafts and stops provider delivery for that destination. Existing drafts stay in Postbox. Nothing is removed from Buffer. Assigning it again creates a new destination.');
-  topic('Will this publish anything?', 'Connecting only looks up accounts and channels. Buffer gets drafts only. Direct publishing requires server approval and explicit human confirmation. Facebook Groups, Reddit and email use manual handoff.');
+  topic('Will this publish anything?', 'Connecting only looks up accounts and channels. Sending to Buffer drafts stays private. Review & queue can schedule public posts after owner confirmation when enabled. Direct publishing has a separate server setting. Facebook Groups, Reddit and email use manual handoff.');
 }
 
 function expiryField(parent, id, value = '') {

@@ -9,7 +9,7 @@ Sign in as the local owner. Open [Settings → Edit brand](images/edit-brand.png
    | Permission | How Postbox uses it |
    | --- | --- |
    | `account:read` | List your organizations and [channels](https://developers.buffer.com/guides/team-members.html). |
-   | `posts:write` | Create an approved text draft using [saveToDraft](https://developers.buffer.com/examples/create-draft-post.html). |
+   | `posts:write` | Create an approved [text draft](https://developers.buffer.com/examples/create-draft-post.html) or schedule public posts when queueing is enabled. |
    | `posts:read` | Optional. Check a saved post’s [current status](https://developers.buffer.com/types/PostStatus.html) in Buffer or scan saved drafts for Facebook and LinkedIn Page tags. |
 
    Read access includes posts and the queue. Status checks request only the saved post ID, channel ID and status. Page scans request only channel IDs and Facebook annotations. Leave the other permissions off. Buffer's write permission is broader than saving drafts. Treat the key as sensitive across every organization it can access.
@@ -17,6 +17,15 @@ Sign in as the local owner. Open [Settings → Edit brand](images/edit-brand.png
 3. Postbox copies the organization name. Expand **Customize the display name** to change it locally. Optionally enter the [key expiry date](images/buffer-expiry.png) from [Buffer’s API settings](https://support.buffer.com/en-us/articles/how-to-create-your-buffer-api-key-ShIgYVwM6j).
 4. Choose **Connect and assign channels**. Postbox stores the key privately. For each [channel found](images/channel-assignment.png), select a brand and click **Assign**. Repeat for every channel you want.
 5. Select the new destination when drafting. After approval, **Send to Buffer drafts** creates one draft. The local owner can use [Check Buffer status](images/buffer-status.png) on a draft with a returned ID. This preserves the original handoff record. Scheduling in Postbox creates a reminder. It never starts a background send.
+
+### Queue saved posts for publication
+
+Only the local owner can queue public posts. Enable `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. Without this setting you can preview the selection. No direct publishing setting is required.
+
+1. Save your edits. Open the idea and choose [**Review & queue**](images/queue-editor.png) in the footer. Opening the review sends nothing.
+2. Check the [saved text, Page tags, brands and Buffer destinations](images/queue-review.png). Deselect any posts to skip. When a channel has multiple drafts, choose one. Edit copy or tags in the editor before confirming. Existing Buffer drafts must be scheduled in Buffer. Scheduled reminders and time-limited ideas are excluded because the next slot could conflict with them.
+3. Check the [public release confirmation](images/queue-review-mobile.png) and choose **Approve & queue**. Each post goes to the [next available slot](https://developers.buffer.com/guides/posts-and-scheduling.html) in its own channel’s schedule. A slot could be very soon. Keep the page open until the [results](images/queue-results.png) appear.
+4. Postbox records the time Buffer returns in the brand’s timezone. Manage queued posts in Buffer. If approval is required there, a draft may remain unscheduled. For an unconfirmed result, inspect the queue, drafts and sent posts in Buffer before resolving it in Postbox. Check each card before another attempt. Postbox never automatically retries a public request.
 
 ### Reconnect a Buffer channel
 

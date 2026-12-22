@@ -170,12 +170,12 @@ function discoverJson(fetchImpl, url, options) {
   });
 }
 
-const CREATE_DRAFT = `
-  mutation CreateDraftPost($input: CreatePostInput!) {
+const createMutation = queue => `
+  mutation ${queue ? 'QueuePost' : 'CreateDraftPost'}($input: CreatePostInput!) {
     createPost(input: $input) {
       __typename
       ... on PostActionSuccess {
-        post { id }
+        post { id ${queue ? 'channelId status dueAt schedulingType' : ''} }
       }
       ... on MutationError {
         message
@@ -188,7 +188,12 @@ function uncertain() {
   return { status: 'uncertain', message: 'Buffer did not confirm the draft outcome. Check Buffer before retrying.' };
 }
 
-export async function sendBufferDraft({ token, channelId, text, network, limit, annotations = [], fetchImpl = globalThis.fetch } = {}) {
+// Only the explicit queue entry point can produce a public mutation. Never
+// take saveToDraft or scheduling options from a caller's draft payload.
+export const sendBufferDraft = input => sendPost(input, false);
+export const queueBufferPost = input => sendPost(input, true);
+
+async function sendPost({ token, channelId, text, network, limit, annotations = [], fetchImpl = globalThis.fetch } = {}, queue) {
   if (![token, channelId, text].every(value => typeof value === 'string' && value.trim())) {
     return { status: 'rejected', message: 'Buffer token, channel, and draft text are required.' };
   }
@@ -215,7 +220,7 @@ export async function sendBufferDraft({ token, channelId, text, network, limit, 
       text,
       schedulingType: 'automatic',
       mode: 'addToQueue',
-      saveToDraft: true,
+      saveToDraft: !queue,
       // See https://developers.buffer.com/types/CreatePostInput.html
       assets: [],
       needsApproval: false,
@@ -229,7 +234,7 @@ export async function sendBufferDraft({ token, channelId, text, network, limit, 
       })) } };
     }
     const response = await fetchImpl(BUFFER_URL, {
-      ...bufferRequest(token, CREATE_DRAFT, { input }),
+      ...bufferRequest(token, createMutation(queue), { input }),
       redirect: 'error',
       signal,
     });
@@ -247,6 +252,14 @@ export async function sendBufferDraft({ token, channelId, text, network, limit, 
     if (result?.__typename === 'PostActionSuccess') {
       const id = result.post?.id;
       if (typeof id === 'string' && id.trim() && !id.includes(token)) {
+        if (queue) {
+          const post = result.post;
+          if (post.channelId !== channelId) return uncertain();
+          if (['draft', 'needs_approval'].includes(post.status)) return { status: 'draft', id };
+          if (post.schedulingType !== 'automatic' || !['scheduled', 'sending', 'sent'].includes(post.status) ||
+              typeof post.dueAt !== 'string' || !Number.isFinite(Date.parse(post.dueAt))) return uncertain();
+          return { status: 'queued', id, dueAt: new Date(post.dueAt).toISOString() };
+        }
         return { status: 'success', id };
       }
       return uncertain();
