@@ -71,7 +71,7 @@ export function markedCopy(text, tags, node) {
 
 // The picker is local until opened. A scan always requires a separate action
 // unless the owner has already enabled daily refresh for this channel.
-export function pagePicker({ input, network, request, button, node, initial = [] }) {
+export function pagePicker({ input, network, request, button, node, unavailable, initial = [] }) {
   const site = network === 'linkedin' ? 'LinkedIn company' : 'Facebook';
   // Keep editing, selection and undo in the native textarea. Only the backgrounds
   // of the selected ranges show through from this non-interactive copy.
@@ -97,7 +97,9 @@ export function pagePicker({ input, network, request, button, node, initial = []
   // Retain existing tags when the Buffer connection is temporarily unavailable.
   menu.hidden = !request;
   menu.append(summary);
-  element.append(chips, menu);
+  const warning = node('p', 'Buffer unavailable for this channel. Drafts are still editable.', 'mention-warning');
+  warning.hidden = !unavailable || !request;
+  element.append(chips, warning, menu);
   let previous = input.value, tags = initial, results, highlight = -1;
   let inserting = false, searching = false;
   const query = () => {
@@ -170,7 +172,8 @@ export function pagePicker({ input, network, request, button, node, initial = []
   menu.addEventListener('toggle', () => {
     if (!menu.open || !request) { searching = false; return; }
     if (!results) {
-      results = mountPages({ container: menu, network, request, node, button, choose, filter });
+      results = mountPages({ container: menu, network, request, node, button, choose, filter,
+        onAvailability: ready => { warning.hidden = ready; } });
     }
     filter();
     menu.scrollIntoView({ block: 'nearest' });
@@ -231,13 +234,13 @@ export function pagePicker({ input, network, request, button, node, initial = []
   };
 }
 
-export function mountPages({ container, node, button, request, draft, save, onChange, network, choose, filter }) {
+export function mountPages({ container, node, button, request, draft, save, onChange, network, choose, filter, onAvailability }) {
   const site = network === 'linkedin' ? 'LinkedIn' : 'Facebook';
   const root = node('div', null, 'page-tags');
   const status = node('p', '', 'subtle');
   status.setAttribute('role', 'status');
   const list = node('div', null, 'page-list');
-  const empty = node('p', 'No matching Pages. Scan saved Buffer drafts for more.', 'subtle');
+  const empty = node('p', '', 'subtle');
   empty.hidden = true;
   const preview = node('div', null, 'page-preview');
   const controls = node('div', null, 'actions');
@@ -259,7 +262,7 @@ export function mountPages({ container, node, button, request, draft, save, onCh
     if (!draft) return;
     const tagged = selected.size && annotate(draft.text, data.pages, choices(), network);
     for (const control of root.querySelectorAll('button')) control.disabled = !!selected.size;
-    save.disabled = busy || (!data && !!draft.mentions?.length) || !!selected.size && !tagged;
+    save.disabled = busy || !!data?.offline || (!data && !!draft.mentions?.length) || !!selected.size && !tagged;
     preview.replaceChildren();
     if (!selected.size) return;
     if (!tagged) {
@@ -273,7 +276,9 @@ export function mountPages({ container, node, button, request, draft, save, onCh
   }
 
   function render() {
-    const { pages, checked, automatic, failed, refreshing } = data;
+    const { pages, checked, automatic, failed, refreshing, offline } = data;
+    onAvailability?.(!offline);
+    empty.textContent = offline ? 'No matching saved Pages.' : 'No matching Pages. Scan saved Buffer drafts for more.';
     status.textContent = refreshing ? 'Refreshing in the background. Reopen to see new tags.' :
       failed ? 'Refresh failed. Showing saved Pages.' :
       checked == null ? '' : 'Last scanned ' + new Date(checked).toLocaleDateString() + ' · ' + pages.length + ' saved';
@@ -320,6 +325,18 @@ export function mountPages({ container, node, button, request, draft, save, onCh
       list.append(item);
     }
     filter?.();
+    if (offline) {
+      help.textContent = pages.length ? 'Saved Pages only. Reconnect to scan or send drafts.' :
+        'No saved Pages yet. Reconnect to scan Buffer drafts.';
+      status.textContent = '';
+      manage.hidden = true;
+      const guide = node('a', 'How to refresh in Buffer ↗');
+      guide.href = 'https://support.buffer.com/articles/refreshing-a-channel-in-buffer-7oDS4jk7l1';
+      guide.target = '_blank';
+      guide.rel = 'noopener noreferrer';
+      controls.replaceChildren(button('Recheck Buffer', () => load('recheck')), guide);
+      return;
+    }
     const scan = button(checked == null ? 'Scan once' : 'Scan for more Pages', () => load('scan'));
     controls.replaceChildren(scan);
     manage.hidden = checked == null;
@@ -339,18 +356,21 @@ export function mountPages({ container, node, button, request, draft, save, onCh
     }
     busy = true;
     controls.inert = manage.inert = list.inert = true;
-    status.textContent = mode === 'scan' ? 'Scanning Buffer drafts…' : 'Loading…';
+    status.textContent = mode === 'scan' ? 'Scanning Buffer drafts…' : mode === 'recheck' ? 'Checking Buffer…' : 'Loading…';
     update();
     try {
       data = await request({ mode, automatic });
       if (!root.isConnected) return;
-      if (draft && !restored) {
+      if (draft && !restored && !data.offline) {
         restored = true;
         for (const tag of draft.mentions || []) {
           if (annotate(draft.text, data.pages, [tag], network)) selected.set(tag.id + ':' + tag.start, tag);
         }
       }
       render();
+      if (mode === 'recheck') status.textContent = data.offline
+        ? 'Still unavailable. In Buffer, open Channels and check the connection and plan limits.'
+        : 'Buffer channel reconnected.';
       if (choose && container.open) container.scrollIntoView({ block: 'nearest' });
     } catch (error) {
       status.textContent = error.message;

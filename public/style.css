@@ -548,6 +548,7 @@ dialog.rewrite-review {
 .mention-chips button { border-radius: 2rem; padding: .35rem .65rem; font-size: .85rem; overflow-wrap: anywhere; }
 .mention-chips .subtle { font-size: .78rem; }
 .mention-field { margin-bottom: .5rem; }
+.mention-warning { margin: .6rem 0 .35rem; font-size: .85rem; color: #82430d; }
 .page-picker .actions { gap: .4rem; margin-top: .5rem; }
 .manage-pages { margin-top: .55rem; font-size: .84rem; }
 .manage-pages summary { cursor: pointer; }
