@@ -73,8 +73,25 @@ export function markedCopy(text, tags, node) {
 // unless the owner has already enabled daily refresh for this channel.
 export function pagePicker({ input, network, request, button, node, initial = [] }) {
   const site = network === 'linkedin' ? 'LinkedIn company' : 'Facebook';
+  // Keep editing, selection and undo in the native textarea. Only the backgrounds
+  // of the selected ranges show through from this non-interactive copy.
+  const editor = node('div', null, 'mention-editor');
+  const highlights = node('div', null, 'mention-highlights');
+  highlights.inert = true;
+  highlights.setAttribute('aria-hidden', 'true');
+  input.before(editor);
+  editor.append(highlights, input);
+  function followScroll() {
+    highlights.scrollTop = input.scrollTop;
+    highlights.scrollLeft = input.scrollLeft;
+  }
+  input.addEventListener('scroll', followScroll);
   const element = node('div', null, 'mention-field');
+  editor.after(element);
   const chips = node('div', null, 'mention-chips');
+  chips.id = input.id + '-mentions';
+  const description = input.getAttribute('aria-describedby');
+  input.setAttribute('aria-describedby', [description, chips.id].filter(Boolean).join(' '));
   const menu = node('details', null, 'page-picker');
   const summary = node('summary', '@ Mention a ' + site + ' Page');
   // Retain existing tags when the Buffer connection is temporarily unavailable.
@@ -93,6 +110,15 @@ export function pagePicker({ input, network, request, button, node, initial = []
   };
 
   function showTags() {
+    highlights.hidden = !tags.length;
+    highlights.replaceChildren();
+    if (tags.length) {
+      const copy = markedCopy(input.value, tags, node);
+      // A final newline also occupies a line in the textarea.
+      if (input.value.endsWith('\n')) copy.append('\u200b');
+      highlights.append(copy);
+      followScroll();
+    }
     chips.replaceChildren();
     for (const tag of tags) {
       const remove = button('@' + tag.name + ' ×', () => {
@@ -105,7 +131,7 @@ export function pagePicker({ input, network, request, button, node, initial = []
       remove.setAttribute('aria-label', 'Remove tag for ' + tag.name);
       chips.append(remove);
     }
-    if (tags.length) chips.append(node('span', 'Selected for Buffer', 'subtle'));
+    if (tags.length) chips.append(node('span', site + (tags.length === 1 ? ' Page' : ' Pages') + ' selected for Buffer', 'subtle'));
   }
   showTags();
 
@@ -176,7 +202,6 @@ export function pagePicker({ input, network, request, button, node, initial = []
     control.addEventListener('focusout', leave);
   }
   return {
-    element,
     choices: () => tags,
     reset(next) {
       tags = next;
@@ -196,6 +221,9 @@ export function pagePicker({ input, network, request, button, node, initial = []
       if (menu.open) filter();
     },
     remove() {
+      input.removeEventListener('scroll', followScroll);
+      input.setAttribute('aria-describedby', description || '');
+      editor.replaceWith(input);
       input.removeEventListener('keydown', keys);
       input.removeEventListener('focusout', leave);
       element.remove();

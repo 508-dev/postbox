@@ -2238,6 +2238,15 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   await page.getByText('Automatic refresh is off.').waitFor();
   await click('Fern & Fold');
   assert.equal(await page.inputValue('#draft-text'), 'Meet @Port Vale Studios and @Fern & Fold');
+  const marks = page.locator('.mention-highlights mark');
+  assert.deepEqual(await marks.allTextContents(), ['@Fern & Fold']);
+  await page.getByText('Facebook Page selected for Buffer').waitFor();
+  await page.fill('#draft-text', 'Meet @Port Vale Studios and @Fern & Fold' + '\nMore travel tips 🚢'.repeat(18) + '\n');
+  await page.locator('#draft-text').evaluate(input => { input.scrollTop = input.scrollHeight; });
+  await page.waitForFunction(() => {
+    const input = document.querySelector('#draft-text');
+    return input.scrollTop > 0 && document.querySelector('.mention-highlights').scrollTop === input.scrollTop;
+  });
   await page.fill('#draft-text', 'Meet @Port Vale Studios and @Fern & Fold at the pier this Saturday.');
   const confirm = () => page.click('#drawer-form button.primary');
   await confirm();
@@ -2283,11 +2292,15 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   await page.reload();
   await studio.locator('.mention-chips button').waitFor();
   const copy = studio.locator('textarea');
+  const selected = studio.locator('.mention-highlights mark');
+  assert.deepEqual(await selected.allTextContents(), ['@Port Vale Prints']);
   const sentCard = page.locator('.adapt-card').filter({ hasText: 'Already sent to Buffer' });
   assert.equal(await sentCard.locator('textarea').isEditable(), false);
   await studio.locator('.mention-chips button').click();
+  assert.equal(await selected.count(), 0);
   assert.equal(await copy.inputValue(), 'See the latest from @Port Vale Prints');
   await studio.getByText('Cancel edits').click();
+  assert.equal(await selected.count(), 1);
   assert.equal(await studio.locator('.mention-chips button').count(), 1);
   assert.ok(await copy.isEditable());
   const snapshot = async () => (await (await page.request.get(new URL('/api/v1/state', url).href, { headers })).json()).drafts;
@@ -2295,6 +2308,7 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   const saved = before.find(d => d.text === 'See the latest from @Port Vale Prints');
   assert.deepEqual(saved.mentions, [{ id: '800', name: 'Port Vale Prints', start: 20 }]);
   await copy.fill('Our ferry guide features ');
+  assert.equal(await selected.count(), 0);
   assert.equal(await studio.locator('.mention-chips button').count(), 0);
   await page.keyboard.type('@por');
   await studio.getByRole('button', { name: 'Port Vale Prints', exact: true }).waitFor();
@@ -2311,8 +2325,17 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   await studio.locator('.mention-chips button').waitFor();
   assert.equal(await copy.inputValue(), 'Our ferry guide features @Port Vale Prints');
   await page.keyboard.type(' this Saturday.');
+  const savedText = await copy.inputValue();
+  await copy.fill(savedText + '\n\nFind more from Port Vale Prints at the pier.');
+  assert.deepEqual(await selected.allTextContents(), ['@Port Vale Prints']);
+  await studio.getByText('LinkedIn company Page selected for Buffer').waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await studio.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture('inline-tag-mobile');
+  await page.setViewportSize({ width: 1440, height: 1024 });
   await studio.evaluate(el => el.scrollIntoView({ block: 'center' }));
   await capture('inline-draft');
+  await copy.fill(savedText);
   await studio.getByText('Save changes', { exact: true }).click();
   await page.getByText('Draft updated', { exact: true }).waitFor();
   await page.reload();
@@ -2324,6 +2347,14 @@ test('Facebook Page mentions use one opt-in scan and require a choice at Buffer 
   assert.equal(updated.text, 'Our ferry guide features @Port Vale Prints this Saturday.');
   assert.equal(updated.mentions[0].start, 25);
   await studio.locator('.saved-draft-link').click();
+  await page.click('[data-action="edit"]');
+  assert.deepEqual(await marks.allTextContents(), ['@Port Vale Prints']);
+  await page.locator('#edit-text').press('Home');
+  await page.keyboard.insertText('⛴️ ');
+  assert.deepEqual(await marks.allTextContents(), ['@Port Vale Prints']);
+  await page.locator('#edit-text').press('Control+z');
+  assert.equal(await page.inputValue('#edit-text'), updated.text);
+  assert.deepEqual(await marks.allTextContents(), ['@Port Vale Prints']);
   for (const action of ['submit', 'approve']) {
     await page.click('[data-action="' + action + '"]');
     await confirm();
