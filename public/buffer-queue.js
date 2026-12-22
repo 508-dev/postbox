@@ -17,7 +17,7 @@ function reason(draft, channel, drafts, statuses, over) {
 // Review only saved revisions. The server repeats all checks and loads the
 // copy and credentials itself. A request is never replayed on a lost reply.
 export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, networkName,
-  statuses, textUsage, node, button, brandIdentity, displayTime, back, send, busy, active, refresh }) {
+  statuses, textUsage, node, button, brandIdentity, displayTime, back, home, send, busy, active, refresh }) {
   const intro = node('div', null, 'queue-intro');
   const count = node('strong');
   count.id = 'queue-count';
@@ -49,8 +49,9 @@ export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, n
   submit.id = 'queue-submit';
   const edit = button('Back to editor', back);
   footer.append(edit, progress, permission, submit);
-  root.append(node('p', 'Review saved posts · Buffer', 'eyebrow'), intro,
-    node('p', 'Each channel uses its own posting schedule. Slots may be soon. Highlighted names will be sent as Page tags.', 'subtle'));
+  const heading = node('p', 'Review saved posts · Buffer', 'eyebrow');
+  const hint = node('p', 'Each channel uses its own posting schedule. Slots may be soon. Highlighted names will be sent as Page tags.', 'subtle');
+  root.append(heading, intro, hint);
   if (!enabled) root.append(node('p', 'Review only. To enable queueing, set POSTBOX_ENABLE_BUFFER_QUEUE=1 on this server.', 'notice'));
   root.append(grid, footer);
 
@@ -143,7 +144,18 @@ export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, n
         (chosen.length > attempted ? ' · ' + (chosen.length - attempted) + ' not attempted' : '');
       try { await refresh(); }
       catch { progress.append(' · Refresh the planner to check status.'); }
-      if (active()) root.closest('dialog').scrollTop = 0;
+      if (active()) {
+        const complete = queued === chosen.length;
+        heading.textContent = 'Buffer results';
+        count.textContent = complete ? (queued === 1 ? 'Post queued' : 'All ' + queued + ' selected posts queued') : 'Review your results';
+        hint.textContent = complete ? 'Go home to see the scheduled posts in your planner.' :
+          'Check the results below before trying again. Go home to see your planner and follow up on unconfirmed posts.';
+        const done = button('Go home', () => home(progress.textContent), 'primary');
+        done.id = 'queue-home';
+        footer.append(done);
+        root.closest('dialog').scrollTop = 0;
+        done.focus({ preventScroll: true });
+      }
     } finally {
       busy(false);
       edit.disabled = false;

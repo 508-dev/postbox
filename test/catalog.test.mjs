@@ -705,3 +705,15 @@ test('Buffer queue reserves before I/O, stops duplicates, recovers interruption 
   assert.equal((await api(path + 'resolve', { version: recovered.version, found: true })).draft.status, 'buffer_queued');
   assert.equal(attempts, 3);
 });
+
+test('editor cannot see or modify the mention directory, X is manual only', async t => {
+  const { api, editor, account } = await fixture(t);
+  assert.ok(!Object.hasOwn(await api('state', undefined, 200, editor), 'mentionHandles'));
+  await api('mentions', { entry: { name: 'Studio', twitter: 'studio' } }, 403, editor);
+  await account('coast');
+  const destination = { brandId: 'fern', name: 'X', network: 'twitter' };
+  await api('channels', { ...destination, accountId: 'coast' }, 400);
+  const { channel } = await api('channels', destination);
+  assert.equal(channel.provider, 'manual');
+  assert.equal(channel.canBuffer, false);
+});

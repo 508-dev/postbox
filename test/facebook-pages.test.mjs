@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createPageLibrary } from '../facebook-pages.mjs';
 import { readBufferPages, sendBufferDraft } from '../buffer.mjs';
-import { annotate, occurrences, moveMentions } from '../public/page-mentions.js';
+import { annotate, occurrences, moveMentions, matchPages, insertHandles, handleSuggestions } from '../public/page-mentions.js';
 
 const page = { id: '1234', name: 'Port Vale' };
 const other = { id: '9988', name: 'Fern & Fold' };
@@ -140,4 +140,50 @@ test('one-time scans persist, optional daily updates coalesce, failures back off
   await settle();
   assert.deepEqual((await call()).pages, []);
   assert.equal((await call()).automatic, false);
+});
+
+test('match one unambiguous saved Page per property, never the author, a partial word, email, URL or hashtag', () => {
+  const pages = [page, other, { id: '2', name: 'Port' }, { id: '3', name: 'Tide' }];
+  const text = '🚢 Port Vale with Fern & Fold and @Port Vale. Tide Atlas.';
+  const selected = [{ id: other.id, name: other.name, start: text.indexOf('Fern') }];
+  const tags = matchPages(text, pages, ['Tide Atlas'], selected);
+  assert.deepEqual(tags, [...selected, { ...page, start: text.indexOf('@Port') }]);
+  assert.equal(annotate(text, pages, tags).annotations.length, 2);
+  assert.deepEqual(matchPages(text, pages, ['@PortVale', 'fernandfold', 'Fern & Fold', 'Tide Atlas']), []);
+  assert.deepEqual(matchPages('Port Vale', [...pages, { id: '4', name: 'Port Vale' }], []), []);
+  assert.deepEqual(matchPages('Portside Port@test.com hi@Port.com https://x.test/?q=Port #Port', pages, []), []);
+  const many = Array.from({ length: 12 }, (_, i) => ({ name: 'Page ' + i, id: String(i) }));
+  assert.equal(matchPages(many.map(p => p.name).join(', '), many, []).length, 10);
+});
+
+test('replace a property with its exact saved network handle once, preserving existing handles and self names', () => {
+  const entries = [{ name: 'Port Vale', threads: 'pv.studio', twitter: 'pv', bluesky: 'pv.example' },
+    { name: 'Fern & Fold', threads: 'fern' }];
+  const text = 'Fern & Fold presents Port Vale. Visit Port Vale today!';
+  assert.equal(insertHandles(text, entries, 'threads', ['Fern & Fold']), 'Fern & Fold presents @pv.studio. Visit Port Vale today!');
+  assert.equal(insertHandles(text, entries, 'bluesky', []), 'Fern & Fold presents @pv.example. Visit Port Vale today!');
+  assert.equal(insertHandles(text, entries, 'twitter', []), 'Fern & Fold presents @pv. Visit Port Vale today!');
+  assert.equal(insertHandles('Port Vale @PV.example', entries, 'bluesky', []), 'Port Vale @PV.example');
+  assert.equal(insertHandles(text, entries, 'threads', ['@pv.studio', 'fern']), text);
+  assert.equal(insertHandles(text, entries, 'linkedin', []), text);
+});
+
+test('suggest handles from the correct channel, adjacent mentions and name guesses without any provider lookup', () => {
+  const suggest = handleSuggestions([{ id: 'fern', name: 'Fern & Fold', channels: [
+    { network: 'bluesky', id: 'sky', targetName: 'garden.example' },
+    { network: 'threads', id: 'threads' },
+  ] }], [
+    { brandId: 'fern', channel: 'threads', text: 'Fern & Fold (@garden_team) and @fernfold.' },
+    { brandId: 'fern', channel: 'threads', text: 'https://example.com/@fernfold or hello@fernfold' },
+    { brandId: 'fern', channel: 'threads', status: 'archived', text: 'Fern & Fold (@old)' },
+    { brandId: 'tide', channel: 'threads', text: 'Fern & Fold (@other)' },
+  ]);
+  assert.deepEqual(suggest('Fern & Fold'), [
+    { network: 'bluesky', handle: 'garden.example', reason: 'Channel' },
+    { network: 'threads', handle: 'garden_team', reason: 'Past mention' },
+    { network: 'threads', handle: 'fernfold', reason: 'Past mention' },
+    { network: 'twitter', handle: 'fernfold', reason: 'Name guess' },
+  ]);
+  assert.deepEqual(suggest(''), []);
+  assert.ok(suggest('Other studio').every(s => s.reason === 'Name guess'));
 });

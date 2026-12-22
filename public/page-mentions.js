@@ -20,6 +20,108 @@ function pageUrl(page, network) {
     'https://www.facebook.com/' + page.id;
 }
 
+const key = name => name.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+// Index the owner's already-loaded channels and drafts once, only when opening Mentions.
+// Guesses are candidates for human review, never input to automatic matching.
+export function handleSuggestions(brands, drafts) {
+  const history = [];
+  const channels = new Map();
+  const valid = (network, value) => {
+    if (network === 'threads') return /^[a-z0-9_](?:[a-z0-9._]{0,28}[a-z0-9_])?$/i.test(value) && !value.includes('..');
+    if (network === 'twitter') return /^[a-z0-9_]{1,15}$/i.test(value);
+    return network === 'bluesky' && value.length <= 253 && /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(value);
+  };
+  for (const brand of brands) {
+    for (const channel of brand.channels) {
+      if (channel.archived || !['bluesky', 'threads', 'twitter'].includes(channel.network)) continue;
+      channels.set(brand.id + '/' + channel.id, channel.network);
+      const handle = channel.targetName?.replace(/^@/, '');
+      if (handle && valid(channel.network, handle)) {
+        history.push({ network: channel.network, handle, brand: key(brand.name) });
+      }
+    }
+  }
+  for (const draft of drafts) {
+    const network = channels.get(draft.brandId + '/' + draft.channel);
+    if (!network || draft.status === 'archived') continue;
+    for (const hit of draft.text.matchAll(/(?:^|[\s([{])@([a-z0-9_.-]+)(?=$|[\s,;!?:)\]}])/gi)) {
+      const handle = hit[1].replace(/\.$/, '');
+      if (!valid(network, handle)) continue;
+      const prefix = draft.text.slice(Math.max(0, hit.index - 85), hit.index).trimEnd();
+      history.push({ network, handle, prefix });
+    }
+  }
+  return name => {
+    const label = key(name);
+    if (!label) return [];
+    const choices = new Map();
+    for (const { network, handle, brand, prefix } of history) {
+      const direct = brand === label;
+      const adjacent = prefix?.toLowerCase().endsWith(name.toLowerCase()) &&
+        !/[\p{L}\p{N}]/u.test(prefix.at(-name.length - 1) ?? '');
+      const similar = label.length >= 3 && key(handle.replace(/\.bsky\.social$/i, '')) === label;
+      if (!direct && !adjacent && !similar) continue;
+      const id = network + '/' + handle.toLowerCase();
+      if (!choices.has(id)) choices.set(id, { network, handle, reason: brand ? 'Channel' : 'Past mention' });
+    }
+    // Offer a clearly labelled guess only where there's no stronger candidate.
+    // A guessed handle never becomes a saved identity without owner action.
+    if (/^[a-z][a-z0-9]{2,62}$/.test(label)) {
+      for (const network of ['threads', 'twitter', 'bluesky']) {
+        if ([...choices.values()].some(choice => choice.network === network)) continue;
+        const handle = network === 'bluesky' ? label + '.bsky.social' : label;
+        if (valid(network, handle)) choices.set(network, { network, handle, reason: 'Name guess' });
+      }
+    }
+    return [...choices.values()];
+  };
+}
+
+// Use saved identities only. Never infer a handle or move a manual choice.
+export function matchPages(text, pages, identities, selected = []) {
+  const self = new Set(identities.filter(Boolean).map(key));
+  const names = Map.groupBy(pages, page => key(page.name));
+  const tags = [...selected];
+  const seen = new Set(tags.map(tag => tag.id));
+  const ranges = tags.map(({ start, name }) => ({ start, end: start + name.length + (text[start] === '@' ? 1 : 0) }));
+  // Reserve the entire longer name even when ambiguous or self-referential.
+  // Otherwise "Port" could be selected inside the posting brand "Port Vale".
+  const labels = new Set([...identities, ...pages.map(page => page.name)].filter(Boolean));
+  for (const name of [...labels].sort((a, b) => b.length - a.length)) {
+    if (tags.length >= 10) break;
+    const matches = occurrences(text, name).filter(({ start, end }) =>
+      !/[.#@/]/.test(text[start - 1] || '') && !/[@/]/.test(text[end] || '') &&
+      !(text[start] === '@' && /[-.][\p{L}\p{N}_]/u.test(text.slice(end, end + 2))) &&
+      !ranges.some(r => start < r.end && end > r.start));
+    if (!matches.length) continue;
+    ranges.push(...matches);
+    const group = names.get(key(name));
+    if (!key(name) || self.has(key(name)) || group?.length !== 1 || group[0].name !== name || seen.has(group[0].id)) continue;
+    const { start } = matches.find(r => text[r.start] === '@') ?? matches[0];
+    tags.push({ name, id: group[0].id, start });
+    seen.add(group[0].id);
+  }
+  return tags.sort((a, b) => a.start - b.start);
+}
+
+export function insertHandles(text, entries, network, identities) {
+  const self = new Set(identities.filter(Boolean).map(key));
+  const pages = entries.filter(entry => entry[network]).map(entry => ({
+    name: entry.name, id: entry[network].toLowerCase(),
+  }));
+  const excluded = new Set(pages.filter(p => self.has(key(p.name)) || self.has(key(p.id)) ||
+    occurrences(text.toLowerCase(), p.id).some(r => text[r.start] === '@')).map(p => p.id));
+  const tags = matchPages(text, pages, identities);
+  for (const { name, id, start } of tags.reverse()) {
+    if (excluded.has(id)) continue;
+    const end = start + name.length + (text[start] === '@' ? 1 : 0);
+    const next = text.slice(0, start) + '@' + id + text.slice(end);
+    if (next.length <= 8000) text = next;
+  }
+  return text;
+}
+
 // Rebuild indices after removing only the @ markers the owner explicitly selected.
 export function annotate(text, pages, choices, network = 'facebook_page') {
   if (!Array.isArray(choices) || !choices.length || choices.length > 10) return null;

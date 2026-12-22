@@ -214,7 +214,7 @@ export function rewriteTools({ input, title, brief, writer, generate, active, se
   return sync;
 }
 
-export function mountAdaptation({ form, save, idea, groups, previous, profiles, networkName, active, generate,
+export function mountAdaptation({ form, save, idea, groups, previous, profiles, networkName, active, generate, pagePreference,
   setup, single, workspace, saveIdea, chooseChannels, onGuardChange, existing, openDraft, statuses, saveDraft, ui }) {
   const { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity } = ui;
   form.className = 'adapt';
@@ -286,6 +286,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   const generateAll = button('', () => writePosts(includedBrands()));
   generateAll.id = 'generate-brand-posts';
   settings.append(generateAll);
+  const preference = profiles.length && pagePreference ? pagePreference(settings) : null;
   const directions = node('p', '', 'subtle brand-directions');
   brandHeader.append(node('h3', 'Brand posts'), directions);
   const channelInfo = node('span', '', 'subtle');
@@ -566,15 +567,18 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     return [sourceText(row.section), row.section.angle.value, row.note.value];
   }
 
-  function apply(row, value, generated = true) {
+  function apply(row, value, generated = true, pages) {
     row.before = { text: row.copy.value, mentions: row.count.mentions(), basis: row.basis, linked: row.linked };
     row.basis = generated ? basis(row) : undefined;
     row.linked = !generated;
     row.undo.textContent = generated ? 'Undo generation' : 'Undo copy';
     row.undo.hidden = false;
-    row.copy.value = value;
+    if (generated) row.count.generated(value, pages, !!preference?.box.checked);
+    else {
+      row.copy.value = value;
+      row.count();
+    }
     resetFailure(row);
-    row.count();
   }
 
   function sourceText(section) {
@@ -654,7 +658,8 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   }
 
   function sourceKey(item) {
-    return item.section ? [...basis(item), item.copy.value, item.linked] : [...postBasis(item), item.post.value];
+    return item.section ? [...basis(item), item.copy.value, item.linked, JSON.stringify(item.count.mentions())] :
+      [...postBasis(item), item.post.value];
   }
 
   function matches(item, key) {
@@ -706,10 +711,12 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
         field: item.section ? item.section.brand.name + ' · ' + item.network : item.brand.name,
         prompt: item.section ? channelPrompt([item]) : postPrompt(item), provider, generate, node, button });
       if (!active() || !copy || input.value !== before) return;
+      const pages = item.section && preference?.box.checked ? await item.count.loadPages() : undefined;
+      if (!active() || input.value !== before) return;
       resetFailure(item);
       if (item.section) {
         const oldBasis = item.basis;
-        apply(item, copy);
+        apply(item, copy, true, pages);
         // Feedback edits the visible version, so preserve any stale-source warning.
         item.basis = oldBasis;
       } else {
@@ -743,6 +750,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const controller = new AbortController();
     const running = () => active() && !controller.signal.aborted;
     const items = jobs.flat();
+    const cache = new Map();
     const snapshots = new Map(items.map(item => [item, sourceKey(item)]));
     const unchanged = item => matches(item, snapshots.get(item)) &&
       (item.section ? item.check.checked : individual || includedBrands().includes(item));
@@ -774,6 +782,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
         for (const item of job) {
           item.progress.textContent = 'Writing…';
         }
+        const matches = job.map(item => item.section && preference?.box.checked ? item.count.loadPages(cache) : undefined);
         let copies, reason;
         try {
           const result = await generate({
@@ -787,6 +796,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
         } catch (cause) {
           reason = cause.status ? cause.message : 'Could not reach Postbox. Check your connection and try again.';
         }
+        const pages = await Promise.all(matches);
         if (!running()) return;
         job.forEach((item, index) => {
           if (!unchanged(item)) return skip(item);
@@ -798,7 +808,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
             return;
           }
           resetFailure(item);
-          if (item.section) apply(item, copy);
+          if (item.section) apply(item, copy, true, pages[index]);
           else {
             item.post.value = copy;
             item.basis = postBasis(item);
@@ -845,6 +855,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const n = chosen.length;
     const brandCount = new Set(chosen.map(r => r.section)).size;
     const p = writer();
+    if (preference) {
+      preference.group.hidden = !p;
+      preference.box.disabled = pending;
+    }
     for (const row of chosen) {
       // Untouched cards start blank with a profile. Manual copies stay linked across profile changes.
       if (!p && row.linked === undefined) row.linked = true;

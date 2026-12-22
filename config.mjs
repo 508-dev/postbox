@@ -28,6 +28,24 @@ export function validate(config) {
   };
   const slug = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(value);
   check(isInstanceId(config?.instanceId), 'Missing instance ID');
+  if (config.mentionHandles !== undefined) {
+    check(Array.isArray(config.mentionHandles), 'Invalid saved mentions');
+    const used = new Set();
+    for (const entry of config.mentionHandles) {
+      check(label(entry?.name) && !/[\p{Cc}@]/u.test(entry.name) && /[\p{L}\p{N}]/u.test(entry.name),
+        'Enter a display name without @.');
+      const name = entry.name.normalize('NFKC').toLowerCase().trim();
+      check(!used.has(name), 'This name already has saved handles.');
+      used.add(name);
+      const { bluesky, threads, twitter } = entry;
+      check([bluesky, threads, twitter].every(v => typeof v === 'string') && (bluesky || threads || twitter),
+        'Add at least one handle.');
+      check(!bluesky || (bluesky.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/i.test(bluesky) &&
+        !bluesky.endsWith('-') && !/[\r\n]/.test(bluesky)), 'Enter a full Bluesky handle, such as studio.bsky.social.');
+      check(!threads || (/^[A-Za-z0-9._]{1,30}$/.test(threads) && !/(^\.|\.$|\.\.)/.test(threads)), 'Enter a Threads username.');
+      check(!twitter || /^[A-Za-z0-9_]{1,15}$/.test(twitter), 'Enter an X username of up to 15 letters, numbers or underscores.');
+    }
+  }
   check(config.requireMfa === undefined || typeof config.requireMfa === 'boolean', 'Invalid sign-in policy');
   check(Array.isArray(config.brands), 'Invalid brands list');
   const ids = new Set();

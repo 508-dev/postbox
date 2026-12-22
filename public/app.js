@@ -1,5 +1,5 @@
 import { markdownExample } from './social-copy.js';
-import { mountPages, pagePicker, markedCopy } from './page-mentions.js';
+import { mountPages, pagePicker, markedCopy, matchPages, insertHandles, handleSuggestions } from './page-mentions.js';
 import { reviewQueue } from './buffer-queue.js';
 import { passwordPair } from './password.js';
 import { passkeyRequest, securityPanel } from './security.js';
@@ -409,7 +409,9 @@ function textUsage(text, destination) {
   if (overBytes && unit !== 'bytes') counts.push(format(bytes - maxBytes, 'bytes') + ' over the limit');
   const details = limit == null ? [] : [count + ' / ' + limit + ' ' + unit];
   if (maxBytes != null && (unit !== 'bytes' || limit !== maxBytes)) details.push(bytes + ' / ' + maxBytes + ' UTF-8 bytes');
-  if (network === 'mastodon' && destination.provider === 'buffer') {
+  if (network === 'twitter') {
+    details.push('Estimate only. Check the final length in X, which weights links and some characters differently.');
+  } else if (network === 'mastodon' && destination.provider === 'buffer') {
     details.push('Buffer counts links as 23 units and skips the server in @user@server mentions.');
   } else if (links) details.push(network === 'linkedin'
     ? 'LinkedIn counts each link as 24 units'
@@ -500,7 +502,8 @@ function pageLookup(destination) {
   if (!brand) return;
   const path = destination.network === 'linkedin' ? '/linkedin-pages' : '/facebook-pages';
   const current = token;
-  return async options => {
+  return async (options, signal) => {
+    if (token !== current || workspaceView !== localView) throw new Error('Reopen the draft to check its connection.');
     if (options.mode === 'recheck') {
       const account = state.accounts.find(a => !a.archived && a.provider === 'buffer' && a.name === destination.accountName);
       if (!account) throw new Error('Check the Buffer connection in Channels.');
@@ -509,7 +512,7 @@ function pageLookup(destination) {
       if (token !== current || workspaceView !== localView) throw new Error('Reopen the draft to check its connection.');
       options = { mode: 'list' };
     }
-    return api(path, { brandId: brand.id, channel: destination.id, ...options });
+    return localApi(path, { brandId: brand.id, channel: destination.id, ...options }, signal);
   };
 }
 
@@ -531,7 +534,31 @@ function formattingWarning() {
   };
 }
 
-function liveUsage(form, input, destination, initial) {
+function usesHandles(channel) {
+  return workspaceView === localView && state.user.role === 'owner' &&
+    ['threads', 'bluesky', 'twitter'].includes(channel.network) && configured(channel);
+}
+
+function pagePreference(parent) {
+  const key = 'postbox-match-pages-' + state.instanceId;
+  const label = node('label', null, 'auto-pages');
+  const box = node('input');
+  box.type = 'checkbox';
+  box.id = 'auto-pages';
+  box.checked = true;
+  try { box.checked = localStorage.getItem(key) !== 'off'; } catch { /* Private browsing. */ }
+  box.onchange = () => {
+    try { localStorage.setItem(key, box.checked ? 'on' : 'off'); } catch { /* Keep this form's choice. */ }
+  };
+  label.append(box, 'Mention other saved accounts in generated drafts');
+  const help = node('p', 'Uses saved Buffer Pages and handles from Settings → Mentions. Review before saving. Remembered on this browser.', 'subtle');
+  const group = node('div', null, 'auto-pages-setting');
+  group.append(label, help);
+  parent.append(group);
+  return { box, group };
+}
+
+function liveUsage(form, input, destination, initial, single = false) {
   const output = node('output', '', 'copy-count subtle');
   output.id = input.id + '-count';
   output.htmlFor = input.id;
@@ -540,12 +567,14 @@ function liveUsage(form, input, destination, initial) {
   const display = usageDisplay(form, output);
   const warning = formattingWarning();
   form.append(warning.box);
-  let current, picker;
+  const preference = single && state.inference?.profiles.some(p => p.textModel) ? pagePreference(form) : null;
+  let current, picker, request;
   const update = event => {
     const channel = destination();
     if (current !== channel.id) {
       if (picker) picker.remove();
-      const request = pageLookup(channel);
+      request = pageLookup(channel);
+      if (preference) preference.group.hidden = !request && !usesHandles(channel);
       const tags = current ? [] : initial;
       const issue = channel.bufferIssue && bufferProblems[channel.bufferIssue];
       picker = request || tags?.length ? pagePicker({ input, request, button, node, network: channel.network,
@@ -558,6 +587,25 @@ function liveUsage(form, input, destination, initial) {
   };
   update.mentions = () => picker?.choices().length ? picker.choices() : undefined;
   update.reset = tags => picker?.reset(tags || []);
+  update.loadPages = (cache = new Map()) => {
+    if (!request || (preference && !preference.box.checked)) return;
+    const { network } = destination();
+    if (!cache.has(network)) cache.set(network, request({ mode: 'saved' }, AbortSignal.timeout(4000))
+      .then(result => result.pages).catch(() => null));
+    return cache.get(network);
+  };
+  update.generated = (text, pages, enabled = true) => {
+    const channel = destination();
+    const brand = state.brands.find(b => b.channels.some(c => c.id === channel.id));
+    const identities = [brand?.name, channel.targetName, channel.name];
+    const auto = enabled && (!preference || preference.box.checked);
+    input.value = auto && usesHandles(channel)
+      ? insertHandles(text, state.mentionHandles ?? [], channel.network, identities) : text;
+    update();
+    if (!auto || !picker || pages === undefined) return;
+    if (!pages) return drawerError('Saved Pages could not load. Review the copy and select any tags manually.');
+    picker.reset(matchPages(text, pages, identities, picker.choices()));
+  };
   input.addEventListener('input', update);
   update();
   return update;
@@ -783,6 +831,7 @@ async function followAddress() {
   else if (view === 'new-idea' && !id && state.brands.length) openNewIdea();
   else if (!id && workspace === localView) {
     if (view === 'settings') openSettings();
+    else if (view === 'mentions') openMentions();
     else if (view === 'channels') manageChannels();
     else if (view === 'writing' && state.user.role === 'owner' && state.inference) openWriting();
     else if (view === 'federation') openFederation();
@@ -849,7 +898,7 @@ function makeForm(label, submit) {
   get('drawer-form').replaceChildren(form);
   const finish = () => {
     form.append(save);
-    const fields = [...form.elements].filter((control) => control.matches('input, select, textarea'));
+    const fields = [...form.elements].filter((control) => control.matches('input:not(#auto-pages), select, textarea'));
     const values = () => JSON.stringify(fields.map((control) => control.type === 'checkbox' ? control.checked : control.value));
     const initial = values();
     formIsDirty = () => values() !== initial;
@@ -1144,7 +1193,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
   form.append(guidance);
   const copy = textField(form, 'draft-text', 'Draft copy', 8000, { multiline: true });
   copy.setAttribute('aria-describedby', guidance.id);
-  const updateCount = liveUsage(form, copy, selected);
+  const updateCount = liveUsage(form, copy, selected, undefined, true);
   const imageGroup = node('div', null, 'image-field');
   const image = instagramImageField(imageGroup, 'draft-image-url');
   form.append(imageGroup);
@@ -1159,7 +1208,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
   };
   channel.addEventListener('change', updateChannel);
   updateChannel();
-  if (workspaceView === localView) assistantGuard = mountAssistant({ form, onGuardChange: updateGuard, input: copy, destination: selected, brand: brandFor(idea.brandId).name, idea, info: state.inference, api });
+  if (workspaceView === localView) assistantGuard = mountAssistant({ form, tags: updateCount, onGuardChange: updateGuard, input: copy, destination: selected, brand: brandFor(idea.brandId).name, idea, info: state.inference, api });
   finish();
   if (focusComposer) focusForm(channel);
 }
@@ -1215,6 +1264,7 @@ function openAdaptation(idea, groups, previous) {
   }
   const guard = mountAdaptation({
     form, save, idea, groups, previous,
+    pagePreference: groups.some(g => g.destinations.some(d => pageLookup(d) || usesHandles(d))) ? pagePreference : null,
     existing: Map.groupBy(attached, d => d.ideaId + '/' + d.channel),
     openDraft, statuses,
     saveDraft: async (draft, changes) => {
@@ -1284,6 +1334,11 @@ function openBufferReview(idea, included) {
       updateGuard();
     },
     back: () => openIdea(idea.id),
+    home: summary => {
+      closeDrawer();
+      notice(summary);
+      window.scrollTo(0, 0);
+    },
     send: draft => localApi('/drafts/' + draft.id + '/queue_buffer', {
       version: draft.version, ideaId: draft.ideaId, channel: draft.channel,
       mentions: draft.mentions ?? [], confirm: true,
@@ -1460,9 +1515,9 @@ function showAction(draft, action, name) {
       text.setAttribute('aria-describedby', guidance.id);
       form.append(guidance);
     }
-    const usage = liveUsage(form, text, () => destinationFor(draft), draft.mentions);
+    const usage = liveUsage(form, text, () => destinationFor(draft), draft.mentions, true);
     const image = destinationFor(draft).provider === 'instagram' ? instagramImageField(form, 'edit-image-url', draft.imageUrl || '') : null;
-    if (workspaceView === localView) assistantGuard = mountAssistant({ form, onGuardChange: updateGuard, input: text, destination: () => destinationFor(draft),
+    if (workspaceView === localView) assistantGuard = mountAssistant({ form, tags: usage, onGuardChange: updateGuard, input: text, destination: () => destinationFor(draft),
       brand: brandFor(draft.brandId).name, idea: state.ideas.find(item => item.id === draft.ideaId), info: state.inference, api });
     payload = () => image ? { text: text.value, imageUrl: image.value.trim() || null } :
       { text: text.value, mentions: usage.mentions() };
@@ -2007,7 +2062,7 @@ function openDestinationForm(brandId, preferredId) {
   const setup = catalogForm('Add destination', 'Save destination', () => {
     const account = selectedAccount();
     const nameValue = name.value.trim();
-    if (/^(x|twitter)$/i.test(nameValue)) {
+    if (network.value !== 'twitter' && /^(x|twitter)$/i.test(nameValue)) {
       drawerError('Choose a destination name other than X or Twitter.');
       return;
     }
@@ -2032,7 +2087,7 @@ function openDestinationForm(brandId, preferredId) {
   options(brand, state.brands.map(({ id, name }) => [id, name]), selectedBrand?.id);
   const name = textField(form, 'destination-name', 'Destination name', 80);
   const network = field(form, 'destination-network', 'Network', node('select'));
-  options(network, state.networks.filter(({ id }) => !['x', 'twitter'].includes(id)).map(({ id, name }) => [id, name]));
+  options(network, state.networks.map(({ id, name }) => [id, name]));
   const account = field(form, 'destination-account', 'Provider account', node('select'));
   const target = field(form, 'destination-target', 'Discovered target', node('select'));
   const limit = field(form, 'destination-limit', 'Limit override (optional)', node('input'));
@@ -2063,6 +2118,7 @@ function openDestinationForm(brandId, preferredId) {
     limit.max = String(Math.min(maximum ?? 8000, 8000));
     guidance.textContent = [
       maximum == null ? 'No network limit.' : 'Network limit is ' + maximum + ' ' + unit + '.',
+      network.value === 'twitter' && 'Manual handoff. Check weighted length in X before posting.',
       item && accountCapacity(item) + '.',
       item?.provider === 'metricool' && 'Manual handoff only.',
       verified && !matching.length && 'Discover matching targets from Channels before mapping this account.',
@@ -2072,7 +2128,7 @@ function openDestinationForm(brandId, preferredId) {
   };
   const updateAccounts = () => {
     const selectedNetwork = state.networks.find(({ id }) => id === network.value);
-    const eligible = active.filter((item) => item.provider === 'metricool' ||
+    const eligible = network.value === 'twitter' ? [] : active.filter((item) => item.provider === 'metricool' ||
       (item.provider === 'buffer' && selectedNetwork.buffer) || item.provider === selectedNetwork.id);
     options(account, [['', 'Manual · no account'], ...eligible.map((item) =>
       [item.id, item.name + ' · ' + providerName(item.provider)])], account.value);
@@ -2331,7 +2387,7 @@ function openSettings(message = '') {
   if (state.settingsEnabled) {
     const addBrand = button('Add brand', () => openBrandForm(), 'primary');
     addBrand.id = 'add-brand';
-    controls.append(addBrand);
+    controls.append(addBrand, button('Mentions', () => openMentions()));
   }
   const federation = button('Connected Postbox instances', openFederation);
   federation.id = 'federation';
@@ -2365,6 +2421,80 @@ function openSettings(message = '') {
     brands.append(row);
   }
   context.append(brands);
+}
+
+function openMentions(previous, message) {
+  if (workspaceView !== localView || state.user.role !== 'owner' || !state.settingsEnabled ||
+      !showPanel('mentions', null, 'Mentions')) return;
+  const context = get('drawer-object');
+  context.append(button('← Settings', () => openSettings(), 'catalog-back'),
+    node('p', 'Save the name you use in posts and its exact handles, even for a property with no channel here. Postbox can replace the first matching name with the right @handle during generation.', 'subtle'),
+    node('p', 'For Facebook and LinkedIn, open @ Mention in a draft and scan Buffer once to remember Pages.', 'subtle'));
+  if (message) context.append(node('p', message, 'notice'));
+  const fields = [['bluesky', 'Bluesky', 'studio.bsky.social'], ['threads', 'Threads', 'studio'], ['twitter', 'X (Twitter)', 'studio']];
+  const profileUrl = { bluesky: 'https://bsky.app/profile/', threads: 'https://www.threads.com/@', twitter: 'https://x.com/' };
+  for (const entry of state.mentionHandles) {
+    const row = node('article', null, 'account-card');
+    row.append(node('strong', entry.name));
+    for (const [id, label] of fields) {
+      if (entry[id]) row.append(node('div', label + ' · @' + entry[id], 'subtle'));
+    }
+    row.append(button('Edit', () => openMentions(entry)));
+    context.append(row);
+  }
+  const { form, finish } = makeForm(previous ? 'Update handles' : 'Save handles', () => {
+    const entry = { name: name.value };
+    for (const [id] of fields) entry[id] = get('mention-' + id).value;
+    write('/mentions', { entry, previous }, () => openMentions(null, 'Handles saved.'));
+  });
+  form.append(node('h3', previous ? 'Edit account' : 'Add an account'));
+  const name = textField(form, 'mention-name', 'Name in posts', 80, { value: previous?.name });
+  const suggestions = handleSuggestions(state.brands, state.drafts);
+  const names = node('datalist');
+  names.id = 'mention-properties';
+  for (const brand of state.brands) names.append(new Option(brand.name, brand.name));
+  name.setAttribute('list', names.id);
+  form.append(names);
+  const choices = new Map();
+  for (const [id, label, example] of fields) {
+    const input = textField(form, 'mention-' + id, label, 254, { required: false, value: previous?.[id] });
+    input.placeholder = '@' + example;
+    const group = node('div', null, 'handle-options');
+    form.append(group);
+    choices.set(id, group);
+    input.addEventListener('input', update);
+  }
+  function update() {
+    for (const group of choices.values()) group.replaceChildren();
+    for (const { network, handle, reason } of suggestions(name.value.trim())) {
+      const input = get('mention-' + network);
+      if (input.value) continue;
+      const view = node('a', 'View profile ↗');
+      view.href = profileUrl[network] + encodeURIComponent(handle);
+      view.target = '_blank';
+      view.rel = 'noopener noreferrer';
+      view.setAttribute('aria-label', 'Check @' + handle + ' on ' + network);
+      const option = node('div');
+      option.append(button(reason + ' · @' + handle, () => {
+        input.value = '@' + handle;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+      }), view);
+      choices.get(network).append(option);
+    }
+  }
+  name.addEventListener('input', update);
+  update();
+  form.append(node('p', 'Enter at least one handle. Check spelling before saving. Handles are not verified online.', 'subtle'));
+  if (previous) {
+    form.append(button('Remove account', () => {
+      if (window.confirm('Forget handles for ' + previous.name + '? Existing drafts will stay unchanged.')) {
+        write('/mentions', { previous, entry: null }, () => openMentions(null, 'Handles removed.'));
+      }
+    }));
+  }
+  finish();
+  if (previous) focusForm(name);
 }
 
 function openWriting(message, composer) {

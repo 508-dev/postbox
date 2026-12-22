@@ -143,6 +143,8 @@ Connect accounts you manage with credentials from your own developer apps. Use [
 
 Public posting is **off by default**. With `POSTBOX_ENABLE_PUBLISH=1`, the owner or a delegate with explicit publishing permission can [confirm publication](docs/images/direct-confirm.png) for an approved post or a scheduled post that is due. Check the provider if the [outcome is uncertain](docs/images/direct-resolve.png). Postbox never retries automatically.
 
+Save [cross-mentions](docs/providers.md#cross-mentions-in-generated-drafts) under **Settings → Mentions**. The composer can match known Facebook and LinkedIn Pages and insert saved handles for Bluesky, Threads and manual X drafts.
+
 ### Buffer drafts and queue
 
 Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for discovery and `posts:write` for new drafts. Add `posts:read` for [optional status checks](docs/images/buffer-status.png) and [reusable Facebook and LinkedIn Page mentions](docs/providers.md#reuse-facebook-page-mentions).

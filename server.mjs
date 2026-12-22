@@ -337,6 +337,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     });
     const accounts = user.role === 'owner' ? {
       bufferQueueEnabled: process.env.POSTBOX_ENABLE_BUFFER_QUEUE === '1',
+      mentionHandles: config.mentionHandles ?? [],
       ...(operations ? { outstandingAlerts: operations.outstanding() } : {}),
       accounts: await catalog.accounts(), settingsEnabled: !!admin, inference: inference?.info(),
     } : {};
@@ -864,6 +865,14 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (!library) missing();
       const body = await readAuthorized();
       const brand = brandFor(user, body.brandId);
+      // Matching generated copy uses only local memory, even when daily refresh is enabled.
+      if (body.mode === 'saved') {
+        const channel = (await catalog.channels(brand.id)).find(c => c.id === body.channel);
+        if (channel?.provider !== 'buffer' || channel.archived || channel.network !== network || channel.id === network) {
+          invalid('Choose a matching Buffer destination.');
+        }
+        return { pages: library.pages(network) };
+      }
       const destination = await catalog.delivery(brand.id, body.channel);
       // A disconnected Page can still have a private library from an earlier
       // scan. Keep it usable for drafting, without discovery or a background scan.
@@ -877,6 +886,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         invalid('Choose a matching connected Buffer destination.');
       }
       return library.handle(body, destination);
+    }
+    if (path === '/api/v1/mentions') {
+      if (user.role !== 'owner' || user.delegated) throw new HttpError(403, 'forbidden', 'Only local owners can manage mentions.');
+      if (!admin?.saveMention) missing();
+      return admin.saveMention(await readAuthorized(), HttpError);
     }
     if (path === '/api/v1/brands') {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Brand management requires an owner.');
