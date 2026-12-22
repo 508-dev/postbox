@@ -274,7 +274,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const brandIds = user.brands.map(brand => brand.id);
     const placeholders = brandIds.map(() => '?').join(',') || 'NULL';
     const channelsByBrand = new Map();
-    for (const id of brandIds) channelsByBrand.set(id, await catalog.channels(id));
+    for (const id of brandIds) channelsByBrand.set(id, await catalog.channels(id, user.role === 'owner'));
     const rows = await sql(`${joinedDrafts} WHERE i.brandId IN (${placeholders})
       ORDER BY d.updatedAt DESC, d.rowid DESC`).all(...brandIds);
     const drafts = await Promise.all(rows.map(row => viewDraft(row, user, at, channelsByBrand.get(row.brandId))));

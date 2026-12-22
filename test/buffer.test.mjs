@@ -225,6 +225,24 @@ test('discovers connected, unlocked, supported Buffer channels only', async () =
   ]);
 });
 
+test('refresh distinguishes locked and disconnected channels without offering either for assignment', async () => {
+  const issues = new Map();
+  const targets = await discoverTargets({
+    provider: 'buffer', token: input.token, remoteId: 'org-fixture',
+    reportIssue: (id, reason) => issues.set(id, reason),
+    fetchImpl: async (_, request) => {
+      assert.deepEqual(JSON.parse(request.body).variables.input, { organizationId: 'org-fixture' });
+      return Response.json({ data: { channels: [
+        { id: 'one', isLocked: true, isDisconnected: false },
+        { id: 'two', isLocked: false, isDisconnected: true },
+        { id: 'three', isLocked: false, isDisconnected: false, name: 'Harbour', service: 'threads' },
+      ] } });
+    },
+  });
+  assert.deepEqual([...issues], [['one', 'locked'], ['two', 'disconnected']]);
+  assert.deepEqual(targets.map(t => t.id), ['three']);
+});
+
 test('discovers Metricool brands via a read-only request and normalizes IDs', async () => {
   const targets = await discoverTargets({
     provider: 'metricool', token: input.token, remoteId: '123',

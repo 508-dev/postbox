@@ -7,13 +7,13 @@ export class StorageError extends Error {
 
 const draftColumns = ['imageUrl', 'postId', 'pageTags'];
 const ideaColumns = ['groupId', 'angle', 'mainPost', 'brandPost', 'ideaRevision'];
-const additions = { ideas: ideaColumns, drafts: draftColumns };
+const additions = { ideas: ideaColumns, drafts: draftColumns, destinations: ['bufferIssue'] };
 const tables = {
   ideas: `id brandId title body source externalId expiresAt createdAt ${ideaColumns.join(' ')}`,
   drafts: `id ideaId channel text status version scheduledAt updatedAt bufferId note ${draftColumns.join(' ')}`,
   activity: 'id draftId action actor at',
   accounts: 'id name provider plan remoteId archived targets',
-  destinations: 'id name brandId network accountId targetId targetName maxLength archived',
+  destinations: 'id name brandId network accountId targetId targetName maxLength archived bufferIssue',
 };
 
 function schema(postgres) {
@@ -53,7 +53,7 @@ function schema(postgres) {
       ${order}
       id TEXT PRIMARY KEY, name TEXT NOT NULL, brandId TEXT NOT NULL, network TEXT NOT NULL,
       accountId TEXT REFERENCES accounts(id), targetId TEXT, targetName TEXT, maxLength INTEGER,
-      archived INTEGER NOT NULL DEFAULT 0
+      archived INTEGER NOT NULL DEFAULT 0, bufferIssue TEXT
     );
     CREATE INDEX IF NOT EXISTS brand_channels ON destinations(brandId);
   `;

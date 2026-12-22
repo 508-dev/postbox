@@ -18,6 +18,12 @@ Sign in as the local owner. Open [Settings → Edit brand](images/edit-brand.png
 4. Choose **Connect and assign channels**. Postbox stores the key privately. For each [channel found](images/channel-assignment.png), select a brand and click **Assign**. Repeat for every channel you want.
 5. Select the new destination when drafting. After approval, **Send to Buffer drafts** creates one draft. The local owner can use [Check Buffer status](images/buffer-status.png) on a draft with a returned ID. This preserves the original handoff record. Scheduling in Postbox creates a reminder. It never starts a background send.
 
+### Reconnect a Buffer channel
+
+The [planner](images/buffer-alert.png) shows owners which brand and channel need attention, including [on mobile](images/buffer-alert-mobile.png). **Channels** puts [affected accounts](images/buffer-account-alert.png) first. You can keep editing drafts while a channel is offline.
+
+For **Disconnected**, choose **Open Buffer channels**, select **Refresh** beside the affected channel and sign in again. For **Locked**, check the plan in Buffer. For **Missing API key**, choose **Manage connection** in Postbox. **Unavailable** means the last check lacked a usable match or a specific reason. Choose **Recheck Buffer** to update that account’s channels and clear resolved warnings.
+
 ### Reuse Facebook Page mentions
 
 The same flow works for [LinkedIn company Pages](images/linkedin-tags). Each destination has its own list. Personal profiles are excluded.

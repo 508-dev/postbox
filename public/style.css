@@ -86,7 +86,7 @@ h2 { font-size: 1.7rem; letter-spacing: -.035em; }
 .gap-action { color: var(--muted); font-size: .77rem; font-weight: 500; }
 .overview-note { display: flex; align-items: center; gap: .55rem; margin: -1rem 0 1.25rem; }
 .overview-note button { padding: .2rem .5rem; font-size: .82rem; }
-.overview-note:not([hidden]) ~ .reminders { margin-top: 0; }
+:is(.overview-note, #buffer-alerts, #workspace-message):not([hidden]) ~ .reminders { margin-top: 0; }
 .reminders { display: flex; flex-wrap: wrap; gap: .45rem; margin: -1rem 0 1.25rem; }
 .reminders button { padding: .35rem .65rem; font-size: .85rem; }
 .due-reminder { background: var(--wash); color: #852b19; }
@@ -548,7 +548,18 @@ dialog.rewrite-review {
 .mention-chips button { border-radius: 2rem; padding: .35rem .65rem; font-size: .85rem; overflow-wrap: anywhere; }
 .mention-chips .subtle { font-size: .78rem; }
 .mention-field { margin-bottom: .5rem; }
-.mention-warning { margin: .6rem 0 .35rem; font-size: .85rem; color: #82430d; }
+.buffer-alert, .mention-warning {
+  background: #fff3dc; border: 1px solid #e8bf80; border-left: 4px solid #b45615;
+  color: #663510; border-radius: .65rem; overflow-wrap: anywhere;
+}
+.buffer-alert { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1.2rem; padding: .85rem 1rem; margin: .6rem 0; }
+.buffer-alert > :first-child { flex: 1 1 25rem; min-width: 0; }
+.buffer-alert .badge { display: inline-block; margin-left: .55rem; }
+.buffer-alert p { margin: .2rem 0 0; font-size: .9rem; }
+.buffer-alert .actions { margin: 0; font-size: .9rem; }
+.buffer-alert a { color: #79320c; font-weight: 650; text-underline-offset: .2em; }
+.buffer-alert button { border-color: #c38043; }
+.mention-warning { margin: .6rem 0 .35rem; padding: .65rem; font-size: .85rem; }
 .page-picker .actions { gap: .4rem; margin-top: .5rem; }
 .manage-pages { margin-top: .55rem; font-size: .84rem; }
 .manage-pages summary { cursor: pointer; }

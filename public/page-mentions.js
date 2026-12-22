@@ -71,7 +71,7 @@ export function markedCopy(text, tags, node) {
 
 // The picker is local until opened. A scan always requires a separate action
 // unless the owner has already enabled daily refresh for this channel.
-export function pagePicker({ input, network, request, button, node, unavailable, initial = [] }) {
+export function pagePicker({ input, network, request, button, node, issue, initial = [] }) {
   const site = network === 'linkedin' ? 'LinkedIn company' : 'Facebook';
   // Keep editing, selection and undo in the native textarea. Only the backgrounds
   // of the selected ranges show through from this non-interactive copy.
@@ -97,8 +97,10 @@ export function pagePicker({ input, network, request, button, node, unavailable,
   // Retain existing tags when the Buffer connection is temporarily unavailable.
   menu.hidden = !request;
   menu.append(summary);
-  const warning = node('p', 'Buffer unavailable for this channel. Drafts are still editable.', 'mention-warning');
-  warning.hidden = !unavailable || !request;
+  const warning = node('p', null, 'mention-warning');
+  const [reason, instruction] = issue || ['Unavailable', 'Check this channel in Buffer.'];
+  warning.append(node('strong', 'Buffer · ' + reason), ' — ' + instruction);
+  warning.hidden = !issue || !request;
   element.append(chips, warning, menu);
   let previous = input.value, tags = initial, results, highlight = -1;
   let inserting = false, searching = false;

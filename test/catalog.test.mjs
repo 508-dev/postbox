@@ -24,9 +24,9 @@ async function fixture(t, admin, discoverFixture, lookupPages) {
     if (checks.length > 1) throw new Error('private upstream message');
     return 'scheduled';
   };
-  const discover = async ({ remoteId, provider, token, organizations }) => {
+  const discover = async ({ remoteId, provider, token, organizations, reportIssue }) => {
     discoveredTokens.push(token);
-    if (discoverFixture) return discoverFixture({ provider, remoteId, organizations });
+    if (discoverFixture) return discoverFixture({ provider, remoteId, organizations, reportIssue });
     if (provider === 'metricool') return [{ id: '42', name: 'Studio', network: null }];
     return Array.from({ length: 4 }, (_, i) => ({
       id: remoteId + i, name: 'Feed ' + i, network: 'threads',
@@ -413,6 +413,34 @@ test('a refreshed Mastodon limit gates approved Buffer drafts before delivery', 
   await api('accounts/harbour/discover', {});
   await act(approved, 'buffer');
   assert.equal(sent[0].limit, 800);
+});
+
+test('Buffer warnings survive restart, remain owner-only and clear after rechecking', async t => {
+  let reason;
+  const { api, editor, account, restart } = await fixture(t, undefined, ({ reportIssue }) => {
+    if (!reason) return [{ id: 'east', name: 'East', network: 'facebook_page' }];
+    if (reason !== 'unavailable') reportIssue('east', reason);
+    return [];
+  });
+  await account('coast');
+  const { channel } = await api('channels', { brandId: 'fern', accountId: 'coast',
+    targetId: 'east', network: 'facebook_page', name: 'East' });
+  const current = async key => (await api('state', undefined, 200, key)).brands
+    .flatMap(b => b.channels).find(c => c.id === channel.id);
+  for (reason of ['disconnected', 'locked', 'unavailable']) {
+    assert.deepEqual((await api('accounts/coast/discover', {})).targets, []);
+    await restart();
+    const row = await current();
+    assert.equal(row.canBuffer, false);
+    assert.equal(row.bufferIssue, reason);
+    assert.equal(row.bufferAccountId, 'coast');
+    assert.equal((await current(editor)).bufferIssue, undefined);
+    assert.equal((await current(editor)).bufferAccountId, undefined);
+  }
+  reason = null;
+  await api('accounts/coast/discover', {});
+  assert.equal((await current()).canBuffer, true);
+  assert.equal((await current()).bufferIssue, undefined);
 });
 
 test('missing Buffer channels allow owner-only cached Page selection until reconnected', async t => {

@@ -429,6 +429,64 @@ function usageDisplay(container, output) {
   };
 }
 
+const bufferProblems = {
+  disconnected: ['Disconnected', 'Choose Refresh next to the channel in Buffer and sign in again.'],
+  locked: ['Locked', 'Check your plan and unlock this channel in Buffer.'],
+  key: ['Missing API key', 'Add a key under Channels → Manage connection.'],
+  unavailable: ['Unavailable', 'Check the channel in Buffer, then recheck its connection here.'],
+};
+
+function bufferProblemsFor(brands, accountId) {
+  return brands.flatMap(brand => brand.channels
+    .filter(channel => channel.bufferIssue && (!accountId || channel.bufferAccountId === accountId))
+    .map(channel => ({ brand, channel })));
+}
+
+function bufferAlert({ brand, channel }, planner = false) {
+  const [reason, instruction] = bufferProblems[channel.bufferIssue];
+  const network = state.networks.find(n => n.id === channel.network).name;
+  const label = [...new Set([brand.name, network, channel.targetName || channel.name])].join(' · ');
+  const box = node('div', null, 'buffer-alert');
+  const detail = node('div');
+  detail.append(node('strong', label), badge(reason, 'attention'),
+    node('p', 'Draft delivery blocked. ' + instruction));
+  const actions = node('div', null, 'actions');
+  if (channel.bufferIssue !== 'key') {
+    const link = node('a', 'Open Buffer channels ↗');
+    link.href = 'https://publish.buffer.com/settings/channels';
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    actions.append(link);
+  }
+  if (planner) {
+    const control = channel.bufferIssue === 'key'
+      ? button('Manage connection', () => connectionSettings(state.accounts.find(a => a.id === channel.bufferAccountId)))
+      : button('Recheck Buffer', async () => {
+        const session = token;
+        control.disabled = true;
+        control.textContent = 'Checking…';
+        try {
+          await localApi('/accounts/' + encodeURIComponent(channel.bufferAccountId) + '/discover', {});
+          if (session !== token || workspaceView !== localView) return;
+          await refresh(false);
+          if (session !== token || workspaceView !== localView) return;
+          const latest = state.brands.find(b => b.id === brand.id)?.channels.find(c => c.id === channel.id);
+          notice(label + (latest?.canBuffer ? ' is connected.' : ' still needs attention.'), !latest?.canBuffer);
+        } catch (error) {
+          if (session === token && workspaceView === localView) notice(error.message, true);
+        } finally {
+          control.disabled = false;
+          control.textContent = 'Recheck Buffer';
+        }
+      });
+    control.dataset.focusKey = 'buffer:' + channel.id;
+    actions.append(control);
+  }
+  box.append(detail);
+  if (actions.childElementCount) box.append(actions);
+  return box;
+}
+
 function pageLookup(destination) {
   if (workspaceView !== localView || state.user.role !== 'owner' || !state.settingsEnabled ||
       !['facebook_page', 'linkedin'].includes(destination.network) || destination.provider !== 'buffer' ||
@@ -484,8 +542,9 @@ function liveUsage(form, input, destination, initial) {
       if (picker) picker.remove();
       const request = pageLookup(channel);
       const tags = current ? [] : initial;
+      const issue = channel.bufferIssue && bufferProblems[channel.bufferIssue];
       picker = request || tags?.length ? pagePicker({ input, request, button, node, network: channel.network,
-        unavailable: !channel.canBuffer, initial: tags }) : undefined;
+        issue, initial: tags }) : undefined;
       current = channel.id;
     }
     if (picker) picker.update(event);
@@ -574,6 +633,11 @@ function render() {
   get('new-idea').disabled = combined || !canCreate || !state.brands.length;
   get('security-nudge').hidden = !local || state.user.protected !== false || dismissed;
   get('manage-channels').hidden = !owner;
+  const issues = owner ? bufferProblemsFor(brands) : [];
+  const alerts = get('buffer-alerts');
+  alerts.hidden = !issues.length;
+  alerts.replaceChildren(...issues.slice(0, 2).map(issue => bufferAlert(issue, true)));
+  if (issues.length > 2) alerts.append(button('Review all ' + issues.length + ' channel problems', () => manageChannels()));
   get('settings').hidden = !owner && !(local && state.user.canManageLogin);
   get('settings').textContent = owner ? 'Settings' : 'Account';
   get('system-health').hidden = !owner || state.outstandingAlerts === undefined;
@@ -1200,6 +1264,9 @@ function renderDraftContext(id) {
   if (attention) meta.append(badge(attention, 'attention'));
   const destination = destinationFor(draft);
   target.append(meta);
+  if (destination.bufferIssue && ['draft', 'review', 'approved', 'scheduled'].includes(draft.status)) {
+    target.append(bufferAlert({ brand, channel: destination }));
+  }
   if (!draft.expired && canComposeBatch()) {
     const compose = button('Open idea & all channels', () => openIdea(draft.ideaId), 'catalog-back');
     compose.id = 'open-idea';
@@ -1665,6 +1732,20 @@ async function refreshCachedChannels(account, row, brandId) {
     if (!active()) return;
     const latest = snapshot.accounts.find(item => item.id === account.id);
     if (!latest || latest.archived) return;
+    row.querySelector('.account-alerts').replaceChildren(...accountWarnings(snapshot.brands, latest));
+    // Keep the planner in sync without replacing any in-progress channel choices.
+    const refreshed = new Map(snapshot.brands.flatMap(b => b.channels.map(c => [c.id, c])));
+    for (const brand of state.brands) {
+      for (const channel of brand.channels) {
+        if (channel.provider !== 'buffer' || channel.accountName !== account.name) continue;
+        const next = refreshed.get(channel.id);
+        if (!next || next.archived) continue;
+        channel.bufferIssue = next.bufferIssue;
+        channel.bufferAccountId = next.bufferAccountId;
+        channel.canBuffer = next.canBuffer;
+      }
+    }
+    render();
     if (row.contains(document.activeElement) || [...row.querySelectorAll('select')].some(item => item.dataset.edited)) {
       row.append(node('p', 'Channels refreshed. Reopen Channels to see changes.', 'subtle'));
       return;
@@ -1677,7 +1758,11 @@ async function refreshCachedChannels(account, row, brandId) {
 }
 
 function connectionCount(account) {
-  return account.targets.length + ' found in Buffer · ' + accountCapacity(account);
+  return account.targets.length + ' available in Buffer · ' + accountCapacity(account);
+}
+
+function accountWarnings(brands, account) {
+  return bufferProblemsFor(brands, account.id).map(issue => bufferAlert(issue));
 }
 
 function manageChannels(message = '', brandId = channelComposer?.brandId, firstAccount, background = false) {
@@ -1736,7 +1821,9 @@ function manageChannels(message = '', brandId = channelComposer?.brandId, firstA
   accounts.append(node('h3', 'Provider accounts'));
   if (!state.accounts.length) accounts.append(node('p', 'Add a provider account to verify a direct publishing destination, discover Buffer channels, or label manual Metricool destinations.', 'subtle'));
   const visible = state.accounts.filter(item => !item.archived);
-  visible.sort((a, b) => Number(b.id === firstAccount) - Number(a.id === firstAccount));
+  const affected = new Set(bufferProblemsFor(state.brands).map(item => item.channel.bufferAccountId));
+  visible.sort((a, b) => Number(b.id === firstAccount) - Number(a.id === firstAccount) ||
+    Number(affected.has(b.id)) - Number(affected.has(a.id)));
   for (const account of visible) {
     const row = node('article', null, 'account-card');
     const title = node('div', null, 'meta');
@@ -1751,7 +1838,9 @@ function manageChannels(message = '', brandId = channelComposer?.brandId, firstA
         row.append(node('p', (remaining <= 0 ? 'Renew key · expiry date ' : 'Key expires ') + account.expiresOn,
           remaining <= 7 * 86400000 ? 'badge attention' : 'subtle'));
       }
-      row.append(bufferTargets(account, brandId));
+      const alerts = node('div', null, 'account-alerts');
+      alerts.append(...accountWarnings(state.brands, account));
+      row.append(alerts, bufferTargets(account, brandId));
       row.onchange = e => { e.target.dataset.edited = 'true'; };
       if (background && account.ready && account.targets.length) void refreshCachedChannels(account, row, brandId);
     } else if (account.targets.length) {

@@ -99,6 +99,8 @@ Local owners and human delegates with **Draft** permission can save reviewed cop
 
 ## Manage destinations
 
+For active, managed Buffer destinations that cannot send, local owner snapshots include `bufferAccountId` and `bufferIssue`. The reason is `key` when no credential is configured, `locked` or `disconnected` when reported by the last successful discovery, and `unavailable` when no usable match or specific reason is known. Discovery excludes unusable channels from `targets` and clears resolved issues.
+
 State includes the `networks` catalog and per-brand `channels`. Use each channel's `network`, `limit`, `unit` and optional `maxBytes` for previews, `archived` to filter new draft choices and `canBuffer` or `canPublish` for delivery capability. The owner also receives `accounts`, including `env` (server variable name), `ready` (token configured), `count` (active mappings) and previously discovered `targets`. No token values are returned. Only the owner can call the following POST endpoints.
 
 | Path under `/api/v1` | JSON body | Result |

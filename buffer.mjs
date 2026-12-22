@@ -96,7 +96,7 @@ export async function readBufferStatus({ token, channelId, bufferId, fetchImpl =
   return post.status;
 }
 
-export async function discoverTargets({ provider, token, remoteId, organizations = false, fetchImpl = globalThis.fetch } = {}) {
+export async function discoverTargets({ provider, token, remoteId, organizations = false, reportIssue, fetchImpl = globalThis.fetch } = {}) {
   try {
     if (typeof token !== 'string' || !token.trim()) throw discoveryError();
     if (provider === 'buffer' && organizations) {
@@ -112,12 +112,16 @@ export async function discoverTargets({ provider, token, remoteId, organizations
     }
     if (provider === 'buffer' && typeof remoteId === 'string' && remoteId.trim()) {
       const options = bufferRequest(token, FIND_CHANNELS, {
-        input: { organizationId: remoteId, filter: { isLocked: false } },
+        input: { organizationId: remoteId, ...(!reportIssue && { filter: { isLocked: false } }) },
       });
       const payload = await discoverJson(fetchImpl, BUFFER_URL, options);
       if (Object.hasOwn(payload, 'errors') || !Array.isArray(payload.data?.channels)) throw discoveryError();
       return payload.data.channels.flatMap(channel => {
-        if (channel?.isLocked !== false || channel.isDisconnected !== false) return [];
+        if (channel?.isLocked !== false || channel.isDisconnected !== false) {
+          if (channel?.isLocked === true) reportIssue?.(channel.id, 'locked');
+          else if (channel?.isDisconnected === true) reportIssue?.(channel.id, 'disconnected');
+          return [];
+        }
         const network = channel.service === 'facebook' && channel.type === 'page'
           ? 'facebook_page'
           : channel.service;
