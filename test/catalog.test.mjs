@@ -10,7 +10,7 @@ import { createAdmin } from '../admin.mjs';
 import { demoBrands, newInstance, provision } from '../config.mjs';
 import { createApp } from '../server.mjs';
 
-async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer) {
+async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emdashRequest) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-catalog-'));
   const dbPath = join(dir, 'catalog.sqlite');
   const config = newInstance(demoBrands);
@@ -40,7 +40,7 @@ async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer) {
   let app, session;
   async function start() {
     if (app) await stop();
-    app = await createApp({ dbPath, config, dataDir: dir, lookupPages, queueBuffer, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
+    app = await createApp({ dbPath, config, dataDir: dir, lookupPages, queueBuffer, emdashRequest, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
     session = await ownerSession('http://127.0.0.1:' + app.server.address().port, session ? undefined : owner);
@@ -76,8 +76,103 @@ async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer) {
     });
     await api('accounts/' + id + '/discover', {});
   };
-  return { api, editor, account, dbPath, sent, discoveredTokens, checks, restart: start };
+  return { api, editor, account, dbPath, sent, discoveredTokens, checks, restart: start, release: () => app.releaseArticles() };
 }
+
+test('EmDash imports once and releases only the selected, unchanged revisions at a verified public URL', async t => {
+  const origin = 'https://example.test';
+  const settings = {
+    POSTBOX_ENABLE_BUFFER_QUEUE: '1', POSTBOX_EMDASH_ORIGIN: origin,
+    POSTBOX_EMDASH_BRAND_ID: 'tide', POSTBOX_BRIEF_TOKEN: crypto.randomUUID(),
+  };
+  for (const [name, value] of Object.entries(settings)) {
+    const old = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });
+  }
+  const brief = { id: 'article', title: 'A ferry ride', summary: 'Summer routes', url: origin + '/posts/ferry', live: false };
+  let reachable = false;
+  let delayHead;
+  const queued = [];
+  const request = async (url, options) => {
+    assert.equal(options.redirect, 'error');
+    if (options.method === 'HEAD') {
+      assert.equal(url, brief.url);
+      assert.equal(options.headers, undefined);
+      if (delayHead) await delayHead();
+      return new Response(null, { status: reachable ? 200 : 404 });
+    }
+    assert.equal(url, origin + '/api/postbox/article');
+    assert.ok(options.headers.Authorization === 'Bearer ' + settings.POSTBOX_BRIEF_TOKEN);
+    return Response.json(brief);
+  };
+  const { api, account, editor, release, restart } = await fixture(t, undefined, undefined, undefined, async delivery => {
+    queued.push(delivery.text);
+    return { status: 'uncertain' };
+  }, request);
+  const input = { id: brief.id, brandId: 'fern', live: true };
+  await api('emdash', input, 404, editor);
+  await api('emdash', { id: '../other' }, 400);
+  const idea = await api('emdash', input);
+  await api('ideas', { brandId: 'tide', title: 'Other', source: 'emdash:' + origin, externalId: brief.id }, 400);
+  assert.equal((await api('emdash', input)).id, idea.id);
+  const state = await api('state');
+  assert.equal(state.ideas.length, 1);
+  assert.equal(state.ideas[0].mainPost, 'A ferry ride\n\nSummer routes\n\n' + brief.url);
+  assert.equal(state.ideas[0].brandId, 'tide');
+  assert.ok(!JSON.stringify(state).includes(settings.POSTBOX_BRIEF_TOKEN));
+  await account('travel');
+  const { channel } = await api('channels', { brandId: 'tide', accountId: 'travel', targetId: 'travel0', network: 'threads', name: 'Tide' });
+  const payload = { ideaId: idea.id, channel: channel.id, text: 'Visit ' + brief.url };
+  const { draft } = await api('drafts', payload, 201);
+  const other = (await api('drafts', payload, 201)).draft;
+  const path = 'drafts/' + draft.id + '/';
+  const body = { ...payload, version: 1, articleUrl: brief.url, confirm: true, mentions: [] };
+  await api(path + 'queue_buffer', body, 409);
+  await api(path + 'queue_live', body, 403, editor);
+  await api(path + 'queue_live', { ...body, confirm: false }, 400);
+  await api(path + 'queue_live', { ...body, articleUrl: 'other' }, 409);
+  assert.equal((await api(path + 'queue_live', body)).draft.status, 'waiting_live');
+  await api('channels/' + channel.id + '/archive', {}, 409);
+  await api('drafts/' + other.id + '/queue_live', body, 409);
+  await api(path + 'cancel_release', { version: 2 });
+  await api(path + 'queue_live', { ...body, version: 3 });
+  await api(path + 'edit', { version: 4, text: 'Ferry ride' });
+  assert.equal((await api(path + 'queue_live', { ...body, version: 5 })).draft.status, 'waiting_live');
+  await restart();
+  await release();
+  brief.url = origin + '/posts/summer';
+  await release();
+  const changed = (await api('state')).drafts.find(row => row.id === draft.id);
+  assert.equal(changed.status, 'draft');
+  assert.equal(changed.version, 7);
+  await api(path + 'queue_live', { ...body, version: 7, articleUrl: brief.url });
+  brief.live = true;
+  await release();
+  assert.deepEqual(queued, []);
+  reachable = true;
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  delayHead = () => { started.resolve(); return resume.promise; };
+  const delayedRelease = release();
+  await started.promise;
+  brief.live = false;
+  await api('emdash', input);
+  resume.resolve();
+  await delayedRelease;
+  assert.deepEqual(queued, []);
+  assert.equal((await api('state')).ideas[0].articleState, 'draft');
+  delayHead = undefined;
+  brief.live = true;
+  await Promise.all([release(), release()]);
+  await release();
+  await restart();
+  await release();
+  assert.deepEqual(queued, ['Ferry ride']);
+  const released = (await api('state')).drafts;
+  assert.equal(released.find(row => row.id === draft.id).status, 'queue_uncertain');
+  assert.equal(released.find(row => row.id === other.id).status, 'draft');
+});
 
 test('owner manages unlimited named destinations without changing scoped API access', async t => {
   const { api, editor, account } = await fixture(t);

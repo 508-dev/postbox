@@ -1,6 +1,6 @@
 import { markedCopy } from './page-mentions.js';
 
-const delivered = new Set(['sending', 'uncertain', 'buffer_draft', 'queueing', 'queue_uncertain',
+const delivered = new Set(['waiting_live', 'sending', 'uncertain', 'buffer_draft', 'queueing', 'queue_uncertain',
   'buffer_queued', 'handed_off', 'published']);
 
 function reason(draft, channel, drafts, statuses, over) {
@@ -16,8 +16,9 @@ function reason(draft, channel, drafts, statuses, over) {
 
 // Review only saved revisions. The server repeats all checks and loads the
 // copy and credentials itself. A request is never replayed on a lost reply.
-export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, networkName,
+export function reviewQueue({ root, drafts, enabled, articleState, destinationFor, brandFor, networkName,
   statuses, textUsage, node, button, brandIdentity, displayTime, back, home, send, busy, active, refresh }) {
+  const defer = articleState === 'draft';
   const intro = node('div', null, 'queue-intro');
   const count = node('strong');
   count.id = 'queue-count';
@@ -44,13 +45,16 @@ export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, n
   confirm.type = 'checkbox';
   confirm.id = 'queue-confirm';
   const permission = node('label');
-  permission.append(confirm, 'I approve these posts for public release at each channel’s next Buffer slot.');
+  permission.append(confirm, defer
+    ? 'I approve the selected posts for automatic queueing in Buffer when this article goes live.'
+    : 'I approve these posts for public release at each channel’s next Buffer slot.');
   const submit = button('', run, 'primary');
   submit.id = 'queue-submit';
   const edit = button('Back to editor', back);
   footer.append(edit, progress, permission, submit);
   const heading = node('p', 'Review saved posts · Buffer', 'eyebrow');
   const hint = node('p', 'Each channel uses its own posting schedule. Slots may be soon. Highlighted names will be sent as Page tags.', 'subtle');
+  if (defer) hint.textContent = 'Selected posts go to each channel’s next Buffer slot after publication. Leave a post unchecked to keep it for manual review.';
   root.append(heading, intro, hint);
   if (!enabled) root.append(node('p', 'Review only. To enable queueing, set POSTBOX_ENABLE_BUFFER_QUEUE=1 on this server.', 'notice'));
   root.append(grid, footer);
@@ -71,7 +75,7 @@ export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, n
     const outcome = node('p', block || 'Next available slot', 'queue-outcome');
     check.disabled = !!block;
     // Multiple saved versions must be chosen deliberately.
-    check.checked = !block && drafts.filter(d => d.channel === draft.channel).length === 1;
+    check.checked = !articleState && !block && drafts.filter(d => d.channel === draft.channel).length === 1;
     check.onchange = () => {
       for (const other of rows) {
         if (check.checked && other.check !== check && other.draft.channel === draft.channel) other.check.checked = false;
@@ -91,9 +95,11 @@ export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, n
     count.textContent = n + ' of ' + rows.length + ' selected' + (skipped ? ' · ' + skipped + ' unavailable' : '');
     for (const row of rows) {
       row.card.classList.toggle('included', row.check.checked);
-      if (!row.block) row.outcome.textContent = row.check.checked ? 'Next available slot' : 'Skipped';
+      if (!row.block) row.outcome.textContent = defer
+        ? (row.check.checked ? 'Queue when live' : 'Hold for manual review')
+        : (row.check.checked ? 'Next available slot' : 'Skipped');
     }
-    submit.textContent = 'Approve & queue ' + n;
+    submit.textContent = defer ? 'Queue when live (' + n + ')' : 'Approve & queue ' + n;
     submit.disabled = true;
     permission.hidden = !enabled || !n;
     submit.hidden = !enabled;
@@ -112,18 +118,22 @@ export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, n
     let queued = 0, attempted = 0;
     for (const row of rows) {
       row.check.disabled = true;
-      if (!row.block) row.outcome.textContent = row.check.checked ? 'Waiting' : 'Skipped';
+      if (!row.block && row.check.checked) row.outcome.textContent = 'Waiting';
     }
     try {
       for (const { draft, outcome, brand, card } of chosen) {
         if (!active()) break;
         attempted++;
-        progress.textContent = 'Queueing ' + attempted + ' of ' + chosen.length + '…';
-        outcome.textContent = 'Sending to Buffer…';
+        progress.textContent = (defer ? 'Approving ' : 'Queueing ') + attempted + ' of ' + chosen.length + '…';
+        outcome.textContent = defer ? 'Saving approval…' : 'Sending to Buffer…';
         try {
           const result = await send(draft);
           if (!active()) break;
-          if (result.draft.status === 'buffer_queued') {
+          if (defer && result.draft.status === 'waiting_live') {
+            queued++;
+            outcome.textContent = 'Waiting for article';
+            card.classList.add('queued');
+          } else if (result.draft.status === 'buffer_queued') {
             queued++;
             outcome.textContent = 'Queued · ' + displayTime(result.draft.scheduledAt, brand.timezone);
             card.classList.add('queued');
@@ -134,13 +144,14 @@ export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, n
         } catch (error) {
           card.classList.add('blocked');
           outcome.textContent = error.status >= 400 && error.status < 500 ? error.message :
-            'Result unknown. Check the Buffer queue and sent posts before retrying.';
+            defer ? 'Refresh Postbox to check the approval.' : 'Result unknown. Check the Buffer queue and sent posts before retrying.';
           if (error.status === 401 || !error.status || error.status >= 500) break;
         }
       }
       if (!active()) return;
       for (const row of chosen.slice(attempted)) row.outcome.textContent = 'Not attempted';
-      progress.textContent = queued + ' queued' + (attempted > queued ? ' · Check ' + (attempted - queued) + ' in Buffer' : '') +
+      progress.textContent = queued + (defer ? ' waiting for article' : ' queued') +
+        (attempted > queued ? ' · Check ' + (attempted - queued) + (defer ? ' in Postbox' : ' in Buffer') : '') +
         (chosen.length > attempted ? ' · ' + (chosen.length - attempted) + ' not attempted' : '');
       try { await refresh(); }
       catch { progress.append(' · Refresh the planner to check status.'); }
@@ -150,6 +161,11 @@ export function reviewQueue({ root, drafts, enabled, destinationFor, brandFor, n
         count.textContent = complete ? (queued === 1 ? 'Post queued' : 'All ' + queued + ' selected posts queued') : 'Review your results';
         hint.textContent = complete ? 'Go home to see the scheduled posts in your planner.' :
           'Check the results below before trying again. Go home to see your planner and follow up on unconfirmed posts.';
+        if (defer) {
+          heading.textContent = 'Release approvals';
+          count.textContent = complete ? 'Waiting for publication' : 'Review your results';
+          hint.textContent = 'Open a waiting draft to edit it or cancel automatic release.';
+        }
         const done = button('Go home', () => home(progress.textContent), 'primary');
         done.id = 'queue-home';
         footer.append(done);

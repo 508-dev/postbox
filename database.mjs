@@ -6,7 +6,7 @@ export class StorageError extends Error {
 }
 
 const draftColumns = ['imageUrl', 'postId', 'pageTags'];
-const ideaColumns = ['groupId', 'angle', 'mainPost', 'brandPost', 'ideaRevision'];
+const ideaColumns = ['groupId', 'angle', 'mainPost', 'brandPost', 'ideaRevision', 'articleUrl', 'articleState'];
 const additions = { ideas: ideaColumns, drafts: draftColumns, destinations: ['bufferIssue'] };
 const tables = {
   ideas: `id brandId title body source externalId expiresAt createdAt ${ideaColumns.join(' ')}`,

@@ -38,6 +38,7 @@ function isDirect(provider) {
 }
 
 const statuses = {
+  waiting_live: 'Waiting for article',
   draft: 'Draft', review: 'In review', approved: 'Approved', scheduled: 'Scheduled',
   handed_off: 'Handed off', sending: 'Sending', buffer_draft: 'Buffer draft',
   queueing: 'Queueing in Buffer', buffer_queued: 'Queued in Buffer', queue_uncertain: 'Buffer queue unconfirmed',
@@ -45,12 +46,15 @@ const statuses = {
   uncertain: 'Needs reconciliation', archived: 'Archived',
 };
 const labels = {
+  cancel_release: 'Cancel automatic release',
   edit: 'Edit copy', submit: 'Submit for review', approve: 'Approve',
   request_changes: 'Request changes', schedule: 'Schedule', handoff: 'Confirm manual handoff',
   publish: 'Publish publicly', buffer: 'Send to Buffer drafts', resolve: 'Resolve Buffer handoff', archive: 'Archive',
 };
 
 const historyLabels = {
+  queue_live: 'Approved for Buffer when the article goes live',
+  cancel_release: 'Cancelled automatic release', article_changed: 'Article link changed or unavailable · review again',
   access_denied: 'Provider denied access',
   publish: 'Requested public post', published: 'Published', publish_success: 'Published',
   publish_rejected: 'Provider rejected public post', publish_uncertain: 'Public post outcome unconfirmed',
@@ -1126,6 +1130,32 @@ function viewPostLink(draft, destination) {
     '/post/' + encodeURIComponent(match[2]), 'View post ↗', 'view-post-link');
 }
 
+async function openEmDash(id) {
+  const session = token;
+  notice('Opening the article in Postbox…');
+  try {
+    const idea = await localApi('/emdash', { id }, AbortSignal.timeout(20000));
+    if (session !== token || panel || workspaceView !== localView) return;
+    await refresh(false);
+    if (session !== token || panel || workspaceView !== localView) return;
+    history.replaceState(null, '', location.pathname + '#/ideas/' + idea.id);
+    notice('');
+    openIdea(idea.id);
+  } catch (error) {
+    if (session === token) notice(error.message || 'Could not open this article. Refresh to try again.', true);
+  }
+}
+
+function articleInfo(idea) {
+  if (!idea.articleUrl || workspaceView !== localView) return;
+  const row = node('div', null, 'meta article-source');
+  const live = idea.articleState === 'live';
+  const status = live ? 'Article live' : idea.articleState === 'draft' ? 'Article unpublished' : 'Article unavailable';
+  row.append(badge(status, live ? 'approved' : 'attention'),
+    live ? externalLink(idea.articleUrl, idea.articleUrl) : node('span', idea.articleUrl));
+  get('drawer-object').append(row);
+}
+
 function openIdea(id, focusComposer = true, single = false, profileId) {
   if (reading) return;
   const idea = state.ideas.find((item) => item.id === id);
@@ -1146,6 +1176,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
     if (!single) return openAdaptation(idea, groups, { profileId });
   }
   if (!showPanel('idea', id, idea.title)) return;
+  articleInfo(idea);
   const context = get('drawer-object');
   if (single) context.append(button('← All channels', () => openIdea(id), 'catalog-back'));
   if (siblings.length > 1) {
@@ -1215,6 +1246,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
 
 function openAdaptation(idea, groups, previous) {
   if (!canComposeBatch() || !showPanel('adapt', idea.id, idea.title)) return;
+  articleInfo(idea);
   const link = currentLink();
   const current = panel;
   const { form, finish, save } = makeForm('Save drafts', async () => {
@@ -1283,7 +1315,7 @@ function openAdaptation(idea, groups, previous) {
       clearFormGuard();
       manageChannels('', brandId);
     } : null,
-    saveIdea: !link && !idea.source ? async edit => {
+    saveIdea: !link && (!idea.source || idea.articleUrl) ? async edit => {
       const result = await api('/ideas/' + idea.id + '/edit', edit);
       if (current === panel && workspaceView === current.workspace && get('drawer').open) {
         applyIdeaChanges(result.ideas);
@@ -1303,10 +1335,31 @@ function openAdaptation(idea, groups, previous) {
   assistantGuard = guard;
   if (workspaceView === localView && state.user.role === 'owner' &&
       attached.some(draft => destinationFor(draft)?.provider === 'buffer')) {
-    const review = button('Review & queue', () => {
+    const review = button('Review & queue', async () => {
       if (writing || reading || panel !== current || workspaceView !== localView) return;
       if (guard.isPending()) return drawerError('Wait for the current operation before reviewing.');
       if (guard.isDirty()) return drawerError('Save or cancel your edits before reviewing saved posts.');
+      if (idea.articleUrl) {
+        form.inert = true;
+        try {
+          const fresh = await localApi('/emdash', { id: idea.externalId }, AbortSignal.timeout(20000));
+          if (current !== panel || !get('drawer').open) return;
+          if (fresh.id !== idea.id || fresh.articleState === 'unavailable') {
+            return drawerError('Check the article and its brand in EmDash before queueing.');
+          }
+          await refresh(false);
+          if (current !== panel || !get('drawer').open) return;
+          if (idea.articleUrl !== fresh.articleUrl) {
+            return drawerError('The article link changed. Reopen the idea and update your drafts before review.');
+          }
+          idea = state.ideas.find(item => item.id === fresh.id);
+        } catch (error) {
+          if (current === panel) drawerError(error.message);
+          return;
+        } finally {
+          form.inert = false;
+        }
+      }
       openBufferReview(idea, included);
     });
     review.id = 'review-buffer';
@@ -1323,8 +1376,10 @@ function openBufferReview(idea, included) {
   if (!showPanel('adapt', idea.id, idea.title)) return;
   const current = panel, session = token;
   const dialog = get('drawer');
+  articleInfo(idea);
+  const defer = idea.articleState === 'draft';
   reviewQueue({
-    root: get('drawer-object'), drafts, enabled: state.bufferQueueEnabled,
+    root: get('drawer-object'), drafts, enabled: state.bufferQueueEnabled, articleState: idea.articleState,
     destinationFor, brandFor, networkName: d => state.networks.find(n => n.id === d.network).name,
     statuses, textUsage, node, button, brandIdentity, displayTime,
     active: () => current === panel && dialog.open && token === session && workspaceView === localView,
@@ -1339,7 +1394,8 @@ function openBufferReview(idea, included) {
       notice(summary);
       window.scrollTo(0, 0);
     },
-    send: draft => localApi('/drafts/' + draft.id + '/queue_buffer', {
+    send: draft => localApi('/drafts/' + draft.id + (defer ? '/queue_live' : '/queue_buffer'), {
+      articleUrl: idea.articleUrl,
       version: draft.version, ideaId: draft.ideaId, channel: draft.channel,
       mentions: draft.mentions ?? [], confirm: true,
     }, AbortSignal.timeout(45000)),
@@ -1362,7 +1418,10 @@ function renderDraftContext(id) {
   if (attention) meta.append(badge(attention, 'attention'));
   const destination = destinationFor(draft);
   target.append(meta);
-  if (destination.bufferIssue && ['draft', 'review', 'approved', 'scheduled'].includes(draft.status)) {
+  if (draft.status === 'waiting_live') {
+    target.append(node('p', 'Postbox will queue this copy at the next Buffer slot once the article is live. Editing the copy cancels automatic release.', 'notice'));
+  }
+  if (destination.bufferIssue && ['draft', 'review', 'approved', 'scheduled', 'waiting_live'].includes(draft.status)) {
     target.append(bufferAlert({ brand, channel: destination }));
   }
   if (!draft.expired && canComposeBatch()) {
@@ -2854,7 +2913,9 @@ async function signIn(value, onboarding = false) {
     get('signin').hidden = true;
     get('workspace').hidden = false;
     get('account').hidden = false;
-    if (location.hash.startsWith('#/')) await followAddress();
+    const articleId = new URLSearchParams(location.search).get('emdash');
+    if (articleId) await openEmDash(articleId);
+    else if (location.hash.startsWith('#/')) await followAddress();
     else if (get('empty-planner').hidden) get('brand-filter').focus();
     else {
       get('first-brand').focus();

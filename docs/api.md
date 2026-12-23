@@ -89,6 +89,29 @@ For a single brand, `POST /api/v1/ideas` requires a title (160 characters maximu
 
 `POST /api/v1/drafts` accepts `{"ideaId":"…","channel":"threads","text":"…"}` and returns `{draft}` (201). Use a destination ID from the idea brand's `channels` in state. Built-ins retain `instagram`, `threads`, `facebook_page`, `linkedin`, `facebook_group`, `reddit`, and `email`. Multiple independent variants are allowed. Only external idea intake deduplicates by key. Check state before repeating draft creation after a lost response.
 
+## EmDash article intake
+
+After login, `/?emdash={id}` uses `POST /api/v1/emdash` with `{id}` and opens the
+returned idea. Local owners and editors for the [configured brand](providers.md#emdash-articles)
+can use this route. The browser supplies only the EmDash post ID. The server
+reads `GET /api/postbox/{id}` on the configured origin using the dedicated bearer
+token. The blog returns `{id,title,summary,url,live}` for a shared article or 404.
+The URL must be a post on that origin. Live articles also require a public HEAD
+response of 200. Requests reject redirects.
+
+The first request creates an editable idea keyed by brand, `emdash:{origin}` and
+article ID. The response is `{id,articleUrl,articleState}` with the Postbox idea ID.
+Later requests update the article link and status (`draft`, `live`, or
+`unavailable`) and preserve the social copy. A changed or withdrawn link returns
+pending approvals and schedules to draft for review.
+
+For linked ideas include the reviewed `articleUrl` alongside the [public queue
+fields](#public-buffer-queue). While unpublished, use `POST /drafts/{id}/queue_live`
+to authorize a saved revision. A `waiting_live` draft can be edited, archived or
+returned to draft with `POST /drafts/{id}/cancel_release` and `{version}`. Once
+live, the worker uses the regular Buffer reservation and reconciliation flow.
+Use `queue_buffer` for immediate confirmation of a live article.
+
 ## Edit an idea
 
 The local owner can send `POST /api/v1/ideas/{id}/edit` for a manual, unexpired idea. Send `{"ideaRevision":null,"title":"Island weekend","body":"Studios open at noon","mainPost":"Join us on Sunday.","versions":[{"id":"…","angle":"Day trip","brandPost":"Catch the morning ferry."}]}`. Include every version in the idea group once. Use the current `ideaRevision` from state, initially null. A stale revision returns 409. The response contains `ideas` with a new shared revision. Title, body and mainPost apply to every version. Each angle (1,000 characters) and brandPost (8,000 characters) belongs to its own brand. Use empty strings to clear optional text. No channel drafts change.

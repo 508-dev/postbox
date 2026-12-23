@@ -19,7 +19,7 @@ function selectedIdeaBrands(page) {
   return page.locator('.idea-choice input:checked').evaluateAll(checked => checked.map(input => input.value));
 }
 
-async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, sendBuffer, queueBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
+async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, emdashRequest, sendBuffer, queueBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
   if (separate) config.brands[0].overview = false;
@@ -33,7 +33,7 @@ async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, m
   const now = new Date('2030-06-03T17:00:00Z');
   if (!unclaimed) await seedDemo({ config, dbPath, databaseUrl, token, now });
   const admin = createAdmin({ dir, config });
-  const app = await createApp({ config, admin, lookupPages, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, queueBuffer, discover, publish, clock: () => now });
+  const app = await createApp({ config, admin, lookupPages, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, emdashRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, queueBuffer, discover, publish, clock: () => now });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -2556,6 +2556,57 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   await page.waitForFunction(() => location.hash === '' && !document.querySelector('#drawer').open);
   assert.match(await page.innerText('#workspace-message'), /1 queued/);
   assert.equal(sent.length, 4);
+});
+
+test('EmDash link opens an editable idea and the owner can hold or cancel release by channel', async t => {
+  const origin = 'https://blog.example.test';
+  const settings = { POSTBOX_EMDASH_ORIGIN: origin, POSTBOX_BRIEF_TOKEN: crypto.randomUUID(),
+    POSTBOX_EMDASH_BRAND_ID: 'tide', POSTBOX_ENABLE_BUFFER_QUEUE: '1' };
+  for (const [name, value] of Object.entries(settings)) {
+    const old = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });
+  }
+  const brief = { title: 'Crossing at sunrise', summary: 'Meet at the pier.', id: 'ferry', url: origin + '/posts/ferry', live: false };
+  const { page, capture } = await desk(t, {
+    emdashRequest: async () => Response.json(brief),
+    discover: async () => ['linkedin', 'bluesky'].map(network => ({ network, id: network, name: 'Tide Atlas' })),
+    queueBuffer: () => assert.fail('Waiting posts must stay local.'),
+  });
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  async function post(route, data) {
+    const response = await page.request.post(new URL('/api/v1/' + route, page.url()).href, { headers, data });
+    assert.ok(response.ok(), await response.text());
+  }
+  await post('accounts', { id: 'coast', name: 'Coast', provider: 'buffer', plan: 'paid', remoteId: 'studio' });
+  await post('accounts/coast/token', { token: crypto.randomUUID() });
+  await post('accounts/coast/discover', {});
+  for (const network of ['linkedin', 'bluesky']) {
+    await post('channels', { brandId: 'tide', network, accountId: 'coast', targetId: network, name: 'Tide ' + network });
+  }
+  const link = new URL('/?emdash=ferry', page.url()).href;
+  await page.goto(link);
+  assert.match(await page.inputValue('#main-post'), /Meet at the pier/);
+  const saved = page.url();
+  assert.match(saved, /\/#\/ideas\/[a-f0-9-]+$/);
+  await page.fill('#main-post', 'Meet at dawn. ' + brief.url);
+  await page.click('#save-variants');
+  await page.waitForSelector('#queue .card:has-text("Meet at dawn")');
+  await page.goto(link);
+  assert.equal(await page.inputValue('#main-post'), 'Meet at dawn. ' + brief.url);
+  assert.equal(page.url(), saved);
+  await page.click('#review-buffer');
+  await page.getByText('0 of 2 selected').waitFor();
+  await page.locator('.queue-post').filter({ hasText: 'LinkedIn' }).locator('input').check();
+  await page.check('#queue-confirm');
+  await capture('queue-live');
+  await page.click('#queue-submit');
+  await page.getByText('Waiting for publication').waitFor();
+  await page.click('#queue-home');
+  await page.locator('#queue .card').filter({ hasText: 'Waiting for article' }).click();
+  await page.click('[data-action=cancel_release]');
+  await page.click('#drawer-form button.primary');
+  await page.locator('#drawer-object .badge').filter({ hasText: 'Draft' }).waitFor();
 });
 
 test('generated cross-mentions use local owner choices for Pages and per-network handles', async t => {

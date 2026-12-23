@@ -16,6 +16,7 @@ import { createCatalog } from './catalog.mjs';
 import { createInference } from './inference.mjs';
 import { createOperations } from './operations.mjs';
 import { createWorkspaces } from './workspaces.mjs';
+import { createEmDash } from './emdash.mjs';
 
 const active = new Set(['draft', 'review', 'approved', 'scheduled']);
 const staticFiles = new Map([
@@ -112,6 +113,7 @@ const delegatedActionPermissions = new Map([
 ]);
 
 function actions(row, user, channel, now) {
+  if (row.status === 'waiting_live') return user.role === 'owner' && !user.delegated ? ['cancel_release', 'edit', 'archive'] : [];
   if (row.status === 'queue_uncertain') return user.role === 'owner' && !user.delegated ? ['resolve'] : [];
   if (!user.delegated) return workflowActions(row, user.role, channel, now);
   if (user.role === 'agent') return [];
@@ -171,10 +173,11 @@ function localDate(brand, instant) {
 }
 
 function viewIdea(row, now) {
-  return { ...row, expired: expired(row, now) };
+  const { articleUrl, articleState, ...idea } = row;
+  return { ...idea, ...(articleUrl && { articleUrl, articleState }), expired: expired(row, now) };
 }
 
-export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost,
+export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest,
   monitoring, reporter, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, now: authClock ?? (() => clock().getTime()) });
@@ -186,6 +189,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   const log = (id, action, actor, at) => sql(
     'INSERT INTO activity (draftId, action, actor, at) VALUES (?, ?, ?, ?)',
   ).run(id, action, actor, at);
+  const emdash = createEmDash({ db, now, log, HttpError, request: emdashRequest });
 
   let catalog, library;
   try {
@@ -377,6 +381,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const title = string(body.title, 'title', 160);
     const content = body.body == null ? null : string(body.body, 'body', 8000, false);
     const source = body.source == null ? null : string(body.source, 'source', 160);
+    if (source === emdash?.source) invalid('Use the EmDash import for a linked article.');
     const externalId = body.externalId == null ? null : string(body.externalId, 'externalId', 500);
     if ((source === null) !== (externalId === null)) invalid('Supply source and externalId together.');
     const expiresAt = body.expiresAt == null ? null : instant(body.expiresAt, 'expiresAt');
@@ -409,7 +414,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (!root) missing();
     const rows = root.groupId ? await sql('SELECT * FROM ideas WHERE groupId = ?').all(root.groupId) : [root];
     const at = now();
-    if (rows.some(row => row.source !== null || expired(row, at))) {
+    if (rows.some(row => (row.source !== null && !row.articleUrl) || expired(row, at))) {
       throw new HttpError(409, 'immutable_idea', 'Imported and expired ideas cannot be edited.');
     }
     const title = string(edit?.title, 'title', 160).trim();
@@ -516,8 +521,28 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return row.scheduledAt === null ? 'approved' : 'scheduled';
   }
 
-  async function changeDraft(user, id, action, body) {
+  async function changeDraft(user, id, action, body, automatic = false) {
     let delivery;
+    const queue = action === 'queue_buffer';
+    const defer = action === 'queue_live';
+    let article;
+    if (queue || defer) {
+      if (user.delegated || user.role !== 'owner' || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1') {
+        throw new HttpError(403, 'action_forbidden', 'Public queueing is unavailable for this draft.');
+      }
+      const idea = await sql('SELECT i.* FROM ideas i JOIN drafts d ON d.ideaId=i.id WHERE d.id=?').get(id);
+      if (idea?.articleUrl) {
+        if (!emdash || idea.brandId !== emdash.brandId || idea.source !== emdash.source) {
+          throw new HttpError(409, 'blog_unavailable', 'Check the EmDash connection for this brand.');
+        }
+        article = await emdash.sync(idea.externalId);
+        if (automatic && article.articleState !== 'live') return;
+        if (article.id !== idea.id || article.articleUrl !== body.articleUrl ||
+            article.articleState !== (defer ? 'draft' : 'live')) {
+          throw new HttpError(409, 'article_changed', 'The article link or publication status changed. Refresh and review again.');
+        }
+      } else if (defer || automatic) invalid('Choose a linked EmDash article.');
+    }
     const result = await db.transaction(async () => {
       const row = await getDraft(id);
       if (!row) missing();
@@ -526,9 +551,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const at = now();
       if (!Number.isSafeInteger(body.version) || body.version < 1) invalid('Invalid version.');
       if (row.version !== body.version) throw new HttpError(409, 'revision_conflict', 'The draft changed. Refresh and try again.');
-      if (action === 'queue_buffer') {
-        if (user.delegated || user.role !== 'owner' || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1' ||
-            !['draft', 'review', 'approved'].includes(row.status) || row.expiresAt || row.scheduledAt ||
+      if (queue || defer) {
+        const eligible = automatic ? row.status === 'waiting_live' : ['draft', 'review', 'approved'].includes(row.status);
+        if (!eligible || row.expiresAt || row.scheduledAt ||
             row.bufferId || row.postId || !channel?.canBuffer || channel.archived || channel.id === channel.network) {
           throw new HttpError(403, 'action_forbidden', 'Public queueing is unavailable for this draft.');
         }
@@ -538,9 +563,13 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         if (!isDeepStrictEqual(body.mentions, JSON.parse(row.pageTags ?? '[]'))) {
           invalid('The saved Page selections changed. Review the post again.');
         }
-        if (await sql(`SELECT 1 FROM drafts WHERE ideaId=? AND channel=? AND
-            status IN ('sending','uncertain','buffer_draft','queueing','queue_uncertain','buffer_queued','handed_off','published')`)
-          .get(row.ideaId, row.channel)) {
+        if (article && !await sql('SELECT 1 FROM ideas WHERE id=? AND articleUrl=? AND articleState=?')
+          .get(row.ideaId, article.articleUrl, article.articleState)) {
+          throw new HttpError(409, 'article_changed', 'The article changed. Refresh and review again.');
+        }
+        if (await sql(`SELECT 1 FROM drafts WHERE ideaId=? AND channel=? AND id<>? AND
+            status IN ('waiting_live','sending','uncertain','buffer_draft','queueing','queue_uncertain','buffer_queued','handed_off','published')`)
+          .get(row.ideaId, row.channel, id)) {
           throw new HttpError(409, 'duplicate_delivery', 'Check the previous handoff for this idea and channel.');
         }
       } else if (!actions(row, user, channel, at).includes(action)) {
@@ -549,6 +578,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
 
       let auditAction = action;
       switch (action) {
+        case 'cancel_release':
+          row.status = 'draft';
+          break;
         case 'edit':
           row.text = string(body.text, 'text', 8000);
           row.pageTags = selectedPages(user, channel, row.text, body.mentions);
@@ -607,22 +639,28 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
           row.status = 'publishing';
           break;
         }
+        case 'queue_live':
         case 'queue_buffer':
         case 'buffer': {
-          const queue = action === 'queue_buffer';
           enforceTextLimit(channel, row.text);
           const destination = await catalog.delivery(row.brandId, row.channel);
           if (!destination) throw new HttpError(403, 'action_forbidden', 'Buffer is unavailable for this draft.');
-          delivery = { ...destination, text: row.text };
-          if (queue ? body.mentions.length : Object.hasOwn(body, 'mentions')) {
+          const message = { ...destination, text: row.text };
+          const hasMentions = (queue || defer) ? body.mentions.length > 0 : Object.hasOwn(body, 'mentions');
+          if (hasMentions) {
             if (user.role !== 'owner' || !library || !['facebook_page', 'linkedin'].includes(destination.network) || !destination.organizationId) {
               throw new HttpError(403, 'forbidden', 'Only owners can tag Pages on connected Buffer channels.');
             }
             const tagged = annotate(row.text, library.pages(destination.network), body.mentions, destination.network);
             if (!tagged) invalid('Choose up to ten matching Page tags. Reopen this action if the list changed.');
-            Object.assign(delivery, tagged);
+            Object.assign(message, tagged);
           }
-          if (queue && row.status !== 'approved') await log(id, 'approve', user.name, at);
+          if ((queue || defer) && !automatic && row.status !== 'approved') await log(id, 'approve', user.name, at);
+          if (defer) {
+            row.status = 'waiting_live';
+            break;
+          }
+          delivery = message;
           row.status = queue ? 'queueing' : 'sending';
           break;
         }
@@ -632,7 +670,6 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (!delivery) return result;
 
     const native = action === 'publish';
-    const queue = action === 'queue_buffer';
     const send = native ? publish : queue ? queueBuffer : sendBuffer;
     let denied = false;
     if ([publishNative, queueBufferPost, sendBufferDraft].includes(send)) {
@@ -911,6 +948,15 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         throw error;
       }
     }
+    if (path === '/api/v1/emdash') {
+      if (!['owner', 'editor'].includes(user.role) || user.delegated) {
+        throw new HttpError(403, 'forbidden', 'Only local editors can import articles.');
+      }
+      if (!emdash) throw new HttpError(409, 'blog_unavailable', 'Configure EmDash on this Postbox server first.');
+      brandFor(user, emdash.brandId);
+      const { id } = await readAuthorized(1024);
+      return emdash.sync(id, true);
+    }
     const ideaEdit = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/edit$/.exec(path);
     if (ideaEdit) {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can edit an idea.');
@@ -975,5 +1021,38 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       }));
     }
   });
-  return { server, close: () => { operations?.stop(); return db.close(); } };
+  // Only an explicit, persisted owner approval can enter this loop. The normal
+  // queue reservation consumes it before contacting Buffer, even across restarts.
+  async function releaseArticles() {
+    if (!emdash || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1') return;
+    const owner = config.users.find(user => user.role === 'owner');
+    if (!owner) return;
+    const waiting = await sql(`SELECT d.*, i.articleUrl FROM drafts d JOIN ideas i ON i.id=d.ideaId
+      WHERE d.status='waiting_live' AND i.brandId=? AND i.source=?`).all(emdash.brandId, emdash.source);
+    for (const row of waiting) {
+      try {
+        await changeDraft({ role: owner.role, name: 'System', brands: config.brands }, row.id, 'queue_buffer', {
+          version: row.version, ideaId: row.ideaId, channel: row.channel,
+          articleUrl: row.articleUrl, confirm: true, mentions: JSON.parse(row.pageTags ?? '[]'),
+        }, true);
+      } catch (error) {
+        // A pending article or unavailable blog can be checked again. A lost
+        // provider reply is already recorded as queue_uncertain by changeDraft.
+        if (error.code !== 'article_changed') void reporter?.server(error, error.status ?? 500);
+      }
+    }
+  }
+  let timer, running;
+  if (emdash) {
+    timer = setInterval(() => {
+      running ??= releaseArticles().catch(error => reporter?.server(error, 500)).finally(() => { running = null; });
+    }, 60_000);
+    timer.unref();
+  }
+  return { server, releaseArticles, async close() {
+    clearInterval(timer);
+    operations?.stop();
+    await running;
+    return db.close();
+  } };
 }
