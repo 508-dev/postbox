@@ -2,6 +2,8 @@
 
 **Self-hosted social media management for multiple brands, built for humans and AI agents.**
 
+[Connect an AI writing client](docs/writing-tools.md) to create and revise drafts using scoped API keys and local MCP.
+
 Collect ideas from your team or an [automated feed](docs/api.md). Write once, [adapt the post for each channel](docs/assistant.md#write-one-post-for-several-channels), review the copy, and see which brands still need posts this week. A person approves every draft before handoff or publication.
 
 ![A week at two fictional brands, with open days, a fare alert and a draft awaiting review](docs/images/week.png)

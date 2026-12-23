@@ -171,5 +171,5 @@ export function createWorkspaces({ dir, config, clock, HttpError, request = opti
     }
   }
 
-  return { handle, authenticate: grants.authenticate, info: grants.info };
+  return { handle, authenticate: grants.authenticate, info: grants.info, connected: grants.connected };
 }

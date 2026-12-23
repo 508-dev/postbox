@@ -1,3 +1,4 @@
+import { call as mcpCall } from '../postbox-mcp.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -2691,4 +2692,61 @@ test('generated cross-mentions use local owner choices for Pages and per-network
   await page.waitForSelector('#drawer', { state: 'hidden' });
   await page.locator('#ideas .card').filter({ hasText: 'Harbour walk' }).click();
   assert.ok(!await page.isChecked('#auto-pages'));
+});
+
+test('AI access is explicit about review edits, reveals once and revokes a single device', async t => {
+  const { page, capture } = await desk(t);
+  await page.click('#settings');
+  await page.getByText('AI & API access', { exact: true }).click();
+  await page.click('#ai-add');
+  await page.fill('#ai-name', 'Tokyo writing desk');
+  for (const box of await page.locator('.ai-form input[type=checkbox]').all()) await box.check();
+  await page.locator('#ai-name').blur();
+  assert.equal(await page.inputValue('#ai-days'), '365');
+  await capture('ai-key-permissions');
+  const request = page.waitForResponse('**/api/v1/ai-access');
+  await page.click('.ai-form button.primary');
+  const { token } = await (await request).json();
+  assert.ok(token?.startsWith('pbai_'));
+  await page.getByText('I saved it').click();
+  await page.locator('.ai-record summary').click();
+  await capture('ai-devices');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByText('Remove expiry').click();
+  await page.locator('.ai-record small', { hasText: 'Never expires' }).waitFor();
+  const origin = new URL(page.url()).origin;
+  const run = async (name, fields = {}) => {
+    const out = await mcpCall(name, { workspace: 'local', ...fields }, () => ({ origin, token }));
+    assert.equal(out.isError, false, name);
+    return JSON.parse(out.content[0].text);
+  };
+  const created = await run('create_idea', { requestId: 'island-trip', title: 'Island day trip', mainPost: 'Take a ferry.',
+    variants: [{ brandId: 'tide', angle: 'Morning sailing' }, { brandId: 'fern', angle: 'Packing list' }] });
+  const [a, b] = created.ideas;
+  const { ideas } = await run('get_idea', { id: a.id });
+  assert.equal(ideas.length, 2);
+  const channels = await Promise.all([a,b].map(row => run('list_channels', { brandId: row.brandId })));
+  const batch = { ideaId: a.id, requestId: 'island-drafts', drafts: [a,b].map((row, i) => ({
+    ideaId: row.id, channel: channels[i].channels[0].id, text: ['Catch the first ferry.', 'Pack a day bag.'][i],
+  })) };
+  const createdDrafts = await run('save_drafts', batch);
+  assert.equal(createdDrafts.drafts.length, 2);
+  assert.ok((await run('save_drafts', batch)).duplicate);
+  assert.equal((await run('list_drafts', { ideaId: a.id })).drafts.length, 2);
+  const call = () => page.evaluate(async key => {
+    const response = await fetch('/api/v1/ai/local/list_brands', {
+      method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' }, body: '{}',
+    });
+    return response.status;
+  }, token);
+  assert.equal(await call(), 200);
+  page.once('dialog', async dialog => dialog.accept());
+  await page.getByText('Revoke key').click();
+  await page.locator(".ai-record .badge", { hasText: "Revoked" }).waitFor();
+  assert.equal(await call(), 401);
+  await page.click('#close-drawer');
+  await page.goto('about:blank');
+  await page.goto(a.reviewUrl);
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('textarea')).some(el => el.value === 'Catch the first ferry.'));
+  await capture('ai-draft-review');
 });

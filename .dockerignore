@@ -28,3 +28,6 @@
 !telemetry.mjs
 !public/
 !public/**
+
+!ai-access.mjs
+!ai-editor.mjs

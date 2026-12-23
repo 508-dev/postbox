@@ -1,3 +1,4 @@
+import { mountKeys } from './ai-settings.js';
 import { markdownExample } from './social-copy.js';
 import { mountPages, pagePicker, markedCopy, matchPages, insertHandles, handleSuggestions } from './page-mentions.js';
 import { reviewQueue } from './buffer-queue.js';
@@ -2447,6 +2448,12 @@ function openSettings(message = '') {
     const addBrand = button('Add brand', () => openBrandForm(), 'primary');
     addBrand.id = 'add-brand';
     controls.append(addBrand, button('Mentions', () => openMentions()));
+    if (state.user.canManageLogin) controls.append(button('AI & API access', () => {
+      if (!showPanel('settings', null, 'AI & API access')) return;
+      assistantGuard = mountKeys({ root: get('drawer-object'), node, button, brands: state.brands,
+        links: state.workspaces ?? [], api: localApi, back: () => openSettings(), error: drawerError, changed: updateGuard });
+      updateGuard();
+    }));
   }
   const federation = button('Connected Postbox instances', openFederation);
   federation.id = 'federation';
