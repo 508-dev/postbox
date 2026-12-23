@@ -41,9 +41,25 @@ export function createEmDash({ db, now, log, HttpError, request = fetch }) {
     }
   }
 
+  // An editor refresh may overtake a poll while its public HEAD is in flight.
+  // Discard the older observation even when the newer check failed.
+  const latest = new Map();
   async function sync(id, create = false) {
+    const attempt = Symbol();
+    latest.set(id, attempt);
+    try {
+      return await reconcile(id, create, attempt);
+    } finally {
+      if (latest.get(id) === attempt) latest.delete(id);
+    }
+  }
+
+  async function reconcile(id, create, attempt) {
     const brief = await read(id);
     return db.transaction(async () => {
+      if (latest.get(id) !== attempt) {
+        throw new HttpError(409, 'article_changed', 'A newer article check started. Refresh and try again.');
+      }
       const existing = await sql('SELECT * FROM ideas WHERE brandId=? AND source=? AND externalId=?')
         .get(brandId, source, id);
       const state = !brief ? 'unavailable' : brief.live ? 'live' : 'draft';

@@ -1421,7 +1421,7 @@ function renderDraftContext(id) {
   if (draft.status === 'waiting_live') {
     target.append(node('p', 'Postbox will queue this copy at the next Buffer slot once the article is live. Editing the copy cancels automatic release.', 'notice'));
   }
-  if (destination.bufferIssue && ['draft', 'review', 'approved', 'scheduled'].includes(draft.status)) {
+  if (destination.bufferIssue && ['draft', 'review', 'approved', 'scheduled', 'waiting_live'].includes(draft.status)) {
     target.append(bufferAlert({ brand, channel: destination }));
   }
   if (!draft.expired && canComposeBatch()) {

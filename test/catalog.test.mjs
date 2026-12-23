@@ -92,12 +92,14 @@ test('EmDash imports once and releases only the selected, unchanged revisions at
   }
   const brief = { id: 'article', title: 'A ferry ride', summary: 'Summer routes', url: origin + '/posts/ferry', live: false };
   let reachable = false;
+  let delayHead;
   const queued = [];
   const request = async (url, options) => {
     assert.equal(options.redirect, 'error');
     if (options.method === 'HEAD') {
       assert.equal(url, brief.url);
       assert.equal(options.headers, undefined);
+      if (delayHead) await delayHead();
       return new Response(null, { status: reachable ? 200 : 404 });
     }
     assert.equal(url, origin + '/api/postbox/article');
@@ -149,6 +151,19 @@ test('EmDash imports once and releases only the selected, unchanged revisions at
   await release();
   assert.deepEqual(queued, []);
   reachable = true;
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  delayHead = () => { started.resolve(); return resume.promise; };
+  const delayedRelease = release();
+  await started.promise;
+  brief.live = false;
+  await api('emdash', input);
+  resume.resolve();
+  await delayedRelease;
+  assert.deepEqual(queued, []);
+  assert.equal((await api('state')).ideas[0].articleState, 'draft');
+  delayHead = undefined;
+  brief.live = true;
   await Promise.all([release(), release()]);
   await release();
   await restart();
