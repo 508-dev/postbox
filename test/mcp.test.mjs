@@ -68,3 +68,15 @@ test('optional upstream credentials are bound to the device origin, kept separat
     return Response.json({ response: access.clientSecret });
   }), /Unexpected response/);
 });
+
+test('batch destinations use the scoped catalog as the source of channel IDs', async () => {
+  const dest = { id: 'facebook_page', provider: 'buffer', network: 'facebook_page', unit: 'UTF-16 units', limit: 5000 };
+  const save = channel => edit({
+    db: { prepare: () => ({ get: async () => ({ id: 'aa', brandId: 'tide' }) }) },
+    catalog: { channels: async () => [dest] },
+    HttpError: class extends Error {},
+    createDraft: async (user, { drafts }) => ({ drafts }),
+  }, { brands: [{ id: 'tide' }] }, 'save_drafts', { ideaId: 'aa', drafts: [{ channel, text: 'Sunrise' }] });
+  assert.equal((await save('facebook_page')).drafts[0].usage.count, 7);
+  await assert.rejects(save('facebook_group'));
+});

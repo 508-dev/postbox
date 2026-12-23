@@ -102,7 +102,7 @@ export async function edit({ db, catalog, now, HttpError, createIdea, editIdea, 
   if (action === 'save_drafts') {
     if (!Array.isArray(args.drafts) || !args.drafts.length || args.drafts.length > 32) fail();
     const rows = await versions(args.ideaId);
-    const drafts = args.drafts.map(d => ({ ideaId: id(d?.ideaId ?? args.ideaId), channel: id(d?.channel), text: d?.text }));
+    const drafts = args.drafts.map(d => ({ ideaId: id(d?.ideaId ?? args.ideaId), channel: d?.channel, text: d?.text }));
     const destinations = [];
     for (const item of drafts) {
       const idea = rows.find(r => r.id === item.ideaId);
