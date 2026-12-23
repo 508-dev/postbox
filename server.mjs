@@ -15,6 +15,7 @@ import { measureText } from './public/text-length.js';
 import { createCatalog } from './catalog.mjs';
 import { createInference } from './inference.mjs';
 import { createOperations } from './operations.mjs';
+import { createWritingAccess } from './ai-access.mjs';
 import { createWorkspaces } from './workspaces.mjs';
 import { createEmDash } from './emdash.mjs';
 
@@ -22,6 +23,7 @@ const active = new Set(['draft', 'review', 'approved', 'scheduled']);
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/postbox.svg', ['postbox.svg', 'image/svg+xml; charset=utf-8']],
+  ['/ai-settings.js', ['ai-settings.js', 'text/javascript; charset=utf-8']],
   ['/health.js', ['health.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/social-copy.js', ['social-copy.js', 'text/javascript; charset=utf-8']],
@@ -367,7 +369,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     };
   }
 
-  function createIdea(user, body) {
+  const createIdea = (...args) => db.transaction(() => createIdeaInTransaction(...args));
+  async function createIdeaInTransaction(user, body) {
     const shared = body.variants !== undefined;
     if (shared && (!Array.isArray(body.variants) || !body.variants.length || body.brandId !== undefined ||
         body.source != null || body.externalId != null || body.angle != null)) {
@@ -385,29 +388,28 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const externalId = body.externalId == null ? null : string(body.externalId, 'externalId', 500);
     if ((source === null) !== (externalId === null)) invalid('Supply source and externalId together.');
     const expiresAt = body.expiresAt == null ? null : instant(body.expiresAt, 'expiresAt');
-    return db.transaction(async () => {
-      const at = now();
-      if (source !== null) {
-        const existing = await sql('SELECT * FROM ideas WHERE brandId = ? AND source = ? AND externalId = ?')
-          .get(versions[0].brandId, source, externalId);
-        if (existing) return { idea: viewIdea(existing, at), duplicate: true };
-      }
-      const groupId = versions.length > 1 ? randomUUID() : null;
-      const ideas = [];
-      const insert = sql(`INSERT INTO ideas (id, brandId, title, body, source, externalId, expiresAt, createdAt, groupId, angle)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-      for (const { brandId, angle } of versions) {
-        const row = { id: randomUUID(), brandId, title, body: content, source, externalId, expiresAt, createdAt: at, groupId, angle, mainPost: null, brandPost: null, ideaRevision: null };
-        await insert.run(row.id, brandId, title, content, source, externalId, expiresAt, at, groupId, angle);
-        ideas.push(viewIdea(row, at));
-      }
-      return { idea: ideas[0], duplicate: false, ...(shared && { ideas }) };
-    });
+    const at = now();
+    if (source !== null) {
+      const existing = await sql('SELECT * FROM ideas WHERE brandId = ? AND source = ? AND externalId = ?')
+        .get(versions[0].brandId, source, externalId);
+      if (existing) return { idea: viewIdea(existing, at), duplicate: true };
+    }
+    const mainPost = user.aiPermissions && body.mainPost != null ? string(body.mainPost, 'mainPost', 8000, false) : null;
+    const groupId = versions.length > 1 ? randomUUID() : null;
+    const ideas = [];
+    const insert = sql(`INSERT INTO ideas (id, brandId, title, body, source, externalId, expiresAt, createdAt, groupId, angle, mainPost)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const { brandId, angle } of versions) {
+      const row = { id: randomUUID(), brandId, title, body: content, source, externalId, expiresAt, createdAt: at, groupId, angle, mainPost, brandPost: null, ideaRevision: null };
+      await insert.run(row.id, brandId, title, content, source, externalId, expiresAt, at, groupId, angle, mainPost);
+      ideas.push(viewIdea(row, at));
+    }
+    return { idea: ideas[0], duplicate: false, ...(shared && { ideas }) };
   }
 
   // Called inside the same transaction as any accompanying channel drafts.
   async function editIdea(user, id, edit) {
-    if (user.role !== 'owner' || user.delegated) {
+    if ((user.role !== 'owner' && !user.aiPermissions?.includes('edit_ideas')) || user.delegated) {
       throw new HttpError(403, 'forbidden', 'Edit the idea as the owner of this workspace.');
     }
     const root = await sql('SELECT * FROM ideas WHERE id = ?').get(id);
@@ -453,48 +455,47 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return JSON.stringify(mentions.map(({ id, name, start }) => ({ id, name, start })));
   }
 
-  function createDraft(user, body, batch = false) {
+  const createDraft = (...args) => db.transaction(() => createDraftInTransaction(...args));
+  async function createDraftInTransaction(user, body, batch = false) {
     const entries = batch ? body.drafts : [body];
     if (!Array.isArray(entries) || !entries.length || entries.length > 32 ||
         entries.some(entry => typeof entry?.channel !== 'string')) {
       invalid('Choose 1 to 32 distinct destinations.');
     }
-    return db.transaction(async () => {
-      const rootId = string(body.ideaId, 'ideaId', 100);
-      const lookup = sql('SELECT * FROM ideas WHERE id = ?');
-      const root = await lookup.get(rootId);
-      if (!root) missing();
-      brandFor(user, root.brandId);
-      const at = now();
-      if (expired(root, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
-      const ideas = batch && body.ideaEdit !== undefined ? await editIdea(user, rootId, body.ideaEdit) : null;
-      const versions = new Map();
-      const drafts = [];
-      for (const entry of entries) {
-        const versionId = entry.ideaId === undefined ? rootId : string(entry.ideaId, 'ideaId', 100);
-        if (!versions.has(versionId)) {
-          const idea = versionId === rootId ? root : await lookup.get(versionId);
-          if (!idea || (versionId !== rootId && (!root.groupId || idea.groupId !== root.groupId))) missing();
-          brandFor(user, idea.brandId);
-          if (expired(idea, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
-          versions.set(versionId, { channels: await catalog.channels(idea.brandId), used: new Set() });
-        }
-        const { channels, used } = versions.get(versionId);
-        if (used.has(entry.channel)) invalid('Choose each destination once per brand.');
-        used.add(entry.channel);
-        const channel = channels.find(channel => channel.id === entry.channel);
-        if (!channel || channel.archived) invalid('Invalid or archived channel.');
-        const text = string(entry.text, 'text', 8000);
-        const imageUrl = validateImageUrl(channel, entry.imageUrl);
-        const id = randomUUID();
-        const tags = selectedPages(user, channel, text, entry.mentions);
-        await sql(`INSERT INTO drafts (id, ideaId, channel, text, imageUrl, pageTags, status, version, updatedAt)
-          VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, ?)`).run(id, versionId, entry.channel, text, imageUrl, tags, at);
-        await log(id, 'create', user.name, at);
-        drafts.push(await viewDraft(await getDraft(id), user, at, channels));
+    const rootId = string(body.ideaId, 'ideaId', 100);
+    const lookup = sql('SELECT * FROM ideas WHERE id = ?');
+    const root = await lookup.get(rootId);
+    if (!root) missing();
+    brandFor(user, root.brandId);
+    const at = now();
+    if (expired(root, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
+    const ideas = batch && body.ideaEdit !== undefined ? await editIdea(user, rootId, body.ideaEdit) : null;
+    const versions = new Map();
+    const drafts = [];
+    for (const entry of entries) {
+      const versionId = entry.ideaId === undefined ? rootId : string(entry.ideaId, 'ideaId', 100);
+      if (!versions.has(versionId)) {
+        const idea = versionId === rootId ? root : await lookup.get(versionId);
+        if (!idea || (versionId !== rootId && (!root.groupId || idea.groupId !== root.groupId))) missing();
+        brandFor(user, idea.brandId);
+        if (expired(idea, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
+        versions.set(versionId, { channels: await catalog.channels(idea.brandId), used: new Set() });
       }
-      return batch ? { drafts, ...(ideas && { ideas }) } : { draft: drafts[0] };
-    });
+      const { channels, used } = versions.get(versionId);
+      if (used.has(entry.channel)) invalid('Choose each destination once per brand.');
+      used.add(entry.channel);
+      const channel = channels.find(channel => channel.id === entry.channel);
+      if (!channel || channel.archived) invalid('Invalid or archived channel.');
+      const text = string(entry.text, 'text', 8000);
+      const imageUrl = validateImageUrl(channel, entry.imageUrl);
+      const id = randomUUID();
+      const tags = selectedPages(user, channel, text, entry.mentions);
+      await sql(`INSERT INTO drafts (id, ideaId, channel, text, imageUrl, pageTags, status, version, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, ?)`).run(id, versionId, entry.channel, text, imageUrl, tags, at);
+      await log(id, 'create', user.name, at);
+      drafts.push(await viewDraft(await getDraft(id), user, at, channels));
+    }
+    return batch ? { drafts, ...(ideas && { ideas }) } : { draft: drafts[0] };
   }
 
   async function save(row, user, at, action) {
@@ -756,6 +757,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return { ...user, brands };
   }
 
+  const writing = admin && dataDir && createWritingAccess({
+    dir: dataDir, config, workspaces, request: workspaceRequest, db, catalog, now, HttpError,
+    createIdea: createIdeaInTransaction, createDraft: createDraftInTransaction, editIdea, getDraft, save,
+  });
+
   function reportsBrowserErrors(user) {
     return reporter && !user.delegated && (user.role === 'owner' || user.role === 'editor');
   }
@@ -809,6 +815,12 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       }
       return workspaces.handle({ path, method, body: await readJson(request), response });
     }
+    // Dedicated bearer namespace. These tokens can never authenticate an ordinary API route.
+    if (writing && path.startsWith('/api/v1/ai/') && method === 'POST') {
+      const key = request.headers.authorization?.match(/^Bearer (pbai_[a-zA-Z0-9_-]{60,200})$/i)?.[1];
+      writing.authorize(key);
+      return writing.run(key, path.slice('/api/v1/ai/'.length), await readJson(request, 1024 * 1024));
+    }
     const bootstrap = method === 'POST' && path === '/api/v1/auth/account' && !!logins;
     const user = authenticate(request, bootstrap);
     function enforcePolicy() {
@@ -847,6 +859,14 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (path.endsWith('/team') && user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can manage the team.');
       const body = method === 'POST' ? await readAuthorized(8192) : undefined;
       return path.endsWith('/team') ? logins.team(body, request) : logins.account(request, response, body, user);
+    }
+    if (writing && path === '/api/v1/ai-access') {
+      if (user.role !== 'owner' || !user.login || request.headers.authorization) {
+        throw new HttpError(403, 'forbidden', 'Sign in as the local owner to manage AI access.');
+      }
+      if (method === 'GET') return writing.list();
+      if (method === 'POST') return writing.manage(user, await readAuthorized());
+      missing();
     }
     if (path === '/api/v1/workspaces' || path.startsWith('/api/v1/workspaces/')) {
       if (!workspaces) missing();

@@ -609,3 +609,16 @@ dialog.rewrite-review {
   .queue-footer label { order: -1; flex-basis: 100%; font-size: .88rem; }
   .queue-footer button { flex: 1; }
 }
+
+.ai-form { margin: .4rem 0; gap: .4rem; }
+.ai-form :is(input,select) { min-width: 0; margin-bottom: .45rem; }
+.ai-form fieldset, .ai-record {
+  margin: .35rem 0; padding: .7rem 1rem; border: 1px solid var(--line);
+  border-radius: .7rem; min-width: 0;
+}
+.ai-form legend { padding-inline: .3rem; font-weight: 700; }
+.ai-form .check-row { padding-block: .18rem; font-weight: 450; cursor: pointer; }
+.ai-form input[type=checkbox] { accent-color: var(--accent); margin: 0; }
+.ai-record { display: grid; gap: .35rem; background: var(--paper); }
+.ai-record button { justify-self: start; font-size: .85rem; }
+.ai-record summary { cursor: pointer; font-weight: 600; }

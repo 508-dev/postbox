@@ -3,6 +3,8 @@ import { discoverTargets, networks } from './buffer.mjs';
 import { discoverNative, isNative, validNativeId } from './native.mjs';
 
 const builtins = ['instagram', 'threads', 'facebook_page', 'linkedin', 'facebook_group', 'reddit', 'email'];
+export const enabledChannel = channel => !channel.archived &&
+  !(channel.provider === 'manual' && builtins.includes(channel.id));
 const byNetwork = new Map(networks.map(network => [network.id, network]));
 const slug = /^[a-z][a-z0-9-]{0,31}$/;
 const tokenSuffix = ({ provider, id }) => `${provider}_${id.replaceAll('-', '_')}`.toUpperCase();

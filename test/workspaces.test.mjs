@@ -560,3 +560,110 @@ test('a draft grant saves sibling versions on the source only, scoped and atomic
   assert.equal(forwarded.at(-1).result.status, 401);
   assert.equal((await source.api('state')).drafts.length, 2);
 });
+
+const writingRights = ['catalog','read','create','edit_ideas','edit_drafts','edit_review'];
+const issue = (site, brand, extra = {}, status = 200) => site.api('ai-access', { status, body: {
+  action: 'issue', name: 'Writing desk', brandIds: [brand], permissions: writingRights, days: 30, ...extra,
+} });
+const writing = (site, token, workspace = 'local') => (action, body = {}, status = 200) =>
+  site.api('ai/' + workspace + '/' + action, { token, body, status });
+
+test('device keys isolate brands, operations, expiration, revocation and review transitions', async t => {
+  const { source, setTime } = await fixture(t);
+  const { id, token } = await issue(source, 'studio');
+  await issue(source, 'studio', { permissions: ['publish'] }, 400);
+  await issue(source, 'unknown', {}, 400);
+  const call = writing(source, token);
+  for (const path of ['state','workspaces','ai-access','accounts','inference']) await denied(source, path, { token });
+  await denied(source, 'ai-access', { role: 'agent', body: { action: 'revoke', id } });
+  for (const action of ['approve','schedule','publish','submit','archive','queue_buffer','handoff','buffer','resolve','constructor']) {
+    await call(action, {}, 403);
+  }
+  assert.deepEqual((await call('list_brands')).brands.map(b => b.id), ['studio']);
+  assert.deepEqual((await call('list_channels', { brandId: 'studio' })).channels.map(c => c.id), ['threads']);
+  await call('list_channels', { brandId: 'hidden' }, 404);
+  const input = { title: 'A ferry', variants: [{ brandId: 'studio', angle: 'Sunset' }], mainPost: 'Sail', requestId: 'idea-first' };
+  const [first, second] = await Promise.all([call('create_idea', input), call('create_idea', input)]);
+  assert.deepEqual(first.ideas, second.ideas);
+  assert.ok(first.duplicate || second.duplicate);
+  const ideaId = first.ideas[0].id;
+  await call('create_idea', { ...input, title: 'Other' }, 409);
+  const idea = (await call('get_idea', { id: ideaId })).ideas[0];
+  assert.equal(idea.mainPost, 'Sail');
+  const edit = { id: ideaId, ideaRevision: null, versions: [{ id: ideaId, angle: 'Harbor', brandPost: 'Ship' }],
+    title: 'Crossing', body: '', mainPost: 'Depart', requestId: 'idea-update' };
+  await call('update_idea', edit);
+  await call('update_idea', { ...edit, requestId: 'conflict-idea' }, 409);
+  const batch = { ideaId, requestId: 'ferry-save', drafts: [{ channel: 'threads', text: 'x'.repeat(501) }] };
+  const { drafts: [row] } = await call('save_drafts', batch);
+  assert.ok(row.usage.overLimit);
+  assert.ok((await call('save_drafts', batch)).duplicate);
+  await call('save_drafts', { ...batch, requestId: 'batch-bad', drafts: [...batch.drafts, ...batch.drafts] }, 400);
+  assert.equal((await call('list_drafts', { ideaId })).drafts.length, 1);
+  const revision = { id: row.id, version: 1, text: 'Shorter', requestId: 'shorten-1' };
+  await action(source.api, row, 'submit');
+  await call('update_draft', revision, 409);
+  revision.version++;
+  const limited = writing(source, (await issue(source, 'studio', { permissions: ['edit_drafts'] })).token);
+  await limited('get_draft', { id: row.id }, 403);
+  await limited('update_draft', revision, 403);
+  const { draft } = await call('update_draft', revision);
+  assert.equal(draft.status, 'draft');
+  assert.equal(draft.version, 3);
+  assert.equal((await call('get_draft', { id: row.id })).draft.text, 'Shorter');
+  await action(source.api, draft, 'submit');
+  await action(source.api, { ...draft, version: 4 }, 'approve');
+  await call('update_draft', { ...revision, version: 5, requestId: 'after-approval' }, 403);
+  await denied(source, 'drafts/' + row.id + '/schedule', { token, body: { version: 5, scheduledAt } });
+  const info = await source.api('ai-access');
+  assert.ok(info.keys.find(k => k.id === id).history.some(h => h.action === 'update_draft'));
+  assert.ok(!JSON.stringify(info).includes(token));
+  await source.api('ai-access', { body: { action: 'revoke', id } });
+  await call('list_workspaces', {}, 401);
+  setTime('2030-05-01T00:00:00Z');
+  await limited('update_draft', revision, 401);
+});
+
+test('federated AI uses an independent source key and never falls back to human delegation', async t => {
+  const { source, hub, invite, connect, forwarded } = await fixture(t);
+  const { link } = await connect((await invite([])).code);
+  const grant = await issue(source, 'studio');
+  const hubKey = await issue(hub, 'hub', { workspace: link.id, remoteToken: grant.token });
+  assert.equal((await hub.api("ai-access", { body: { action: "check", id: hubKey.id } })).expiresAt, new Date(Date.parse(initialTime) + 30 * 86400000).toISOString());
+  const call = writing(hub, hubKey.token, link.id);
+  const local = writing(hub, hubKey.token);
+  assert.equal((await local('list_workspaces')).workspaces.length, 2);
+  assert.deepEqual((await call('list_brands')).brands.map(b => b.id), ['studio']);
+  assert.ok(forwarded.at(-1).token === grant.token);
+  assert.ok(!JSON.stringify(await hub.api('ai-access')).includes(grant.token));
+  const input = { title: 'A private idea', variants: [{ brandId: 'studio' }], requestId: 'remote-fixture' };
+  await call('create_idea', input);
+  assert.ok((await call('create_idea', input)).duplicate);
+  assert.equal((await local('search_ideas')).ideas.length, 0);
+  assert.equal((await call('search_ideas')).ideas.length, 1);
+  await call('list_channels', { brandId: 'hidden' }, 404);
+  await source.api('ai-access', { body: { action: 'revoke', id: grant.id } });
+  await call('search_ideas', {}, 403);
+  assert.ok((await remote(hub, link, 'owner')('state')).ideas.length);
+});
+
+test('owners can refresh an active credential in place, never revive an expired or revoked one', async t => {
+  const { source, setTime } = await fixture(t, { authClock: Date.now });
+  const { id, token } = await issue(source, 'studio', { days: 1 });
+  const renew = (days, status = 200) => source.api('ai-access', { body: { action: 'renew', id, days }, status });
+  const call = writing(source, token);
+  const expires = (await renew(365)).expiresAt;
+  assert.equal(Date.parse(expires) - Date.parse(initialTime), 365 * 86400000);
+  setTime('2026-05-08T07:30:00Z');
+  assert.equal((await call('list_workspaces')).expiresAt, expires);
+  await renew(null);
+  const forever = await issue(source, 'studio', { days: null });
+  const once = await issue(source, 'studio', { days: 1 });
+  setTime('2035-05-08T07:30:00Z');
+  assert.equal((await call('list_workspaces')).expiresAt, null);
+  assert.equal((await writing(source, forever.token)('list_workspaces')).expiresAt, null);
+  await source.api('ai-access', { body: { action: 'renew', id: once.id, days: 365 }, status: 403 });
+  await source.api('ai-access', { body: { action: 'revoke', id } });
+  await renew(365, 403);
+  await call('list_workspaces', {}, 401);
+});

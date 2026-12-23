@@ -1,6 +1,8 @@
 # Postbox API v1
 
-Use a cookie session for human accounts. For scoped automation send `Authorization: Bearer <access-key>` over HTTPS or loopback. Send JSON objects with `Content-Type: application/json` (64 KiB maximum except for assistant generation). Times use ISO UTC with seconds and optional three millisecond digits, ending in `Z`. Entity IDs are opaque strings. Postbox can generate brand IDs. Use the returned ID for subsequent requests.
+For local MCP clients and device keys, see [AI writing tools and permissions](writing-tools.md).
+
+Use a cookie session for human accounts. For scoped automation send `Authorization: Bearer <access-key>` over HTTPS or loopback. Send JSON objects with `Content-Type: application/json` (64 KiB by default, up to 1 MiB for writing tools and larger limits for assistant generation). Times use ISO UTC with seconds and optional three millisecond digits, ending in `Z`. Entity IDs are opaque strings. Postbox can generate brand IDs. Use the returned ID for subsequent requests.
 
 ## First run and administration
 

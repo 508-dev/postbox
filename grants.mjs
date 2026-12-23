@@ -268,6 +268,7 @@ export function createGrants({ dir, config, clock, HttpError }) {
 
   return {
     info, invite, inspect, redeem, authenticate, access, connect,
+    connected: link => read().links.some(l => l.id === link.id && l.origin === link.origin && l.instanceId === link.instanceId),
     revoke: body => remove(body, 'grants'),
     unlink: body => remove(body, 'links'),
   };

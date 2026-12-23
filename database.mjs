@@ -11,6 +11,7 @@ const additions = { ideas: ideaColumns, drafts: draftColumns, destinations: ['bu
 const tables = {
   ideas: `id brandId title body source externalId expiresAt createdAt ${ideaColumns.join(' ')}`,
   drafts: `id ideaId channel text status version scheduledAt updatedAt bufferId note ${draftColumns.join(' ')}`,
+  ai_events: 'id credential workspace action at nonce digest result',
   activity: 'id draftId action actor at',
   accounts: 'id name provider plan remoteId archived targets',
   destinations: 'id name brandId network accountId targetId targetName maxLength archived bufferIssue',
@@ -43,6 +44,13 @@ function schema(postgres) {
     );
     CREATE INDEX IF NOT EXISTS activity_by_draft ON activity(draftId, id);
     CREATE INDEX IF NOT EXISTS drafts_idea ON drafts(ideaId);
+    CREATE TABLE IF NOT EXISTS ai_events (
+      ${order}
+      id TEXT PRIMARY KEY, credential TEXT NOT NULL, workspace TEXT NOT NULL,
+      action TEXT NOT NULL, at TEXT NOT NULL, nonce TEXT, digest TEXT, result TEXT,
+      UNIQUE(credential, workspace, nonce)
+    );
+    CREATE INDEX IF NOT EXISTS ai_history ON ai_events(credential, at);
     CREATE TABLE IF NOT EXISTS accounts (
       ${order}
       id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL, plan TEXT,
