@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { call, tools } from '../postbox-mcp.mjs';
+import { call, tools, validate } from '../postbox-mcp.mjs';
 import { edit, permissions } from '../ai-editor.mjs';
 
 test('stdio initialization, tool contracts and invalid method handling', () => {
@@ -51,4 +51,20 @@ test('AI preserves confirmed Page tags and declines ambiguous rewrites and prote
   for (row.status of ['approved','scheduled','waiting_live','published','buffer_queued','buffer_draft','uncertain','archived']) {
     await assert.rejects(invoke('Visit @Harbor'), /ai_forbidden/);
   }
+});
+
+test('optional upstream credentials are bound to the device origin, kept separate and never echoed', async () => {
+  const origin = 'https://writer.example';
+  const token = 'pbai_' + 'a'.repeat(32) + '_' + 'b'.repeat(32) + '_' + 'c'.repeat(43);
+  const access = { origin, clientId: 'mock-client', clientSecret: 'mock-only' };
+  const config = () => validate({ origin, token, access });
+  assert.throws(() => validate({ origin: 'https://other.example', token, access }));
+  assert.throws(() => validate({ origin, token, access: { origin } }));
+  await assert.rejects(call('list_workspaces', {}, config, async (url, { headers, redirect }) => {
+    assert.equal(headers['CF-Access-Client-Id'], access.clientId);
+    assert.equal(headers['CF-Access-Client-Secret'], access.clientSecret);
+    assert.equal(headers.authorization, 'Bearer ' + token);
+    assert.equal(redirect, 'error');
+    return Response.json({ response: access.clientSecret });
+  }), /Unexpected response/);
 });

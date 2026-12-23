@@ -41,12 +41,16 @@ export const tools = [
 
 const directory = join(homedir(), '.config', 'postbox');
 const file = join(directory, 'device.json');
-function validate({ origin, token }) {
+export function validate({ origin, token, access }) {
   const url = new URL(origin);
   if (url.protocol !== 'https:' || origin !== url.origin || !/^pbai_[a-f0-9]{32}_[a-f0-9]{32}_[a-zA-Z0-9_-]{43}$/.test(token)) {
     throw new Error('Invalid device configuration.');
   }
-  return { origin, token };
+  if (access !== undefined && (!access || access.origin !== origin ||
+      ![access.clientId, access.clientSecret].every(s => typeof s === 'string' && /^[!-~]{8,1024}$/.test(s)))) {
+    throw new Error('Invalid access configuration.');
+  }
+  return { origin, token, access };
 }
 function config() {
   const stat = statSync(file);
@@ -72,13 +76,21 @@ export async function call(name, args, settings = config, fetchImpl = fetch) {
   }
   const { workspace = 'local', ...body } = args;
   if (typeof workspace !== 'string' || !/^(local|[0-9a-f-]{36})$/.test(workspace)) throw new Error('Invalid workspace.');
-  const { origin, token } = settings();
+  const { origin, token, access } = settings();
+  const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+  if (access) {
+    headers['CF-Access-Client-Id'] = access.clientId;
+    headers['CF-Access-Client-Secret'] = access.clientSecret;
+  }
   const response = await fetchImpl(origin + '/api/v1/ai/' + workspace + '/' + name, {
-    method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    method: 'POST', redirect: 'error', headers,
     body: JSON.stringify(body), signal: AbortSignal.timeout(100000),
   });
   const result = await response.json();
-  if (JSON.stringify(result).includes(token)) throw new Error('Unexpected response.');
+  const serialized = JSON.stringify(result);
+  if ([token, access?.clientId, access?.clientSecret].some(s => s && serialized.includes(JSON.stringify(s).slice(1, -1)))) {
+    throw new Error('Unexpected response.');
+  }
   const prefix = origin + '/#/' + (workspace === 'local' ? '' : 'workspaces/' + workspace + '/');
   for (const [type, rows] of [['ideas',result.ideas],['drafts',result.drafts ?? (result.draft && [result.draft])]]) {
     if (Array.isArray(rows)) for (const row of rows) {

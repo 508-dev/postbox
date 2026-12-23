@@ -19,6 +19,8 @@ bash -c 'read -rsp "Device key: " key && printf "%s" "$key" | node postbox-mcp.m
 
 This installs a standalone stdio server and a private device file under `~/.config/postbox/`. It refuses to overwrite a device file. For an update, copy only the reviewed `postbox-mcp.mjs` file to this directory. For rotation, revoke the old pair, securely remove the old device file and install the new key.
 
+If Cloudflare Access protects the **first** server, have its administrator authorize a dedicated service token for that Postbox application using [Service Auth](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/). Add an optional `access` object to the private `device.json` with `origin` matching the top-level HTTPS origin exactly, `clientId` and `clientSecret`. Keep its mode at 0600. The client refuses mismatched origins and redirects. Skip this when only the connected workspace requires Access. The hub handles that hop.
+
 For [Codex](https://developers.openai.com/codex/mcp/), add this block to the writing project's trusted `.codex/config.toml` on the machine running Codex. Use the same project configuration in its worktrees. Other clients can launch the same command and arguments.
 
 ```toml
