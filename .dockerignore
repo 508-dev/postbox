@@ -11,6 +11,7 @@
 !config.mjs
 !database.mjs
 !demo.mjs
+!emdash.mjs
 !federation.mjs
 !grants.mjs
 !workspace-http.mjs
