@@ -68,7 +68,7 @@ Copy the address bar link to reopen an idea, a draft or settings. These URLs ide
 
 Use **Previous week**, **Today** and **Next week** to browse. An open slot means a brand has no qualifying item that day. Start an idea there to prefill the brand and suggest that date when scheduling in the same session. Select a reminder to filter the draft queue and **Clear filter** to see all variants.
 
-A schedule is a reminder. Nothing is sent automatically. With direct publishing enabled, the owner can explicitly publish approved posts. Email stays manual. Reminders live in the dashboard. Each brand has its own rolling seven days, which can span eight dates in the combined view. [See the phone layout](docs/images/mobile.png).
+A schedule is a reminder. For [linked EmDash articles](docs/providers.md#emdash-articles), the owner can separately approve selected posts for automatic Buffer queueing when the article goes live. With direct publishing enabled, the owner can explicitly publish approved posts. Email stays manual. Reminders live in the dashboard. Each brand has its own rolling seven days, which can span eight dates in the combined view. [See the phone layout](docs/images/mobile.png).
 
 ## Provision users from source
 

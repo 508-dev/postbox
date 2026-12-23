@@ -309,6 +309,9 @@ export function createCatalog({ db, config, admin, discover, HttpError }) {
       if (!result.changes) throw new HttpError(404, 'not_found', 'Active account not found.');
       admin?.setToken(account.provider, id, null, HttpError);
     } else {
+      if (await sql("SELECT 1 FROM drafts WHERE channel=? AND status='waiting_live'").get(id)) {
+        conflict('Cancel automatic release on the waiting draft before archiving this destination.');
+      }
       if (await sql("SELECT 1 FROM drafts WHERE channel=? AND status IN ('sending','uncertain','publishing','publish_uncertain','queueing','queue_uncertain')").get(id)) {
         conflict('Resolve pending delivery outcomes before archiving this destination.');
       }

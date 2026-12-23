@@ -18,6 +18,30 @@ Sign in as the local owner. Open [Settings → Edit brand](images/edit-brand.png
 4. Choose **Connect and assign channels**. Postbox stores the key privately. For each [channel found](images/channel-assignment.png), select a brand and click **Assign**. Repeat for every channel you want.
 5. Select the new destination when drafting. After approval, **Send to Buffer drafts** creates one draft. The local owner can use [Check Buffer status](images/buffer-status.png) on a draft with a returned ID. This preserves the original handoff record. Scheduling in Postbox creates a reminder. It never starts a background send.
 
+### EmDash articles
+
+Set `POSTBOX_EMDASH_ORIGIN` to the blog’s HTTPS origin without a trailing slash.
+Set `POSTBOX_EMDASH_BRAND_ID` to the permanent brand ID under **Edit brand → Advanced**.
+Generate a dedicated random secret with at least 32 random bytes. Store it as
+`POSTBOX_BRIEF_TOKEN` on both servers. Recreate the app after configuration.
+The blog must implement the [brief endpoint](api.md#emdash-article-intake).
+
+Choose **Plan social posts** on a saved article. After your normal sign-in,
+Postbox opens a single idea with a first draft based on the title, excerpt and
+public link. Adapt the copy per channel and save drafts. The first import seeds
+the copy. Later visits preserve your changes.
+
+With the Buffer queue enabled, the local owner can choose **Review & queue**.
+For an unpublished article, check the channels to release, confirm the saved
+copy and select [**Queue when live**](images/queue-live.png). Unchecked drafts stay manual. To withdraw
+approval, open a waiting draft and select **Cancel automatic release** or edit
+its copy. A changed article URL requires a fresh review.
+
+Postbox checks waiting drafts every minute while the app runs. After the blog
+reports publication and the public link responds successfully, each selected
+post goes to its channel’s next Buffer slot. The article can go live on a
+schedule. For articles already live, use the regular queue confirmation below.
+
 ### Queue saved posts for publication
 
 Only the local owner can queue public posts. Enable `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. Without this setting you can preview the selection. No direct publishing setting is required.

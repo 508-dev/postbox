@@ -99,6 +99,8 @@ h2 { font-size: 1.7rem; letter-spacing: -.035em; }
 .card-copy { display: grid; gap: .3rem; min-width: 0; }
 .card-title { font-size: .98rem; font-weight: 750; }
 .meta { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.article-source { font-size: .9rem; color: var(--muted); gap: .65rem; }
+.article-source a { color: var(--accent); }
 .badge, .count { border-radius: 99px; background: #ede8df; padding: .12rem .48rem; font-size: .72rem; font-weight: 750; }
 .badge.review, .badge.uncertain { background: #f8e9ba; color: #614602; }
 .badge.approved, .badge.handed_off, .badge.buffer_draft, .badge.buffer_queued { background: #e1eddf; color: #2e532f; }
