@@ -48,10 +48,11 @@ try {
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  // Isolate browser fixtures (including two concurrent instances) from the import test.
-  for (let i = 1; i <= 32; i++) docker('exec', name, 'createdb', '-U', 'postgres', 'browser_' + i);
+  // Each desk needs a separate database. The suite uses 34 desks across 32
+  // tests, including multi-instance workflows. Leave room for new scenarios.
+  for (let i = 1; i <= 40; i++) docker('exec', name, 'createdb', '-U', 'postgres', 'browser_' + i);
   execFileSync(process.execPath, ['--test', 'browser/workflow.mjs'], {
-    env: { ...process.env, POSTBOX_BROWSER_CLUSTER: url }, stdio: 'inherit', timeout: 180000,
+    env: { ...process.env, POSTBOX_BROWSER_CLUSTER: url }, stdio: 'inherit', timeout: 300000,
   });
 } finally {
   docker('stop', '--time', '5', name);
