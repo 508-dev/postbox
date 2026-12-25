@@ -3,6 +3,8 @@
 !package-lock.json
 !admin.mjs
 !auth.mjs
+!oidc.mjs
+!teams.mjs
 !login-security.mjs
 !buffer.mjs
 !facebook-pages.mjs

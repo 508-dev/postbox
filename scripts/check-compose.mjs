@@ -8,6 +8,9 @@ import { chromium } from 'playwright-core';
 const source = 'postbox-test-' + randomUUID();
 let project = source;
 const env = { ...process.env, POSTBOX_IMAGE: 'postbox:' + project, POSTBOX_PORT: '0', POSTBOX_SMTP_HOST: '', POSTBOX_SENTRY_DSN: '', POSTBOX_SENTRY_DSN_FILE: '', POSTBOX_PEERS_FILE: '' };
+// Keep the disposable instance independent of host login credentials.
+for (const key of ['POSTBOX_PUBLIC_ORIGIN', 'POSTBOX_OIDC_ISSUER', 'POSTBOX_OIDC_GROUP',
+  'POSTBOX_OIDC_DOMAIN', 'POSTBOX_OIDC_CLIENT_ID', 'POSTBOX_OIDC_CLIENT_SECRET']) env[key] = '';
 function transfer(args, input) {
   return execFileSync('docker', ['compose', '-p', project, '-f', 'compose.yaml', ...args],
     { env, input, stdio: ['pipe', 'pipe', 'inherit'], timeout: 180_000, maxBuffer: 8 * 1024 * 1024 });
