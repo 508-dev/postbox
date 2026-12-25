@@ -43,7 +43,11 @@ Already signed in with email? Keep using that login. An old owner key only works
 
 Open [Account security](docs/images/account-security.png) in Settings to add a passkey or authenticator app. Keep recovery codes private. Two-factor sign-in is optional until the owner requires it. See [SMTP and account recovery](docs/hosting.md#users-and-recovery).
 
-In **Settings → Team → [Invite editor](docs/images/invite-editor.png)**, enter their email and select brands. Choose **Create invitation** to [copy the link or open an email draft](docs/images/invitation-link.png). With SMTP configured, you can instead [send the link from Postbox](docs/images/invite-email.png). It works once and expires in 24 hours. The editor opens the link, enters the invited email address and [sets their password](docs/images/join-team.png). [Editors](docs/images/editor-view.png) can work on copy for assigned brands. They cannot approve, schedule, deliver, publish or manage accounts. See [recovery and revocation](docs/hosting.md#users-and-recovery).
+For [team access](docs/teams.md), choose **Settings → Team → New team**, select a role and brands, then assign a member. A [Writer](docs/images/team-writers.png) can draft from their own EmDash articles and [submit for review](docs/images/writer-review.png). Reviewers can approve and schedule. Publishers can also release posts through existing integrations. Administrators manage brands, integrations and non-administrator teams. Only the owner can grant administrator access. Use [Change team](docs/images/team-move.png) to move a member later.
+
+With [Authentik](docs/sso.md) configured, select **Sign in with Authentik** on the invitation form to grant [SSO access](docs/images/authentik-login.png) without issuing a password or API token. Access through a gateway alone grants no workspace permissions.
+
+For individual brand access without a team, open **Settings → Team → [Invite editor](docs/images/invite-editor.png)**, enter their email and select brands. Choose **Create invitation** to [copy the link or open an email draft](docs/images/invitation-link.png). With SMTP configured, you can instead [send the link from Postbox](docs/images/invite-email.png). It works once and expires in 24 hours. The editor opens the link, enters the invited email address and [sets their password](docs/images/join-team.png). [Editors](docs/images/editor-view.png) can work on copy for assigned brands. They cannot approve, schedule, deliver, publish or manage accounts. See [recovery and revocation](docs/hosting.md#users-and-recovery).
 
 ## Try fictional data from source
 
@@ -70,7 +74,7 @@ Copy the address bar link to reopen an idea, a draft or settings. These URLs ide
 
 Use **Previous week**, **Today** and **Next week** to browse. An open slot means a brand has no qualifying item that day. Start an idea there to prefill the brand and suggest that date when scheduling in the same session. Select a reminder to filter the draft queue and **Clear filter** to see all variants.
 
-A schedule is a reminder. For [linked EmDash articles](docs/providers.md#emdash-articles), the owner can separately approve selected posts for automatic Buffer queueing when the article goes live. With direct publishing enabled, the owner can explicitly publish approved posts. Email stays manual. Reminders live in the dashboard. Each brand has its own rolling seven days, which can span eight dates in the combined view. [See the phone layout](docs/images/mobile.png).
+A schedule is a reminder. For [linked EmDash articles](docs/providers.md#emdash-articles), the owner or an authorized publisher can separately approve selected posts for automatic Buffer queueing when the article goes live. With direct publishing enabled, the same people can explicitly publish approved posts. Email stays manual. Reminders live in the dashboard. Each brand has its own rolling seven days, which can span eight dates in the combined view. [See the phone layout](docs/images/mobile.png).
 
 ## Provision users from source
 
@@ -153,7 +157,7 @@ Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for
 
 After approval, the owner or a delegate with delivery permission can choose [**Send to Buffer drafts**](docs/images/buffer.png) immediately or after scheduling. Postbox sends one text draft to the chosen account via the [official draft mutation](https://developers.buffer.com/examples/create-draft-post.html) with `saveToDraft: true`. A [successful response](docs/images/saved.png) records its Buffer ID. No automatic posting, thread splitting, retries or account switching.
 
-For public scheduling, set `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. This option defaults to off and is independent of direct publishing. Only a local owner can [review and queue saved posts](docs/providers.md#queue-saved-posts-for-publication) across brands. Buffer publishes each confirmed selection at its channel’s next available slot.
+For public scheduling, set `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. This option defaults to off and is independent of direct publishing. The local owner, administrators and publishers can [review and queue saved posts](docs/providers.md#queue-saved-posts-for-publication) for the brands they manage. Buffer publishes each confirmed selection at its channel’s next available slot.
 
 Each profile marked Free permits up to three active Buffer destinations across all brands. This is a local check against the declared plan. Buffer controls actual connected channels, lifetime limits, [plan access](https://support.buffer.com/en-us/articles/buffer-pricing-and-features-6pJrOPuzIt) and [API quotas](https://developers.buffer.com/guides/api-limits.html). Postbox only maps existing channels. A definite rejection restores the prior approval or schedule. For an uncertain outcome, [check Buffer and record whether the draft exists](docs/images/reconcile.png) before any retry.
 

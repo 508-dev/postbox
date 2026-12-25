@@ -1,3 +1,4 @@
+import { brandChoices, showTeam } from './team.js';
 import { mountKeys } from './ai-settings.js';
 import { markdownExample } from './social-copy.js';
 import { mountPages, pagePicker, markedCopy, matchPages, insertHandles, handleSuggestions } from './page-mentions.js';
@@ -145,8 +146,12 @@ window.addEventListener('error', event => {
 });
 window.addEventListener('unhandledrejection', () => reportBrowserError({ kind: 'rejection' }));
 
+function localPermission(capability) {
+  return workspaceView === localView && (state?.user.role === 'owner' || !!state?.user[capability]);
+}
+
 function canComposeBatch() {
-  if (workspaceView === localView) return state?.user.role === 'owner';
+  if (workspaceView === localView) return state?.user.role === 'owner' || !!state?.user.canBatch;
   return workspaceView !== combinedView && localState?.user.role === 'owner' && !!currentLink() &&
     state?.user.role === 'delegate' && state.user.canBatch && state.user.permissions.includes('draft');
 }
@@ -500,7 +505,7 @@ function bufferAlert({ brand, channel }, planner = false) {
 }
 
 function pageLookup(destination) {
-  if (workspaceView !== localView || state.user.role !== 'owner' || !state.settingsEnabled ||
+  if (!localPermission('canManageIntegrations') || !state.settingsEnabled ||
       !['facebook_page', 'linkedin'].includes(destination.network) || destination.provider !== 'buffer' ||
       destination.archived || destination.id === destination.network) return;
   const brand = state.brands.find(b => b.channels.some(c => c.id === destination.id));
@@ -540,7 +545,7 @@ function formattingWarning() {
 }
 
 function usesHandles(channel) {
-  return workspaceView === localView && state.user.role === 'owner' &&
+  return localPermission('canManageIntegrations') &&
     ['threads', 'bluesky', 'twitter'].includes(channel.network) && configured(channel);
 }
 
@@ -636,7 +641,7 @@ function renderBrandFilter() {
     else if (separate === 0) entries.unshift(all);
     else entries.push(all);
   }
-  if (workspaceView === localView && state.user.role === 'owner' && state.settingsEnabled && entries.length) {
+  if (localPermission('canManageIntegrations') && state.settingsEnabled && entries.length) {
     entries.push(['@add-brand', '＋ Add new brand']);
   }
   options(filter, entries, filter.value);
@@ -680,7 +685,7 @@ function render() {
   };
   const { name, role } = state.user;
   const invitedEditor = role === 'editor' && state.user.canManageLogin;
-  get('identity').textContent = invitedEditor ? 'Editor' : name.trim().toLowerCase() === role ? name : name + ' · ' + role;
+  get('identity').textContent = state.user.teamName ? state.user.teamName + ' · ' + state.user.teamRole : invitedEditor ? 'Editor' : name.trim().toLowerCase() === role ? name : name + ' · ' + role;
   const empty = owner && state.settingsEnabled && !state.brands.length;
   get('empty-planner').hidden = !empty;
   get('brand-filter').parentElement.hidden = empty;
@@ -690,14 +695,15 @@ function render() {
   document.querySelector('.desk').hidden = empty;
   get('new-idea').disabled = combined || !canCreate || !state.brands.length;
   get('security-nudge').hidden = !local || state.user.protected !== false || dismissed;
-  get('manage-channels').hidden = !owner;
-  const issues = owner ? bufferProblemsFor(brands) : [];
+  const manage = localPermission('canManageIntegrations');
+  get('manage-channels').hidden = !manage;
+  const issues = manage ? bufferProblemsFor(brands) : [];
   const alerts = get('buffer-alerts');
   alerts.hidden = !issues.length;
   alerts.replaceChildren(...issues.slice(0, 2).map(issue => bufferAlert(issue, true)));
   if (issues.length > 2) alerts.append(button('Review all ' + issues.length + ' channel problems', () => manageChannels()));
-  get('settings').hidden = !owner && !(local && state.user.canManageLogin);
-  get('settings').textContent = owner ? 'Settings' : 'Account';
+  get('settings').hidden = !manage && !(local && state.user.canManageLogin);
+  get('settings').textContent = manage ? 'Settings' : 'Account';
   get('system-health').hidden = !owner || state.outstandingAlerts === undefined;
   if (owner) healthCount(state.outstandingAlerts);
   const groups = new Map();
@@ -1207,7 +1213,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
   const destinations = brandFor(idea.brandId).channels.filter(configured);
   if (!destinations.length) {
     context.append(node('p', 'No destinations enabled for this brand yet.', 'empty'));
-    if (workspaceView === localView && state.user.role === 'owner') {
+    if (localPermission('canManageIntegrations')) {
       context.append(button('Choose channels', () => manageChannels('', idea.brandId), 'primary'));
     }
     return;
@@ -1310,13 +1316,13 @@ function openAdaptation(idea, groups, previous) {
     },
     single: () => openIdea(idea.id, false, true),
     workspace: link?.name,
-    chooseChannels: !link ? (brandId, snapshot) => {
+    chooseChannels: !link && localPermission('canManageIntegrations') ? (brandId, snapshot) => {
       if (reading || writing || panel !== current || token == null) return;
       channelComposer = { idea, groups, brandId, snapshot, scroll: get('drawer').scrollTop };
       clearFormGuard();
       manageChannels('', brandId);
     } : null,
-    saveIdea: !link && (!idea.source || idea.articleUrl) ? async edit => {
+    saveIdea: !link && state.user.role === 'owner' && (!idea.source || idea.articleUrl) ? async edit => {
       const result = await api('/ideas/' + idea.id + '/edit', edit);
       if (current === panel && workspaceView === current.workspace && get('drawer').open) {
         applyIdeaChanges(result.ideas);
@@ -1334,7 +1340,7 @@ function openAdaptation(idea, groups, previous) {
     ui: { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity },
   });
   assistantGuard = guard;
-  if (workspaceView === localView && state.user.role === 'owner' &&
+  if (localPermission('canQueue') &&
       attached.some(draft => destinationFor(draft)?.provider === 'buffer')) {
     const review = button('Review & queue', async () => {
       if (writing || reading || panel !== current || workspaceView !== localView) return;
@@ -1441,7 +1447,7 @@ function renderDraftContext(id) {
   if (overLimit) target.append(node('p', direct ? 'Shorten the copy before approval or publishing.' :
     'Shorten the copy before approval or handoff.', 'subtle'));
   if (needsImage) target.append(node('p', 'Add a public HTTPS JPEG image URL before approving this Instagram draft.', 'subtle'));
-  const ownerDirect = direct && state.user.role === 'owner';
+  const ownerDirect = direct && localPermission('canDeliver');
   if (ownerDirect && ['draft', 'review', 'approved', 'scheduled'].includes(draft.status) &&
       !destination.archived && !destination.canPublish) {
     target.append(node('p', 'Direct publishing is unavailable. Check that POSTBOX_ENABLE_PUBLISH=1 and that the connected account has a valid token and verified target.', 'subtle'));
@@ -1467,7 +1473,7 @@ function renderDraftContext(id) {
   if (post) target.append(post);
   if (draft.bufferId) {
     target.append(node('p', (draft.status === 'buffer_queued' ? 'Buffer post ID · ' : 'Buffer draft ID · ') + draft.bufferId, 'subtle'));
-    if (workspaceView === localView && state.user.role === 'owner' && ['buffer_draft', 'buffer_queued'].includes(draft.status)) {
+    if (localPermission('canDeliver') && ['buffer_draft', 'buffer_queued'].includes(draft.status)) {
       const result = node('p', '', 'subtle');
       result.setAttribute('role', 'status');
       const check = button('Check Buffer status', async () => {
@@ -1931,7 +1937,7 @@ function accountWarnings(brands, account) {
 }
 
 function manageChannels(message = '', brandId = channelComposer?.brandId, firstAccount, background = false) {
-  if (workspaceView !== localView || state?.user.role !== 'owner') return;
+  if (!localPermission('canManageIntegrations')) return;
   if (!showPanel('channels', null, 'Channels')) return;
   const context = get('drawer-object');
   const actions = node('div', null, 'actions');
@@ -2338,44 +2344,36 @@ async function openLogin() {
   finish();
 }
 
-async function openTeam() {
-  if (!showPanel('settings', null, 'Team')) return;
+async function openTeam(message = '') {
+  if (!localPermission('canManageTeams') || !showPanel('settings', null, 'Team')) return;
   const current = panel;
-  const context = get('drawer-object');
-  context.append(button('← Settings', () => openSettings(), 'catalog-back'));
   let team;
   try { team = await localApi('/team'); }
   catch (error) { if (panel === current) drawerError(error.message); return; }
   if (panel !== current || !get('drawer').open) return;
-  const invite = button('Invite editor', openInvite, 'primary');
-  invite.disabled = !state.brands.length;
-  context.append(node('p', 'Editors can create and revise drafts for selected brands. Only you can approve, schedule and publish.'),
-    invite);
-  if (!state.brands.length) context.append(node('p', 'Add a brand before inviting an editor.', 'subtle'));
-  for (const member of team.members) {
-    const row = node('article', null, 'account-card');
-    const status = !member.expiresAt ? 'Active' : member.expiresAt <= Date.now() ? 'Expired' : 'Invited';
-    row.append(node('strong', member.email), node('span', status + ' · ' + member.brandIds.map(id => brandFor(id).name).join(', ')),
-      node('small', 'Activity name · ' + member.name, 'subtle'),
-      button('Revoke access', () => {
-        if (window.confirm('End access for ' + member.email + '? Existing drafts stay in Postbox.')) {
-          write('/team', { action: 'revoke', name: member.name }, () => openTeam());
-        }
-      }, 'catalog-back'));
-    context.append(row);
-  }
+  showTeam({ ...team, message, brands: state.brands, owner: state.user.role === 'owner',
+    context: get('drawer-object'), node, button, field, textField, options, makeForm,
+    show: title => showPanel('settings', null, title), error: drawerError,
+    save: (body, then) => write('/team', body, then), done: openTeam,
+    back: () => openSettings(), invite: openInvite });
 }
 
-function openInvite() {
+function openInvite(teams) {
   if (!showPanel('settings', null, 'Invite editor')) return;
   const context = get('drawer-object');
-  context.append(button('← Team', () => openTeam(), 'catalog-back'),
-    node('p', 'Create a private link for one editor. It works once and expires in 24 hours.', 'subtle'));
-  const { form, finish } = makeForm('Create invitation', () => {
+  context.append(button('← Team', () => openTeam(), 'catalog-back'));
+  const { form, finish, save } = makeForm('Create invitation', () => {
     const brands = [...group.querySelectorAll('input:checked')].map(input => input.value);
-    if (!brands.length) return drawerError('Choose at least one brand.');
+    const team = teams.find(t => t.id === choice.value);
+    if (!team && !brands.length) return drawerError('Choose at least one brand.');
+    if (!team && sso.checked) return drawerError('Choose a team for Authentik sign-in.');
     const address = email.value.trim();
-    write('/team', { action: 'invite', email: address, brandIds: brands, sendEmail: send.checked }, result => {
+    if (team?.role === 'administrator' &&
+        !window.confirm('Allow ' + address + ' to publish for all brands and manage members and integrations?')) return;
+    const access = team ? { teamId: team.id } : { brandIds: brands };
+    const login = sso.checked ? { sso: true, subject: subject.value.trim() || undefined } : { sendEmail: send.checked };
+    write('/team', { action: 'invite', email: address, ...access, ...login }, result => {
+      if (result.sso) return openTeam(address + ' can now sign in with Authentik. No invitation email was sent.');
       showPanel('settings', null, 'Invitation ready');
       const url = location.origin + '/#invite=' + result.code;
       const link = node('input');
@@ -2411,36 +2409,52 @@ function openInvite() {
   });
   const email = textField(form, 'invite-email', 'Editor email', 254);
   email.type = 'email';
-  const group = node('fieldset', null, 'account-card');
-  group.append(node('legend', 'Brand access'));
-  for (const brand of state.brands) {
-    const label = node('label', null, 'check-row');
-    const input = node('input');
-    input.type = 'checkbox';
-    input.value = brand.id;
-    label.append(input, brand.name);
-    group.append(label);
-  }
-  form.append(group);
+  const choice = field(form, 'invite-team', 'Team', node('select'));
+  options(choice, [...teams.map(t => [t.id, t.name]), ['', 'Individual brand access · Editor']],
+    teams.find(t => t.role === 'writer')?.id ?? '');
+  const summary = node('p', '', 'subtle');
+  form.append(summary);
+  const group = brandChoices(form, state.brands);
+  const sso = node('input');
+  sso.id = 'invite-sso';
+  sso.type = 'checkbox';
+  const ssoLabel = node('label', null, 'check-row');
+  ssoLabel.append(sso, 'Sign in with Authentik');
+  const subject = textField(form, 'invite-subject', 'Authentik subject (sub)', 255, { required: false });
+  form.insertBefore(ssoLabel, subject.labels[0]);
+  const method = node('p', '', 'subtle');
+  form.append(method);
   const send = node('input');
   send.type = 'checkbox';
   send.id = 'invite-send-email';
-  if (features.smtp) {
-    const label = node('label', null, 'check-row');
-    label.append(send, 'Email the invitation link');
-    form.append(label);
-  } else {
-    form.append(node('p', 'Next, copy the link or open a draft in your email app.', 'subtle'));
-  }
-  finish();
-  send.onchange = () => {
-    form.querySelector('.primary').textContent = send.checked ? 'Send invitation' : 'Create invitation';
+  const label = node('label', null, 'check-row');
+  label.append(send, 'Email the invitation link');
+  form.append(label);
+  const update = () => {
+    const team = teams.find(t => t.id === choice.value);
+    group.hidden = !!team;
+    summary.textContent = team ? team.role + ' · ' + team.brandIds.map(id => brandFor(id).name).join(', ')
+      : 'Editors can edit other people’s drafts on these brands. Choose a Writer team to limit access to their own drafts.';
+    ssoLabel.hidden = !features.oidc || !team;
+    if (ssoLabel.hidden) sso.checked = false;
+    subject.labels[0].hidden = subject.hidden = subject.disabled = !sso.checked;
+    label.hidden = !features.smtp || sso.checked;
+    method.textContent = sso.checked
+      ? 'Use the immutable user ID configured as the OIDC subject. Required when Authentik does not verify email. No email will be sent.'
+      : 'The private invitation link works once and expires in 24 hours.';
+    save.textContent = sso.checked ? 'Grant SSO access' : send.checked ? 'Send invitation' : 'Create invitation';
   };
+  sso.onchange = choice.onchange = send.onchange = update;
+  update();
+  finish();
 }
 
 function openSettings(message = '') {
-  if (workspaceView === localView && state?.user.role === 'editor' && state.user.canManageLogin) return openLogin();
-  if (workspaceView !== localView || state?.user.role !== 'owner') return;
+  if (!localPermission('canManageIntegrations')) {
+    if (workspaceView === localView && state?.user.canManageLogin) return openLogin();
+    return;
+  }
+  const owner = state.user.role === 'owner';
   if (!showPanel('settings', null, 'Settings')) return;
   const context = get('drawer-object');
   const controls = node('div', null, 'actions');
@@ -2448,7 +2462,7 @@ function openSettings(message = '') {
     const addBrand = button('Add brand', () => openBrandForm(), 'primary');
     addBrand.id = 'add-brand';
     controls.append(addBrand, button('Mentions', () => openMentions()));
-    if (state.user.canManageLogin) controls.append(button('AI & API access', () => {
+    if (owner && state.user.canManageLogin) controls.append(button('AI & API access', () => {
       if (!showPanel('settings', null, 'AI & API access')) return;
       assistantGuard = mountKeys({ root: get('drawer-object'), node, button, brands: state.brands,
         links: state.workspaces ?? [], api: localApi, back: () => openSettings(), error: drawerError, changed: updateGuard });
@@ -2458,8 +2472,9 @@ function openSettings(message = '') {
   const federation = button('Connected Postbox instances', openFederation);
   federation.id = 'federation';
   if (state.inference) controls.append(button('Writing & images', () => openWriting()));
-  if (state.user.canManageLogin) controls.append(button('Email & password', openLogin), securityButton(), button('Team', () => openTeam()));
-  controls.append(federation);
+  if (state.user.canManageLogin) controls.append(button('Email & password', openLogin), securityButton());
+  if (localPermission('canManageTeams')) controls.append(button('Team', () => openTeam()));
+  if (owner) controls.append(federation);
   if (state.outstandingAlerts !== undefined) controls.append(button('PostHog', () => openPostHog()));
   context.append(controls);
   if (message) {
@@ -2490,7 +2505,7 @@ function openSettings(message = '') {
 }
 
 function openMentions(previous, message) {
-  if (workspaceView !== localView || state.user.role !== 'owner' || !state.settingsEnabled ||
+  if (!localPermission('canManageIntegrations') || !state.settingsEnabled ||
       !showPanel('mentions', null, 'Mentions')) return;
   const context = get('drawer-object');
   context.append(button('← Settings', () => openSettings(), 'catalog-back'),
@@ -2798,6 +2813,7 @@ function loginMode(next, email = '', preferEmail = false) {
   get('email-form').hidden = mode === 'token' || mode === 'passkey';
   get('use-code').hidden = true;
   const signingIn = mode === 'passkey' || mode === 'email';
+  get('use-sso').hidden = !features.oidc || !signingIn;
   get('remember-choice').hidden = !signingIn || !features.rememberDays;
   get('remember-label').textContent = 'Keep me signed in for ' + features.rememberDays + (features.rememberDays === 1 ? ' day' : ' days');
   if (!signingIn) get('remember-device').checked = false;
@@ -2936,6 +2952,13 @@ async function signIn(value, onboarding = false) {
   }
 }
 
+get('use-sso').onclick = () => {
+  const target = new URL('/api/v1/auth/oidc/login', location.origin);
+  const article = new URLSearchParams(location.search).get('emdash');
+  if (article && /^[a-zA-Z0-9_-]{1,128}$/.test(article)) target.searchParams.set('emdash', article);
+  location.assign(target.href);
+};
+
 get('signin-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const input = get('token');
@@ -2969,6 +2992,20 @@ async function checkSetup() {
         const password = get('password').value;
         loginMode(email || password ? 'email' : defaultLogin(), email);
         get('password').value = password;
+      }
+      if (features.oidc && ['#sso', '#sso-error'].includes(location.hash)) {
+        const returning = location.hash === '#sso';
+        history.replaceState(null, '', location.pathname + location.search);
+        get('signin').inert = true;
+        try {
+          if (returning) {
+            rememberSession(await localApi('/auth/oidc/finish', {}));
+            return await signIn(token);
+          }
+        } catch { /* Leave the user on the login screen without disclosing account details. */ }
+        finally { get('signin').inert = false; }
+        get('signin-error').textContent = 'Authentik sign-in did not finish. Try again or ask your administrator to check your team access.';
+        return;
       }
       let sessionId;
       try { sessionId = sessionStorage.getItem('postbox-session') || localStorage.getItem(savedDevice); }
