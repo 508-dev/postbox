@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { loginSecurity, protectedLogin, consumeFactor, smtpMailer } from './login-security.mjs';
 import { passwordProblem } from './public/password.js';
 import { validEmail } from './config.mjs';
+import { createOidc } from './oidc.mjs';
 
 const derive = promisify(scrypt);
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -14,7 +15,7 @@ const lifetime = 12 * 60 * minute;
 const cookieName = request => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(request.headers.host ?? '')
   ? 'postbox-local' : '__Host-postbox';
 
-export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), now = Date.now }) {
+export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), now = Date.now, oidcFetch }) {
   const sessions = new Map();
   const day = 24 * 60 * minute;
   const setting = process.env.POSTBOX_REMEMBER_DAYS ?? '30';
@@ -120,7 +121,8 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
     const at = now();
     const enroll = !!config.requireMfa && !protectedLogin(user.login);
     const days = remember === true && !enroll ? rememberDays : 0;
-    const entry = { user, until: at + (days ? days * day : lifetime), created: days ? at : undefined };
+    const duration = user.login.oidc ? 60 * minute : lifetime;
+    const entry = { user, until: at + (days ? days * day : duration), created: days ? at : undefined };
     const key = hash(id + ':' + proof);
     for (const [digest, item] of sessions) if (item.until <= at) sessions.delete(digest);
     const existing = [...sessions].filter(([, item]) => item.user === user);
@@ -176,7 +178,10 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
   }
 
   const list = () => ({ members: config.users.filter(user => user.role === 'editor' && user.login)
-    .map(({ name, brandIds, login }) => ({ name, brandIds, email: login.email, expiresAt: login.expiresAt })) });
+    .map(({ name, brandIds, teamId, login }) => ({ name, brandIds, teamId, email: login.email,
+      expiresAt: login.expiresAt, ...(login.oidc && { sso: true }) })) });
+
+  const oidc = createOidc({ config, issue, replace, now, denied, limited, request: oidcFetch });
 
   async function team(body, request) {
     if (!body) return list();
@@ -194,6 +199,23 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
     if (!Array.isArray(brands) || !brands.length || new Set(brands).size !== brands.length ||
         !brands.every(id => config.brands.some(brand => brand.id === id))) invalid('Choose at least one valid brand.');
     if (body.sendEmail !== undefined && typeof body.sendEmail !== 'boolean') invalid('Choose how to share the invitation.');
+    if (body.sso !== undefined && typeof body.sso !== 'boolean') invalid('Choose a sign-in method.');
+    if (body.subject !== undefined && (!body.sso || typeof body.subject !== 'string' ||
+      !body.subject.trim() || body.subject !== body.subject.trim() || body.subject.length > 255)) {
+      invalid('Enter the exact subject from the identity provider.');
+    }
+    // A distinct audit name survives email reuse. No usable permanent API token is issued.
+    const member = { name: 'editor-' + randomBytes(8).toString('hex'), role: 'editor',
+      brandIds: brands, teamId: body.teamId, tokenHash: hash(secret()) };
+    if (body.sso) {
+      if (!body.teamId) invalid('Choose a team for SSO sign-in.');
+      if (!oidc?.allows(email) || body.sendEmail) invalid('Check the SSO domain and sign-in policy. SSO access does not use email invitations.');
+      const binding = body.subject ? { issuer: oidc.issuer, subject: body.subject } : {};
+      if (body.subject && config.users.some(u => u.login?.oidc?.issuer === binding.issuer &&
+        u.login.oidc.subject === binding.subject)) invalid('This SSO identity is already in use.');
+      admin.saveUsers([...config.users, { ...member, login: { email, oidc: binding } }]);
+      return { sso: true };
+    }
     let origin;
     if (body.sendEmail) {
       if (!mailer) invalid('Email delivery is unavailable. Create a link to share privately.');
@@ -208,9 +230,7 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
     }
     const code = secret();
     const expiresAt = now() + 24 * 60 * minute;
-    // A distinct audit name survives email reuse. No usable permanent API token is issued.
-    const name = 'editor-' + randomBytes(8).toString('hex');
-    admin.saveUsers([...config.users, { name, role: 'editor', brandIds: brands, tokenHash: hash(secret()),
+    admin.saveUsers([...config.users, { ...member,
       login: { email, inviteHash: hash(code), expiresAt } }]);
     const result = { code, expiresAt };
     if (body.sendEmail) {
@@ -239,7 +259,7 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
 
   async function account(request, response, body, identity) {
     const user = config.users.find(candidate => candidate.tokenHash === identity.tokenHash);
-    if (!user || (user.role !== 'owner' && !(user.role === 'editor' && user.login))) denied();
+    if (!user || user.login?.oidc || (user.role !== 'owner' && !(user.role === 'editor' && user.login))) denied();
     if (!body) return { email: user.login?.email, owner: user.role === 'owner' };
     const email = user.role === 'owner' ? normalize(body.email) : user.login.email;
     if (request.headers.authorization) {
@@ -289,5 +309,6 @@ export function createLogins({ config, admin, HttpError, mailer = smtpMailer(), 
     return { ok: true };
   }
 
-  return { account, team, publicAction, session, manage: security.manage, rememberDays, smtp: !!mailer };
+  return { account, team, publicAction, session, manage: security.manage, rememberDays, smtp: !!mailer,
+    revoke, get oidc() { return config.requireMfa ? undefined : oidc; } };
 }

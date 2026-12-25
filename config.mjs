@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { validateTeams } from './teams.mjs';
 
 export const demoBrands = [
   { id: 'tide', name: 'Tide Atlas', timezone: 'America/Los_Angeles' },
@@ -15,6 +16,34 @@ export function provision(config, name, role, brandIds) {
   config.users.push({ name, role, brandIds, tokenHash });
   validate(config);
   return token;
+}
+
+// The offline command grants a single brand's Writer role. It cannot change
+// an existing account, expand a team, or provision an API credential.
+export function ssoWriter(config, { brandId, email, subject, teamName }) {
+  const { POSTBOX_OIDC_ISSUER: issuer, POSTBOX_OIDC_DOMAIN: domain } = process.env;
+  if (config.requireMfa || !issuer || !domain || !validEmail(email) || !email.endsWith('@' + domain) ||
+      !subject.trim() || subject !== subject.trim() || teamName !== teamName.trim()) {
+    throw new Error('Check the local MFA policy, SSO issuer, email domain, team name and exact subject.');
+  }
+  const teams = config.teams ?? [];
+  const existing = teams.find(t => t.name === teamName);
+  if (existing && (existing.role !== 'writer' || existing.brandIds.length !== 1 || existing.brandIds[0] !== brandId)) {
+    throw new Error('The named team has a different role or brand scope.');
+  }
+  const account = config.users.find(user => user.login?.email === email);
+  if (account) {
+    if (existing && account.teamId === existing.id && account.login.oidc?.issuer === issuer &&
+        account.login.oidc.subject === subject) return config;
+    throw new Error('The email already has a different membership or sign-in method.');
+  }
+  const team = existing ?? { id: randomUUID(), name: teamName, role: 'writer', brandIds: [brandId] };
+  const user = { name: 'editor-' + randomBytes(8).toString('hex'), role: 'editor',
+    brandIds: [brandId], teamId: team.id, tokenHash: randomBytes(32).toString('hex'),
+    login: { email, oidc: { issuer, subject } } };
+  const next = { ...config, teams: existing ? teams : [...teams, team], users: [...config.users, user] };
+  validate(next);
+  return next;
 }
 
 const label = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 80 && !value.includes('\0');
@@ -73,6 +102,7 @@ export function validate(config) {
     'Configure exactly one owner');
   const names = new Set();
   const emails = new Set();
+  const identities = new Set();
   const hashes = new Set();
   for (const user of config.users) {
     check(slug(user.name) && !names.has(user.name), 'Use a unique lowercase user slug');
@@ -86,9 +116,26 @@ export function validate(config) {
       check(['editor', 'owner'].includes(user.role) && validEmail(login?.email) && !emails.has(login.email),
         'Invalid or duplicate sign-in email');
       const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-      check(login.inviteHash !== undefined
-        ? user.role === 'editor' && digest(login.inviteHash) && Number.isSafeInteger(login.expiresAt) && !login.digest
-        : digest(login.digest) && digest(login.salt), 'Invalid sign-in credentials');
+      if (login.oidc !== undefined) {
+        const binding = login.oidc;
+        check(user.role === 'editor' && !!user.teamId && binding && typeof binding === 'object' && !Array.isArray(binding)
+          && Object.entries(login).every(([key, value]) => value === undefined || ['email', 'oidc'].includes(key)),
+          'Invalid SSO login');
+        // Empty until this preassigned user first returns from the provider.
+        if (Object.keys(binding).length) {
+          const { issuer, subject } = binding;
+          const url = typeof issuer === 'string' && URL.parse(issuer);
+          const id = JSON.stringify([issuer, subject]);
+          check(url?.protocol === 'https:' && url.href === issuer && !url.username && !url.password && !url.search && !url.hash
+            && typeof subject === 'string' && subject.length > 0 && subject.length <= 255
+            && !identities.has(id), 'Invalid or duplicate SSO identity');
+          identities.add(id);
+        }
+      } else {
+        check(login.inviteHash !== undefined
+          ? user.role === 'editor' && digest(login.inviteHash) && Number.isSafeInteger(login.expiresAt) && !login.digest
+          : digest(login.digest) && digest(login.salt), 'Invalid sign-in credentials');
+      }
       check(login.verified === undefined || typeof login.verified === 'boolean', 'Invalid email verification');
       check(login.totp === undefined || (typeof login.totp === 'string' && /^[A-Z2-7]{32}$/.test(login.totp)
         && Number.isSafeInteger(login.lastStep)), 'Invalid authenticator');
@@ -107,4 +154,5 @@ export function validate(config) {
     names.add(user.name);
     hashes.add(user.tokenHash);
   }
+  validateTeams(config);
 }
