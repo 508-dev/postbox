@@ -1369,6 +1369,60 @@ test('brand picker, backdrop and guided Buffer connection keep the chosen brand'
   assert.match(await page.innerText('#draft-channel'), /Bluesky/);
 });
 
+test('team owner assigns an SSO writer and later promotes the same member', async t => {
+  const settings = { POSTBOX_OIDC_ISSUER: 'https://identity.example.test/application/o/postbox/',
+    POSTBOX_PUBLIC_ORIGIN: 'https://postbox.example.test', POSTBOX_OIDC_CLIENT_ID: 'test-client',
+    POSTBOX_OIDC_CLIENT_SECRET: crypto.randomUUID(), POSTBOX_OIDC_DOMAIN: 'example.test',
+    POSTBOX_OIDC_GROUP: 'Postbox' };
+  for (const [key, value] of Object.entries(settings)) {
+    const before = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before; });
+  }
+  const { page, capture } = await desk(t);
+  const click = name => page.getByRole('button', { name, exact: true }).click();
+  await page.click('#settings');
+  await click('Team');
+  for (const [role, name] of [['writer', 'Writers'], ['reviewer', 'Review desk']]) {
+    await click('New team');
+    await page.fill('#team-name', name);
+    await page.selectOption('#team-role', role);
+    await page.check('#drawer-form input[value="tide"]');
+    await click('Create team');
+    await page.getByText(name + ' created.', { exact: true }).waitFor();
+  }
+  await click('Invite editor');
+  await page.fill('#invite-email', 'alex@example.test');
+  await page.check('#invite-sso');
+  await page.fill('#invite-subject', 'example-subject');
+  await click('Grant SSO access');
+  await page.getByText('alex@example.test', { exact: true }).waitFor();
+  assert.match(await page.innerText('.team-member'), /SSO · Writers/);
+  await capture('team-writers');
+  await click('Change team');
+  await page.selectOption('#access-team', { label: 'Review desk' });
+  await click('Save access');
+  await page.getByText('alex@example.test moved to Review desk.').waitFor();
+  assert.match(await page.innerText('.team-member'), /SSO · Review desk/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('#drawer').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture('team-move');
+  await page.click('#close-drawer');
+  await Promise.all([page.waitForResponse('**/auth/logout'), page.click('#sign-out')]);
+  const base = new URL(page.url()).origin;
+  await page.goto(base + '/?emdash=example-article#sso-error');
+  await page.waitForSelector('#use-sso');
+  await page.getByText(/Authentik sign-in did not finish/).waitFor();
+  assert.equal(new URL(page.url()).hash, '');
+  await page.reload();
+  await page.waitForSelector('#use-sso');
+  await capture('authentik-login');
+  await page.route('**/auth/oidc/login*', route => route.fulfill({ status: 200, body: 'Test provider' }));
+  const login = page.waitForRequest('**/auth/oidc/login*');
+  await click('Sign in with Authentik');
+  assert.equal(new URL((await login).url()).search, '?emdash=example-article');
+});
+
 test('email sign-in and invited editors share only chosen brands', async t => {
   const { page, capture } = await desk(t);
   const click = name => page.getByRole('button', { name, exact: true }).click();
@@ -2559,7 +2613,7 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   assert.equal(sent.length, 4);
 });
 
-test('EmDash link opens an editable idea and the owner can hold or cancel release by channel', async t => {
+async function articleDesk(t) {
   const origin = 'https://blog.example.test';
   const settings = { POSTBOX_EMDASH_ORIGIN: origin, POSTBOX_BRIEF_TOKEN: crypto.randomUUID(),
     POSTBOX_EMDASH_BRAND_ID: 'tide', POSTBOX_ENABLE_BUFFER_QUEUE: '1' };
@@ -2568,7 +2622,7 @@ test('EmDash link opens an editable idea and the owner can hold or cancel releas
     process.env[name] = value;
     t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });
   }
-  const brief = { title: 'Crossing at sunrise', summary: 'Meet at the pier.', id: 'ferry', url: origin + '/posts/ferry', live: false };
+  const brief = { title: 'Crossing at sunrise', summary: 'Meet at the pier.', id: 'ferry', authorEmail: 'writer@example.test', url: origin + '/posts/ferry', live: false };
   const { page, capture } = await desk(t, {
     emdashRequest: async () => Response.json(brief),
     discover: async () => ['linkedin', 'bluesky'].map(network => ({ network, id: network, name: 'Tide Atlas' })),
@@ -2577,7 +2631,8 @@ test('EmDash link opens an editable idea and the owner can hold or cancel releas
   const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
   async function post(route, data) {
     const response = await page.request.post(new URL('/api/v1/' + route, page.url()).href, { headers, data });
-    assert.ok(response.ok(), await response.text());
+    assert.ok(response.ok());
+    return response.json();
   }
   await post('accounts', { id: 'coast', name: 'Coast', provider: 'buffer', plan: 'paid', remoteId: 'studio' });
   await post('accounts/coast/token', { token: crypto.randomUUID() });
@@ -2585,6 +2640,42 @@ test('EmDash link opens an editable idea and the owner can hold or cancel releas
   for (const network of ['linkedin', 'bluesky']) {
     await post('channels', { brandId: 'tide', network, accountId: 'coast', targetId: network, name: 'Tide ' + network });
   }
+  return { page, capture, post, brief };
+}
+
+test('a team writer can submit their EmDash copy without seeing other drafts or approving it', async t => {
+  const { page, capture, post, brief } = await articleDesk(t);
+  const { team } = await post('team', { action: 'saveTeam', name: 'Writers', role: 'writer', brandIds: ['tide'] });
+  const { code } = await post('team', { action: 'invite', teamId: team.id, email: brief.authorEmail });
+  const base = new URL(page.url()).origin;
+  await Promise.all([page.waitForResponse('**/auth/logout'), page.click('#sign-out')]);
+  await page.goto(base + '/#invite=' + code);
+  await page.waitForSelector('#join-guide');
+  await page.fill('#email', brief.authorEmail);
+  await page.fill('#password', ownerPassword);
+  await page.fill('#password-confirm', ownerPassword);
+  await page.click('#email-form button');
+  await page.waitForSelector('#sign-out:visible');
+  assert.equal(await page.locator('#queue .card').count(), 0);
+  assert.ok(await page.isHidden('#manage-channels'));
+  await page.goto(base + '/?emdash=ferry');
+  assert.match(await page.inputValue('#main-post'), /Meet at the pier/);
+  await page.fill('#main-post', 'Meet at dawn. ' + brief.url);
+  await page.click('#save-variants');
+  const draft = page.locator('#queue .card:has-text("Meet at dawn")').first();
+  await draft.waitFor();
+  assert.ok(await page.isHidden('#review-buffer'));
+  await draft.click();
+  await page.getByRole('button', { name: 'Submit for review', exact: true }).click();
+  await page.click('#drawer-form button.primary');
+  await page.locator('#drawer').getByText('In review', { exact: true }).waitFor();
+  await page.click('.history summary');
+  assert.ok(await page.getByRole('button', { name: 'Approve', exact: true }).isHidden());
+  await capture('writer-review');
+});
+
+test('EmDash link opens an editable idea and the owner can hold or cancel release by channel', async t => {
+  const { page, capture, brief } = await articleDesk(t);
   const link = new URL('/?emdash=ferry', page.url()).href;
   await page.goto(link);
   assert.match(await page.inputValue('#main-post'), /Meet at the pier/);

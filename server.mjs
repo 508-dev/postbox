@@ -17,6 +17,7 @@ import { createInference } from './inference.mjs';
 import { createOperations } from './operations.mjs';
 import { createWritingAccess } from './ai-access.mjs';
 import { createWorkspaces } from './workspaces.mjs';
+import { createTeams, canManage, canReview, canDeliver } from './teams.mjs';
 import { createEmDash } from './emdash.mjs';
 
 const active = new Set(['draft', 'review', 'approved', 'scheduled']);
@@ -26,6 +27,7 @@ const staticFiles = new Map([
   ['/ai-settings.js', ['ai-settings.js', 'text/javascript; charset=utf-8']],
   ['/health.js', ['health.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/team.js', ['team.js', 'text/javascript; charset=utf-8']],
   ['/social-copy.js', ['social-copy.js', 'text/javascript; charset=utf-8']],
   ['/page-mentions.js', ['page-mentions.js', 'text/javascript; charset=utf-8']],
   ['/buffer-queue.js', ['buffer-queue.js', 'text/javascript; charset=utf-8']],
@@ -105,7 +107,11 @@ function expired(row, now) {
   return row.expiresAt !== null && row.expiresAt <= now;
 }
 
-const mayBatch = user => user.role === 'owner' ||
+// Only local logins have a durable ownership identity. Display names from
+// external workspaces must never make their drafts visible to a local writer.
+const creator = user => user.login && !user.delegated ? user.name : null;
+
+const mayBatch = user => user.role === 'owner' || !!user.teamRole ||
   (user.delegated && user.role === 'delegate' && user.permissions.includes('draft'));
 
 const delegatedActionPermissions = new Map([
@@ -115,8 +121,17 @@ const delegatedActionPermissions = new Map([
 ]);
 
 function actions(row, user, channel, now) {
-  if (row.status === 'waiting_live') return user.role === 'owner' && !user.delegated ? ['cancel_release', 'edit', 'archive'] : [];
-  if (row.status === 'queue_uncertain') return user.role === 'owner' && !user.delegated ? ['resolve'] : [];
+  if (row.status === 'waiting_live') return canDeliver(user) ? ['cancel_release', 'edit', 'archive'] : [];
+  if (row.status === 'queue_uncertain') return canDeliver(user) ? ['resolve'] : [];
+  if (user.teamRole) {
+    const allowed = workflowActions(row, 'owner', channel, now);
+    if (canDeliver(user)) return allowed;
+    return allowed.filter(action => {
+      if (action === 'edit') return ['draft', 'review'].includes(row.status);
+      if (action === 'submit') return true;
+      return canReview(user) && ['approve', 'request_changes', 'schedule'].includes(action);
+    });
+  }
   if (!user.delegated) return workflowActions(row, user.role, channel, now);
   if (user.role === 'agent') return [];
 
@@ -175,14 +190,15 @@ function localDate(brand, instant) {
 }
 
 function viewIdea(row, now) {
-  const { articleUrl, articleState, ...idea } = row;
+  const { articleUrl, articleState, createdBy, ...idea } = row;
   return { ...idea, ...(articleUrl && { articleUrl, articleState }), expired: expired(row, now) };
 }
 
 export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest,
-  monitoring, reporter, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
+  monitoring, reporter, oidcFetch, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
-  const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, now: authClock ?? (() => clock().getTime()) });
+  const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, oidcFetch, now: authClock ?? (() => clock().getTime()) });
+  const team = logins && createTeams({ config, admin, logins, HttpError });
   const workspaces = admin && dataDir && createWorkspaces({ dir: dataDir, config, clock, HttpError,
     request: workspaceRequest });
   const db = await openDatabase({ dbPath, databaseUrl, onDisconnect, requireExisting, instanceId: config.instanceId });
@@ -191,7 +207,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   const log = (id, action, actor, at) => sql(
     'INSERT INTO activity (draftId, action, actor, at) VALUES (?, ?, ?, ?)',
   ).run(id, action, actor, at);
-  const emdash = createEmDash({ db, now, log, HttpError, request: emdashRequest });
+  const emdash = createEmDash({ db, now, log, HttpError, request: emdashRequest,
+    authorFor: email => config.users.find(u => u.login?.email === email)?.name ?? null });
 
   let catalog, library;
   try {
@@ -269,8 +286,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   async function viewDraft(row, user, at, channels) {
     channels ??= await catalog.channels(row.brandId);
     const channel = channels.find(channel => channel.id === row.channel);
-    const { expiresAt, pageTags, ...draft } = row;
-    if (pageTags && user.role === 'owner' && library) {
+    const { expiresAt, pageTags, createdBy, ...draft } = row;
+    if (pageTags && canDeliver(user) && library) {
       const pages = library.pages(channel?.network);
       const savedTags = JSON.parse(pageTags);
       const matches = savedTags.filter(choice =>
@@ -290,13 +307,17 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   }
 
   async function snapshot(user, summary) {
+    user.assertActive?.();
     const at = now();
     const brandIds = user.brands.map(brand => brand.id);
     const placeholders = brandIds.map(() => '?').join(',') || 'NULL';
     const channelsByBrand = new Map();
-    for (const id of brandIds) channelsByBrand.set(id, await catalog.channels(id, user.role === 'owner'));
-    const rows = await sql(`${joinedDrafts} WHERE i.brandId IN (${placeholders})
-      ORDER BY d.updatedAt DESC, d.rowid DESC`).all(...brandIds);
+    for (const id of brandIds) channelsByBrand.set(id, await catalog.channels(id, canManage(user)));
+    const writer = user.teamRole === 'writer';
+    const draftScope = writer ? 'AND d.createdBy = ? AND i.createdBy = ?' : '';
+    const params = writer ? [...brandIds, user.name, user.name] : brandIds;
+    const rows = await sql(`${joinedDrafts} WHERE i.brandId IN (${placeholders}) ${draftScope}
+      ORDER BY d.updatedAt DESC, d.rowid DESC`).all(...params);
     const drafts = await Promise.all(rows.map(row => viewDraft(row, user, at, channelsByBrand.get(row.brandId))));
     const gaps = [];
     const counts = user.brands.map(brand => {
@@ -322,18 +343,18 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const base = { instanceId: config.instanceId, now: at };
     if (summary) return { ...base, brands: counts };
 
-    const ideaRows = await sql(`SELECT * FROM ideas WHERE brandId IN (${placeholders})
-      ORDER BY createdAt DESC, rowid DESC`).all(...brandIds);
+    const ideaRows = await sql(`SELECT * FROM ideas WHERE brandId IN (${placeholders}) ${writer ? 'AND createdBy = ?' : ''}
+      ORDER BY createdAt DESC, rowid DESC`).all(...(writer ? [...brandIds, user.name] : brandIds));
     const ideas = ideaRows.map(row => viewIdea(row, at));
     const activity = await sql(`
       WITH ranked AS (
         SELECT a.*, ROW_NUMBER() OVER (PARTITION BY i.brandId ORDER BY a.id DESC) AS rank
         FROM activity a
         JOIN drafts d ON d.id = a.draftId JOIN ideas i ON i.id = d.ideaId
-        WHERE i.brandId IN (${placeholders})
+        WHERE i.brandId IN (${placeholders}) ${draftScope}
       )
       SELECT draftId, action, actor, at FROM ranked WHERE rank <= 50 ORDER BY id DESC
-    `).all(...brandIds);
+    `).all(...params);
     const brands = user.brands.map(({ id, name, timezone, overview }) => {
       const channels = channelsByBrand.get(id);
       return {
@@ -341,14 +362,20 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         bufferChannels: channels.filter(channel => channel.canBuffer && !channel.archived).map(channel => channel.id),
       };
     });
-    const accounts = user.role === 'owner' ? {
+    const accounts = canDeliver(user) ? {
       bufferQueueEnabled: process.env.POSTBOX_ENABLE_BUFFER_QUEUE === '1',
-      mentionHandles: config.mentionHandles ?? [],
-      ...(operations ? { outstandingAlerts: operations.outstanding() } : {}),
-      accounts: await catalog.accounts(), settingsEnabled: !!admin, inference: inference?.info(),
+      ...(canManage(user) && { accounts: await catalog.accounts(), settingsEnabled: !!admin,
+        mentionHandles: config.mentionHandles ?? [] }),
+      ...(user.role === 'owner' && { inference: inference?.info(),
+        ...(operations ? { outstandingAlerts: operations.outstanding() } : {}) }),
     } : {};
     const identity = { name: user.name, role: user.role };
-    if (logins && !user.delegated && (user.role === 'owner' || user.login)) identity.canManageLogin = true;
+    if (user.role === 'owner' || user.teamRole) Object.assign(identity, {
+      teamRole: user.teamRole, teamName: user.teamName, canBatch: mayBatch(user),
+      canManageTeams: canManage(user), canManageIntegrations: canManage(user),
+      canReview: canReview(user), canDeliver: canDeliver(user), canQueue: canDeliver(user),
+    });
+    if (logins && !user.delegated && !user.login?.oidc && (user.role === 'owner' || user.login)) identity.canManageLogin = true;
     if (identity.canManageLogin && user.login?.digest) identity.protected = protectedLogin(user.login);
     if (user.role === 'delegate') {
       identity.permissions = user.permissions;
@@ -384,6 +411,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const title = string(body.title, 'title', 160);
     const content = body.body == null ? null : string(body.body, 'body', 8000, false);
     const source = body.source == null ? null : string(body.source, 'source', 160);
+    if (source !== null && user.teamRole === 'writer') invalid('Create a manual idea or import an EmDash article.');
     if (source === emdash?.source) invalid('Use the EmDash import for a linked article.');
     const externalId = body.externalId == null ? null : string(body.externalId, 'externalId', 500);
     if ((source === null) !== (externalId === null)) invalid('Supply source and externalId together.');
@@ -397,13 +425,14 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const mainPost = user.aiPermissions && body.mainPost != null ? string(body.mainPost, 'mainPost', 8000, false) : null;
     const groupId = versions.length > 1 ? randomUUID() : null;
     const ideas = [];
-    const insert = sql(`INSERT INTO ideas (id, brandId, title, body, source, externalId, expiresAt, createdAt, groupId, angle, mainPost)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insert = sql(`INSERT INTO ideas (id, brandId, title, body, source, externalId, expiresAt, createdAt, groupId, angle, mainPost, createdBy)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const { brandId, angle } of versions) {
       const row = { id: randomUUID(), brandId, title, body: content, source, externalId, expiresAt, createdAt: at, groupId, angle, mainPost, brandPost: null, ideaRevision: null };
-      await insert.run(row.id, brandId, title, content, source, externalId, expiresAt, at, groupId, angle, mainPost);
+      await insert.run(row.id, brandId, title, content, source, externalId, expiresAt, at, groupId, angle, mainPost, creator(user));
       ideas.push(viewIdea(row, at));
     }
+    user.assertActive?.();
     return { idea: ideas[0], duplicate: false, ...(shared && { ideas }) };
   }
 
@@ -445,9 +474,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   // Draft selections are suggestions for the handoff screen, never authorization to tag or send.
   function selectedPages(user, channel, text, mentions) {
     if (mentions === undefined) return null;
-    if (user.role !== 'owner' || !library || channel?.provider !== 'buffer' || channel.id === channel.network ||
+    if (!canManage(user) || !library || channel?.provider !== 'buffer' || channel.id === channel.network ||
         !['facebook_page', 'linkedin'].includes(channel.network)) {
-      throw new HttpError(403, 'forbidden', 'Only owners can select Pages on connected Buffer channels.');
+      throw new HttpError(403, 'forbidden', 'Page selection requires administrator access on connected Buffer channels.');
     }
     if (!annotate(text, library.pages(channel.network), mentions, channel.network)) {
       invalid('A selected Page no longer matches this draft. Remove the tag or choose the Page again.');
@@ -465,7 +494,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const rootId = string(body.ideaId, 'ideaId', 100);
     const lookup = sql('SELECT * FROM ideas WHERE id = ?');
     const root = await lookup.get(rootId);
-    if (!root) missing();
+    if (!root || (user.teamRole === 'writer' && root.createdBy !== user.name)) missing();
     brandFor(user, root.brandId);
     const at = now();
     if (expired(root, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
@@ -477,6 +506,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (!versions.has(versionId)) {
         const idea = versionId === rootId ? root : await lookup.get(versionId);
         if (!idea || (versionId !== rootId && (!root.groupId || idea.groupId !== root.groupId))) missing();
+        if (user.teamRole === 'writer' && idea.createdBy !== user.name) missing();
         brandFor(user, idea.brandId);
         if (expired(idea, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
         versions.set(versionId, { channels: await catalog.channels(idea.brandId), used: new Set() });
@@ -490,11 +520,12 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const imageUrl = validateImageUrl(channel, entry.imageUrl);
       const id = randomUUID();
       const tags = selectedPages(user, channel, text, entry.mentions);
-      await sql(`INSERT INTO drafts (id, ideaId, channel, text, imageUrl, pageTags, status, version, updatedAt)
-        VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, ?)`).run(id, versionId, entry.channel, text, imageUrl, tags, at);
+      await sql(`INSERT INTO drafts (id, ideaId, channel, text, imageUrl, pageTags, status, version, updatedAt, createdBy)
+        VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?)`).run(id, versionId, entry.channel, text, imageUrl, tags, at, creator(user));
       await log(id, 'create', user.name, at);
       drafts.push(await viewDraft(await getDraft(id), user, at, channels));
     }
+    user.assertActive?.();
     return batch ? { drafts, ...(ideas && { ideas }) } : { draft: drafts[0] };
   }
 
@@ -528,15 +559,16 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const defer = action === 'queue_live';
     let article;
     if (queue || defer) {
-      if (user.delegated || user.role !== 'owner' || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1') {
+      if (!canDeliver(user) || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1') {
         throw new HttpError(403, 'action_forbidden', 'Public queueing is unavailable for this draft.');
       }
       const idea = await sql('SELECT i.* FROM ideas i JOIN drafts d ON d.ideaId=i.id WHERE d.id=?').get(id);
+      if (idea) brandFor(user, idea.brandId);
       if (idea?.articleUrl) {
         if (!emdash || idea.brandId !== emdash.brandId || idea.source !== emdash.source) {
           throw new HttpError(409, 'blog_unavailable', 'Check the EmDash connection for this brand.');
         }
-        article = await emdash.sync(idea.externalId);
+        article = await emdash.sync(idea.externalId, false, user);
         if (automatic && article.articleState !== 'live') return;
         if (article.id !== idea.id || article.articleUrl !== body.articleUrl ||
             article.articleState !== (defer ? 'draft' : 'live')) {
@@ -548,6 +580,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const row = await getDraft(id);
       if (!row) missing();
       brandFor(user, row.brandId);
+      if (user.teamRole === 'writer' && (row.createdBy !== user.name ||
+          !await sql('SELECT 1 FROM ideas WHERE id=? AND createdBy=?').get(row.ideaId, user.name))) missing();
       const channel = (await catalog.channels(row.brandId)).find(channel => channel.id === row.channel);
       const at = now();
       if (!Number.isSafeInteger(body.version) || body.version < 1) invalid('Invalid version.');
@@ -649,8 +683,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
           const message = { ...destination, text: row.text };
           const hasMentions = (queue || defer) ? body.mentions.length > 0 : Object.hasOwn(body, 'mentions');
           if (hasMentions) {
-            if (user.role !== 'owner' || !library || !['facebook_page', 'linkedin'].includes(destination.network) || !destination.organizationId) {
-              throw new HttpError(403, 'forbidden', 'Only owners can tag Pages on connected Buffer channels.');
+            if (!canDeliver(user) || !library || !['facebook_page', 'linkedin'].includes(destination.network) ||
+                !destination.organizationId || (!canManage(user) && !isDeepStrictEqual(body.mentions, JSON.parse(row.pageTags ?? '[]')))) {
+              throw new HttpError(403, 'forbidden', 'Use the saved Page tags on connected Buffer channels.');
             }
             const tagged = annotate(row.text, library.pages(destination.network), body.mentions, destination.network);
             if (!tagged) invalid('Choose up to ten matching Page tags. Reopen this action if the list changed.');
@@ -666,6 +701,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
           break;
         }
       }
+      user.assertActive?.();
       return save(row, user, at, auditAction);
     });
     if (!delivery) return result;
@@ -745,7 +781,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const match = /^Bearer ([^\s]{1,1024})$/i.exec(request.headers.authorization ?? '');
     const hash = match && createHash('sha256').update(match[1]).digest('hex');
     const user = request.headers.authorization === undefined ? logins?.session(request)
-      : hash && (config.users.find(user => user.tokenHash === hash) ?? workspaces?.authenticate(hash));
+      : hash && (config.users.find(user => !user.login?.oidc && user.tokenHash === hash) ?? workspaces?.authenticate(hash));
     const ownerKey = user?.role === 'owner' && request.headers.authorization !== undefined;
     if (!user || (ownerKey && (!bootstrap || user.login))) {
       throw new HttpError(401, 'unauthorized', 'Sign in with email or use a valid scoped access token.');
@@ -754,7 +790,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (user.delegated && brands.length === 0) {
       throw new HttpError(403, 'forbidden', 'This token has no available brands.');
     }
-    return { ...user, brands };
+    const team = user.teamId && config.teams?.find(t => t.id === user.teamId);
+    if (user.teamId && (!team || !user.login || user.role !== 'editor' || user.delegated || request.headers.authorization)) {
+      throw new HttpError(403, 'forbidden', 'Sign in with an active team membership.');
+    }
+    return { ...user, brands, teamRole: team?.role, teamName: team?.name };
   }
 
   const writing = admin && dataDir && createWritingAccess({
@@ -793,7 +833,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (!logins || !admin.claimed()) return { required: !!admin && !admin.claimed() };
       return { required: false, ownerSetup: config.users.some(u => u.role === 'owner' && !u.login),
         scopedTokens: config.users.some(u => u.role === 'agent' || (u.role === 'editor' && !u.login && !config.requireMfa)),
-        smtp: logins.smtp, rememberDays: logins.rememberDays };
+        ...(logins.oidc && { oidc: true }), smtp: logins.smtp, rememberDays: logins.rememberDays };
     }
     if (request.method === 'POST' && path === '/api/v1/setup') {
       if (!admin) missing();
@@ -804,6 +844,14 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
     if (admin && !admin.claimed()) throw new HttpError(403, 'setup_required', 'Set up this instance first.');
     const method = request.method;
+    if (logins?.oidc && method === 'GET' &&
+        ['/api/v1/auth/oidc/login', '/api/v1/auth/oidc/callback'].includes(path)) {
+      return logins.oidc.redirect(request, response);
+    }
+    if (logins?.oidc && method === 'POST' && path === '/api/v1/auth/oidc/finish') {
+      await readJson(request, 1024);
+      return logins.oidc.finish(request, response);
+    }
     const actionName = path.match(/^\/api\/v1\/auth\/(login|join|logout|passkey-options|passkey-login|forgot|reset)$/)?.[1];
     if (logins && method === 'POST' && actionName) {
       return logins.publicAction(request, response, actionName, await readJson(request, 16384));
@@ -840,14 +888,18 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         throw new HttpError(403, 'forbidden', 'This token cannot access this resource.');
       }
     }
-    // A team member can be revoked or sign out while uploading a request.
+    // The login can be revoked during an upload, an EmDash fetch or a wait
+    // for the database. Check it again before committing the protected action.
+    if (!request.headers.authorization) user.assertActive = () => {
+      if (logins?.session(request)?.tokenHash !== user.tokenHash) {
+        throw new HttpError(401, 'unauthorized', 'Your session ended. Sign in again.');
+      }
+    };
     async function readAuthorized(maxBytes) {
       const data = await readJson(request, maxBytes);
       if (user.delegated) authenticate(request); // A grant may have been revoked during upload.
       enforcePolicy();
-      if (!request.headers.authorization && logins?.session(request)?.tokenHash !== user.tokenHash) {
-        throw new HttpError(401, 'unauthorized', 'Your session ended. Sign in again.');
-      }
+      user.assertActive?.();
       return data;
     }
     if (logins && path === '/api/v1/auth/security' && ['GET', 'POST'].includes(method)) {
@@ -856,9 +908,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       return logins.manage(request, response, logins.session(request), body);
     }
     if (logins && (path === '/api/v1/auth/account' || path === '/api/v1/team') && ['GET', 'POST'].includes(method)) {
-      if (path.endsWith('/team') && user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can manage the team.');
+      if (path.endsWith('/team') && !canManage(user)) throw new HttpError(403, 'forbidden', 'Team management requires administrator access.');
       const body = method === 'POST' ? await readAuthorized(8192) : undefined;
-      return path.endsWith('/team') ? logins.team(body, request) : logins.account(request, response, body, user);
+      return path.endsWith('/team') ? team(user, body, request) : logins.account(request, response, body, user);
     }
     if (writing && path === '/api/v1/ai-access') {
       if (user.role !== 'owner' || !user.login || request.headers.authorization) {
@@ -918,7 +970,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
     if (path === '/api/v1/facebook-pages' || path === '/api/v1/linkedin-pages') {
       const network = path === '/api/v1/linkedin-pages' ? 'linkedin' : 'facebook_page';
-      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can look up Page tags.');
+      if (!canManage(user)) throw new HttpError(403, 'forbidden', 'Page lookups require administrator access.');
       if (!library) missing();
       const body = await readAuthorized();
       const brand = brandFor(user, body.brandId);
@@ -945,17 +997,17 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       return library.handle(body, destination);
     }
     if (path === '/api/v1/mentions') {
-      if (user.role !== 'owner' || user.delegated) throw new HttpError(403, 'forbidden', 'Only local owners can manage mentions.');
+      if (!canManage(user)) throw new HttpError(403, 'forbidden', 'Mention management requires administrator access.');
       if (!admin?.saveMention) missing();
       return admin.saveMention(await readAuthorized(), HttpError);
     }
     if (path === '/api/v1/brands') {
-      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Brand management requires an owner.');
+      if (!canManage(user)) throw new HttpError(403, 'forbidden', 'Brand management requires administrator access.');
       if (!admin) missing();
       return admin.saveBrand(await readAuthorized(), HttpError);
     }
     if (/^\/api\/v1\/(?:accounts|channels)(?:\/|$)/.test(path)) {
-      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Catalog management requires an owner.');
+      if (!canManage(user)) throw new HttpError(403, 'forbidden', 'Catalog management requires administrator access.');
       const discovery = /^\/api\/v1\/accounts\/([^/]+)\/discover$/.exec(path);
       try {
         const result = await catalog.handle(path, await readAuthorized());
@@ -975,7 +1027,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (!emdash) throw new HttpError(409, 'blog_unavailable', 'Configure EmDash on this Postbox server first.');
       brandFor(user, emdash.brandId);
       const { id } = await readAuthorized(1024);
-      return emdash.sync(id, true);
+      return emdash.sync(id, true, user);
     }
     const ideaEdit = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/edit$/.exec(path);
     if (ideaEdit) {
@@ -999,10 +1051,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
     const statusCheck = /^\/api\/v1\/drafts\/([a-f0-9-]{36})\/buffer-status$/.exec(path);
     if (statusCheck) {
-      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can check Buffer.');
+      if (!canDeliver(user)) throw new HttpError(403, 'forbidden', 'Only publishers can check Buffer.');
       await readAuthorized();
       const row = await sql(joinedDrafts + ' WHERE d.id=?').get(statusCheck[1]);
       if (!row?.bufferId || !['buffer_draft', 'buffer_queued'].includes(row.status)) missing();
+      brandFor(user, row.brandId);
       const destination = await catalog.delivery(row.brandId, row.channel);
       if (!destination) throw new HttpError(409, 'unavailable', 'Check the Buffer connection for this destination.');
       try {
@@ -1041,7 +1094,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       }));
     }
   });
-  // Only an explicit, persisted owner approval can enter this loop. The normal
+  // Only an explicit, persisted publishing approval can enter this loop. The normal
   // queue reservation consumes it before contacting Buffer, even across restarts.
   async function releaseArticles() {
     if (!emdash || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1') return;

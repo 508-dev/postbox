@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { createAdmin, isPending, issueSetupCode, writePrivate } from './admin.mjs';
-import { demoBrands, newInstance, provision, validate } from './config.mjs';
+import { demoBrands, newInstance, provision, ssoWriter, validate } from './config.mjs';
 import { createOperations } from './operations.mjs';
 import { createReporter } from './sentry.mjs';
 
@@ -202,6 +202,21 @@ async function run() {
     } finally {
       lock.close();
     }
+  } else if (command === 'add-sso-writer' && (args.length === 4 || (args.length === 5 && args[4] === '--dry-run'))) {
+    const [brandId, email, subject, teamName, dryRun] = args;
+    const lock = lockDirectory();
+    try {
+      const config = readConfig();
+      const next = ssoWriter(config, { brandId, email, subject, teamName });
+      if (next === config) console.log('SSO writer already assigned.');
+      else if (dryRun) console.log('SSO writer assignment validated. No changes saved.');
+      else {
+        writePrivate(file, JSON.stringify(next, null, 2) + '\n');
+        console.log('SSO writer assigned. Start Postbox to use the new membership.');
+      }
+    } finally {
+      lock.close();
+    }
   } else if (command === 'setup-code' && !args.length) {
     const config = readConfig({ allowPending: true });
     if (!isPending(config)) throw new Error('Postbox is already set up.');
@@ -253,7 +268,7 @@ async function run() {
   } else if (command === 'serve' && !args.length) {
     await serve();
   } else {
-    throw new Error('Usage: node cli.mjs init --demo | init <id> "<brand>" <timezone> | add <user> <role> <brandIds> | serve | sentry-test | trace-test | setup-code | reset-owner | migrate-postgres');
+    throw new Error('Usage: node cli.mjs init --demo | init <id> "<brand>" <timezone> | add <user> <role> <brandIds> | add-sso-writer <brandId> <email> <subject> "<team>" [--dry-run] | serve | sentry-test | trace-test | setup-code | reset-owner | migrate-postgres');
   }
 }
 

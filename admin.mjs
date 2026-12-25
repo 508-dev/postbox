@@ -121,6 +121,14 @@ export function createAdmin({ dir, config, clock = Date.now }) {
     if (overview !== undefined) brand.overview = overview;
     const brands = existing ? config.brands.map(current => current.id === id ? brand : current) : [...config.brands, brand];
     const next = { ...config, brands };
+    // A new brand is available to instance administrators. Other teams must
+    // opt in explicitly, even if they previously covered every brand.
+    if (!existing && config.teams?.some(t => t.role === 'administrator')) {
+      const all = brands.map(b => b.id);
+      next.teams = config.teams.map(t => t.role === 'administrator' ? { ...t, brandIds: all } : t);
+      next.users = config.users.map(u => next.teams.some(t => t.id === u.teamId && t.role === 'administrator')
+        ? { ...u, brandIds: all, login: { ...u.login, devices: undefined } } : u);
+    }
     try {
       validate(next);
     } catch (error) {
@@ -191,5 +199,11 @@ export function createAdmin({ dir, config, clock = Date.now }) {
     commit(next);
   }
 
-  return { claimed, setup, saveBrand, saveMention, getToken, setToken, saveUsers, expiry };
+  function saveTeams(teams, users) {
+    const next = { ...config, teams, users };
+    validate(next);
+    commit(next);
+  }
+
+  return { claimed, setup, saveBrand, saveMention, getToken, setToken, saveUsers, saveTeams, expiry };
 }

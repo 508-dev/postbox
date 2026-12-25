@@ -263,6 +263,11 @@ form .check-row input { width: auto; }
 .health-panel summary { cursor: pointer; font-weight: 600; }
 .health-panel details .incident { margin-top: .5rem; }
 
+#use-sso { width: 100%; min-height: 44px; margin: .5rem 0 .8rem; color: var(--accent); }
+.team-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.team-row strong, .team-member, .team-row p { overflow-wrap: anywhere; }
+.team-row small { color: var(--accent); font-weight: 650; }
+.team-row button { font-size: .85rem; }
 #remember-choice, #passkey-choice button, #email-divider {
   display: flex; align-items: center; gap: .6rem;
 }

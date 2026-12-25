@@ -43,7 +43,11 @@ Already signed in with email? Keep using that login. An old owner key only works
 
 Open [Account security](docs/images/account-security.png) in Settings to add a passkey or authenticator app. Keep recovery codes private. Two-factor sign-in is optional until the owner requires it. See [SMTP and account recovery](docs/hosting.md#users-and-recovery).
 
-In **Settings → Team → [Invite editor](docs/images/invite-editor.png)**, enter their email and select brands. Choose **Create invitation** to [copy the link or open an email draft](docs/images/invitation-link.png). With SMTP configured, you can instead [send the link from Postbox](docs/images/invite-email.png). It works once and expires in 24 hours. The editor opens the link, enters the invited email address and [sets their password](docs/images/join-team.png). [Editors](docs/images/editor-view.png) can work on copy for assigned brands. They cannot approve, schedule, deliver, publish or manage accounts. See [recovery and revocation](docs/hosting.md#users-and-recovery).
+For [team access](docs/teams.md), choose **Settings → Team → New team**, select a role and brands, then assign a member. A [Writer](docs/images/team-writers.png) can draft from their own EmDash articles and [submit for review](docs/images/writer-review.png). Reviewers can approve and schedule. Publishers can also release posts through existing integrations. Administrators manage brands, integrations and non-administrator teams. Only the owner can grant administrator access. Use [Change team](docs/images/team-move.png) to move a member later.
+
+With [Authentik](docs/sso.md) configured, select **Sign in with Authentik** on the invitation form to grant [SSO access](docs/images/authentik-login.png) without issuing a password or API token. Access through a gateway alone grants no workspace permissions.
+
+For individual brand access without a team, open **Settings → Team → [Invite editor](docs/images/invite-editor.png)**, enter their email and select brands. Choose **Create invitation** to [copy the link or open an email draft](docs/images/invitation-link.png). With SMTP configured, you can instead [send the link from Postbox](docs/images/invite-email.png). It works once and expires in 24 hours. The editor opens the link, enters the invited email address and [sets their password](docs/images/join-team.png). [Editors](docs/images/editor-view.png) can work on copy for assigned brands. They cannot approve, schedule, deliver, publish or manage accounts. See [recovery and revocation](docs/hosting.md#users-and-recovery).
 
 ## Try fictional data from source
 
@@ -70,7 +74,7 @@ Copy the address bar link to reopen an idea, a draft or settings. These URLs ide
 
 Use **Previous week**, **Today** and **Next week** to browse. An open slot means a brand has no qualifying item that day. Start an idea there to prefill the brand and suggest that date when scheduling in the same session. Select a reminder to filter the draft queue and **Clear filter** to see all variants.
 
-A schedule is a reminder. For [linked EmDash articles](docs/providers.md#emdash-articles), the owner can separately approve selected posts for automatic Buffer queueing when the article goes live. With direct publishing enabled, the owner can explicitly publish approved posts. Email stays manual. Reminders live in the dashboard. Each brand has its own rolling seven days, which can span eight dates in the combined view. [See the phone layout](docs/images/mobile.png).
+A schedule is a reminder. For [linked EmDash articles](docs/providers.md#emdash-articles), the owner or an authorized publisher can separately approve selected posts for automatic Buffer queueing when the article goes live. With direct publishing enabled, the same people can explicitly publish approved posts. Email stays manual. Reminders live in the dashboard. Each brand has its own rolling seven days, which can span eight dates in the combined view. [See the phone layout](docs/images/mobile.png).
 
 ## Provision users from source
 
@@ -128,7 +132,7 @@ This is a shared display preference. Permissions and API results stay the same. 
 
 ## Add destinations and provider accounts
 
-An owner can open [**Channels**](docs/images/channel-assignment.png) and choose **Add destination** as often as needed. For example, give one brand two newsletters and three community groups. Choose **Custom** for another manual workflow. Use distinct names within a brand. Each draft keeps its original destination. Archive an incorrect mapping and make a new one. Archiving a mapping leaves the provider connection unchanged. Archiving an account removes its saved token file. Revoke the token at the provider separately.
+An owner or administrator can open [**Channels**](docs/images/channel-assignment.png) and choose **Add destination** as often as needed. For example, give one brand two newsletters and three community groups. Choose **Custom** for another manual workflow. Use distinct names within a brand. Each draft keeps its original destination. Archive an incorrect mapping and make a new one. Archiving a mapping leaves the provider connection unchanged. Archiving an account removes its saved token file. Revoke the token at the provider separately.
 
 For Buffer, paste the key first in **Connect Buffer**. Select an organization. Use the brand picker beside each channel and click **Assign**. The composer shows only enabled destinations. See the [mobile example](docs/images/channel-assignment-mobile.png).
 
@@ -136,14 +140,14 @@ For other providers or advanced configuration, follow these steps for each accou
 
 1. Choose **Add provider account**. Enter a display name and the account identifier for your provider. You can change the suggested local ID in **Advanced server settings** before saving. Choose the plan for Buffer. This saves a local profile. It does not connect a social network or purchase a plan.
 2. Open [**Manage connection**](docs/images/connection-settings.png) and choose **Set token**. This saves a private file on the server and takes effect immediately. Alternatively, set the server environment variable shown under **Manage connection** and restart Postbox. Environment variables take precedence. For example, a Buffer profile named `harbour` uses `POSTBOX_BUFFER_HARBOUR`. A Metricool profile named `print` uses `POSTBOX_METRICOOL_PRINT`. Keep keys out of config files, screens and source control. A configured key still needs the right provider permissions.
-3. Choose **Refresh** to request the current list. Postbox saves the matching names and IDs locally. Refresh discovery after provider changes. Only the owner can browse the account list. Authorized collaborators see the account and target labels for their brand's mapped destinations.
+3. Choose **Refresh** to request the current list. Postbox saves the matching names and IDs locally. Refresh discovery after provider changes. The owner and administrators can browse the account list. Authorized collaborators see the account and target labels for their brand's mapped destinations.
 4. In **Add destination**, choose the brand, network, account and target. Select that destination when creating a new draft. Verify the destination before approving.
 
 ### Direct publishing
 
 Connect accounts you manage with credentials from your own developer apps. Use [the setup guide](docs/direct.md) to find each account ID, verify the profile and [assign a destination](docs/images/direct-destination.png). You can mix direct, manual and Buffer destinations within one brand.
 
-Public posting is **off by default**. With `POSTBOX_ENABLE_PUBLISH=1`, the owner or a delegate with explicit publishing permission can [confirm publication](docs/images/direct-confirm.png) for an approved post or a scheduled post that is due. Check the provider if the [outcome is uncertain](docs/images/direct-resolve.png). Postbox never retries automatically.
+Public posting is **off by default**. With `POSTBOX_ENABLE_PUBLISH=1`, the owner, an administrator, a publisher or a delegate with explicit publishing permission can [confirm publication](docs/images/direct-confirm.png) for an approved post or a scheduled post that is due. Check the provider if the [outcome is uncertain](docs/images/direct-resolve.png). Postbox never retries automatically.
 
 Save [cross-mentions](docs/providers.md#cross-mentions-in-generated-drafts) under **Settings → Mentions**. The composer can match known Facebook and LinkedIn Pages and insert saved handles for Bluesky, Threads and manual X drafts.
 
@@ -151,9 +155,9 @@ Save [cross-mentions](docs/providers.md#cross-mentions-in-generated-drafts) unde
 
 Start with [Connect Buffer](docs/providers.md#buffer). Select `account:read` for discovery and `posts:write` for new drafts. Add `posts:read` for [optional status checks](docs/images/buffer-status.png) and [reusable Facebook and LinkedIn Page mentions](docs/providers.md#reuse-facebook-page-mentions).
 
-After approval, the owner or a delegate with delivery permission can choose [**Send to Buffer drafts**](docs/images/buffer.png) immediately or after scheduling. Postbox sends one text draft to the chosen account via the [official draft mutation](https://developers.buffer.com/examples/create-draft-post.html) with `saveToDraft: true`. A [successful response](docs/images/saved.png) records its Buffer ID. No automatic posting, thread splitting, retries or account switching.
+After approval, the owner, an administrator, a publisher or a delegate with delivery permission can choose [**Send to Buffer drafts**](docs/images/buffer.png) immediately or after scheduling. Postbox sends one text draft to the chosen account via the [official draft mutation](https://developers.buffer.com/examples/create-draft-post.html) with `saveToDraft: true`. A [successful response](docs/images/saved.png) records its Buffer ID. No automatic posting, thread splitting, retries or account switching.
 
-For public scheduling, set `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. This option defaults to off and is independent of direct publishing. Only a local owner can [review and queue saved posts](docs/providers.md#queue-saved-posts-for-publication) across brands. Buffer publishes each confirmed selection at its channel’s next available slot.
+For public scheduling, set `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. This option defaults to off and is independent of direct publishing. The local owner, administrators and publishers can [review and queue saved posts](docs/providers.md#queue-saved-posts-for-publication) for the brands they manage. Buffer publishes each confirmed selection at its channel’s next available slot.
 
 Each profile marked Free permits up to three active Buffer destinations across all brands. This is a local check against the declared plan. Buffer controls actual connected channels, lifetime limits, [plan access](https://support.buffer.com/en-us/articles/buffer-pricing-and-features-6pJrOPuzIt) and [API quotas](https://developers.buffer.com/guides/api-limits.html). Postbox only maps existing channels. A definite rejection restores the prior approval or schedule. For an uncertain outcome, [check Buffer and record whether the draft exists](docs/images/reconcile.png) before any retry.
 

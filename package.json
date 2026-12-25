@@ -20,6 +20,7 @@
     "@opentelemetry/otlp-transformer": "0.302.0",
     "@simplewebauthn/server": "14.2.0",
     "nodemailer": "10.6.7",
+    "openid-client": "6.8.4",
     "otpauth": "9.6.0",
     "pg": "8.16.3",
     "qrcode-generator": "2.0.4"
