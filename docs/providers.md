@@ -1,6 +1,6 @@
 # Connect your social accounts
 
-Sign in as the local owner. Open [Settings → Edit brand](images/edit-brand.png) for the brand you want to use. You can also start in **Channels**. The same [provider guides and FAQs](images/provider-guide.png) are available in the app.
+Sign in as the local owner or an administrator. Open [Settings → Edit brand](images/edit-brand.png) for the brand you want to use. You can also start in **Channels**. The same [provider guides and FAQs](images/provider-guide.png) are available in the app.
 
 ## Buffer
 
@@ -16,7 +16,7 @@ Sign in as the local owner. Open [Settings → Edit brand](images/edit-brand.png
 2. Open [Connect Buffer](images/buffer-connect.png). Paste the key in **Buffer API key**, then select **Find organizations**. Postbox sends the key to Buffer for lookup without saving it. Choose your organization by name and select your existing plan.
 3. Postbox copies the organization name. Expand **Customize the display name** to change it locally. Optionally enter the [key expiry date](images/buffer-expiry.png) from [Buffer’s API settings](https://support.buffer.com/en-us/articles/how-to-create-your-buffer-api-key-ShIgYVwM6j).
 4. Choose **Connect and assign channels**. Postbox stores the key privately. For each [channel found](images/channel-assignment.png), select a brand and click **Assign**. Repeat for every channel you want.
-5. Select the new destination when drafting. After approval, **Send to Buffer drafts** creates one draft. The local owner can use [Check Buffer status](images/buffer-status.png) on a draft with a returned ID. This preserves the original handoff record. Scheduling in Postbox creates a reminder. It never starts a background send.
+5. Select the new destination when drafting. After approval, **Send to Buffer drafts** creates one draft. The owner, administrators and publishers can use [Check Buffer status](images/buffer-status.png) on a draft with a returned ID. This preserves the original handoff record. Scheduling in Postbox creates a reminder. It never starts a background send.
 
 ### EmDash articles
 
@@ -31,7 +31,12 @@ Postbox opens a single idea with a first draft based on the title, excerpt and
 public link. Adapt the copy per channel and save drafts. The first import seeds
 the copy. Later visits preserve your changes.
 
-With the Buffer queue enabled, the local owner can choose **Review & queue**.
+[Writers](teams.md) must use the same email as their verified EmDash account.
+They can open their own articles and submit channel drafts for review.
+Publishing the article leaves these drafts in Postbox until someone approves release.
+
+With the Buffer queue enabled, the local owner, administrators and publishers
+can choose **Review & queue** for their assigned brands.
 For an unpublished article, check the channels to release, confirm the saved
 copy and select [**Queue when live**](images/queue-live.png). Unchecked drafts stay manual. To withdraw
 approval, open a waiting draft and select **Cancel automatic release** or edit
@@ -44,7 +49,7 @@ schedule. For articles already live, use the regular queue confirmation below.
 
 ### Queue saved posts for publication
 
-Only the local owner can queue public posts. Enable `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. Without this setting you can preview the selection. No direct publishing setting is required.
+The owner, administrators and publishers can queue public posts for their brands. Enable `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. Without this setting you can preview the selection. No direct publishing setting is required.
 
 1. Save your edits. Open the idea and choose [**Review & queue**](images/queue-editor.png) in the footer. Opening the review sends nothing.
 2. Check the [saved text, Page tags, brands and Buffer destinations](images/queue-review.png). Deselect any posts to skip. When a channel has multiple drafts, choose one. Edit copy or tags in the editor before confirming. Existing Buffer drafts must be scheduled in Buffer. Scheduled reminders and time-limited ideas are excluded because the next slot could conflict with them.
@@ -59,7 +64,7 @@ For **Disconnected**, choose **Open Buffer channels**, select **Refresh** beside
 
 ### Cross-mentions in generated drafts
 
-1. As the local owner, open [**Settings → Mentions**](images/mention-handles.png). Enter the exact name used in your copy. A property can have saved handles without having a Postbox brand or channel.
+1. As the local owner or an administrator, open [**Settings → Mentions**](images/mention-handles.png). Enter the exact name used in your copy. A property can have saved handles without having a Postbox brand or channel.
 2. Check suggestions from connected channels and earlier local drafts. A **Name guess** is unverified. Use **View profile** to check the account, then select a suggestion or enter the handle yourself. Save only the networks you know. Editing or removing an entry affects future generations.
 3. [**Mention other saved accounts in generated drafts**](images/mention-preference.png) starts on. Switch it off in the composer to remember that choice in this browser. It applies to new channel generations and accepted revisions. Opening or typing in a draft never adds a tag automatically.
 4. [Review the draft cards](images/mention-generated.png). A unique exact name can match once per property. The posting brand and destination are excluded by name. Check the text before saving, especially if you post under several names.
@@ -70,10 +75,10 @@ Threads and Bluesky use [full handles in the text](https://support.buffer.com/ar
 
 ### Reuse Facebook Page mentions
 
-Local owners can [reuse saved Facebook Pages across brands and Buffer accounts](images/shared-facebook-pages.png) on this Postbox instance. [LinkedIn company Pages](images/linkedin-tags) have a separate shared list. Existing scans work immediately. Editors, agents and connected workspaces cannot browse either list. Personal profiles are excluded.
+Owners and administrators can [reuse saved Facebook Pages across brands and Buffer accounts](images/shared-facebook-pages.png) on this Postbox instance. [LinkedIn company Pages](images/linkedin-tags) have a separate shared list. Existing scans work immediately. Publishers can use tags already saved on a draft. Only owners and administrators can browse these lists. Personal profiles are excluded.
 
 1. If a Page is missing, tag it once in a saved Buffer draft on any connected channel for that network. Scan that channel in Postbox. You can then type `@` on another brand’s channel and select the Page without scanning again.
-2. As the local owner, type `@` at the start of a word on a connected Buffer channel. Keep typing to [filter saved Pages](images/mention-dropdown.png) or [use the mobile picker](images/mention-mobile.png). Click a Page or use the arrow keys and Enter. **Scan once** or **Scan for more Pages** reads tag metadata from up to 20 saved Buffer drafts on this channel. It never requests the post body.
+2. As the local owner or an administrator, type `@` at the start of a word on a connected Buffer channel. Keep typing to [filter saved Pages](images/mention-dropdown.png) or [use the mobile picker](images/mention-mobile.png). Click a Page or use the arrow keys and Enter. **Scan once** or **Scan for more Pages** reads tag metadata from up to 20 saved Buffer drafts on this channel. It never requests the post body.
 3. Postbox [highlights and underlines the selected name in your draft](images/inline-draft.png). Only that occurrence gets a tag. The [label below the editor](images/inline-tag-mobile.png) confirms the network. Choose **×** to remove the tag and keep the text. Editing the tagged name clears the selection. On saved drafts choose **Save changes** to keep the edit. Changes to a reviewed, approved or scheduled draft return it to draft and clear its scheduled time.
 4. After approval, choose **Send to Buffer drafts**. [Check the highlighted preview](images/mention-review.png). Your saved selections start checked. Check or uncheck individual occurrences to change which ones go to Buffer. Use **View Page** to distinguish similar names. Unchecked names stay plain text. Only the Buffer copy loses the leading `@` for selected mentions. Choose up to ten tags.
 
