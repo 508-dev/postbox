@@ -80,6 +80,19 @@ reports publication and the public link responds successfully, each selected
 post goes to its channel’s next Buffer slot. The article can go live on a
 schedule. For articles already live, use the regular queue confirmation below.
 
+### Immediate EmDash notifications
+
+Enable this to check approved channels as soon as the blog publishes. The one-minute check runs independently, including when a public page takes longer to appear.
+
+1. Deploy the receiver first. Keep the existing EmDash brief settings. Configure a separate random secret of at least 32 bytes as `POSTBOX_EMDASH_WEBHOOK_TOKEN` in both apps’ runtime secret stores. Reusing the brief token disables the receiver. Recreate Postbox so it reads the new environment.
+2. If an access proxy protects Postbox, scope a dedicated service credential to the [notification route](api.md#emdash-publication-notification). Preserve browser sign-in and protection for other routes. For Cloudflare Access use a Service Auth policy and configure `POSTBOX_CF_ACCESS_CLIENT_ID` and `POSTBOX_CF_ACCESS_CLIENT_SECRET` on the blog only. Forward the application Authorization header unchanged. Keep automatic redirects disabled.
+3. Configure `POSTBOX_ORIGIN` on the [blog sender](https://github.com/508-dev/blog/pull/50) as the Postbox HTTPS origin without a trailing slash. Enable the sender last. An unauthenticated redirect to Access means the sender has yet to reach Postbox. With service headers and no application bearer, expect 401 from the configured receiver. Test 202 with a synthetic ID that cannot match any real entry in a staging instance.
+4. In staging, approve one saved revision, leave a second channel unchecked and publish a test article. Verify one [queued result](images/release-updated.png) with a mock Buffer adapter. Replay the notification and check that no second attempt appears. A public HEAD failure should leave the post waiting. Check recovery after visibility returns without sending another event.
+
+Keep the review open or return to the planner. While a release is waiting or queueing, a visible tab checks Postbox about every five seconds. [Connected workspace views](images/release-remote.png) update through the existing authenticated connection. Unsaved text stays in the editor. **Queued in Buffer** confirms a slot. The social network may publish later. For an unconfirmed result inspect the Buffer queue and sent posts before reconciling it in Postbox.
+
+To disable immediate checks, remove the sender configuration first, remove the dedicated service credential and policy, then unset the webhook secret on Postbox. Existing approvals continue through the one-minute scan. Cancel individual approvals in Postbox to stop their release.
+
 ### Queue saved posts for publication
 
 The owner, administrators and publishers can queue public posts for their brands. Enable `POSTBOX_ENABLE_BUFFER_QUEUE=1` on the server and recreate the app. Without this setting you can preview the selection. No direct publishing setting is required.

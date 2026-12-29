@@ -457,6 +457,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     if (solo && destinations.length === 1) picker.hidden = true;
   }
 
+  const savedLinks = new Map();
   function addCard(section, destination) {
     const key = section.version.id + '/' + destination.id;
     const attached = existing.get(key) || [];
@@ -543,7 +544,9 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       const links = node('div', null, 'actions saved-drafts');
       for (const [index, draft] of attached.entries()) {
         const label = statuses[draft.status] + (index ? ' · ' + draft.text.slice(0, 48) : '');
-        links.append(button(!index && draft.status === 'draft' ? 'Open draft' : 'Open draft · ' + label, () => openDraft(draft.id), 'saved-draft-link'));
+        const link = button(!index && draft.status === 'draft' ? 'Open draft' : 'Open draft · ' + label, () => openDraft(draft.id), 'saved-draft-link');
+        savedLinks.set(draft.id, { link, index });
+        links.append(link);
       }
       if (saved) {
         row.open = links.firstChild;
@@ -1035,6 +1038,22 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   form.addEventListener('change', sync);
   sync();
   return {
+    updateReleases(fresh) {
+      for (const [id, { link, index }] of savedLinks) {
+        const latest = fresh.get(id);
+        if (latest) link.textContent = 'Open draft · ' + statuses[latest.status] + (index ? ' · ' + latest.text.slice(0, 48) : '');
+      }
+      for (const row of rows) {
+        const latest = fresh.get(row.draft?.id);
+        if (!latest || !row.saved || latest.version === row.draft.version) continue;
+        // Never rebase an unsaved edit onto a newer revision.
+        if (editedDraft(row) || latest.text !== row.draft.text ||
+            JSON.stringify(latest.mentions) !== JSON.stringify(row.draft.mentions)) {
+          row.error.textContent = 'Status changed to ' + statuses[latest.status] + '. Keep a copy of your edits and reopen this draft.';
+        } else row.draft = latest;
+      }
+      sync();
+    },
     hasEdits: () => rows.some(editedDraft), saveEdits,
     isPending: () => pending, isSaving: () => saving, isDirty: changed, showRecovery, ideaEdit,
     drafts: () => !pending && !save.disabled ? selected().filter(readyToSave).map(r => ({

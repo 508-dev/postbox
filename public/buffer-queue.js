@@ -17,7 +17,7 @@ function reason(draft, channel, drafts, statuses, over) {
 // Review only saved revisions. The server repeats all checks and loads the
 // copy and credentials itself. A request is never replayed on a lost reply.
 export function reviewQueue({ root, drafts, enabled, articleState, destinationFor, brandFor, networkName,
-  statuses, textUsage, node, button, brandIdentity, displayTime, back, home, send, busy, active, refresh }) {
+  statuses, textUsage, node, button, brandIdentity, displayTime, back, home, send, busy, active, refresh, snapshot }) {
   const defer = articleState === 'draft';
   const intro = node('div', null, 'queue-intro');
   const count = node('strong');
@@ -108,6 +108,50 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
   sync();
 
   let started = false;
+  const tracking = new Set(rows.filter(row => ['waiting_live', 'queueing'].includes(row.draft.status)));
+  function queuedLabel(draft, brand) {
+    return Number.isFinite(Date.parse(draft.scheduledAt))
+      ? 'Queued · ' + displayTime(draft.scheduledAt, brand.timezone) : 'Queued in Buffer';
+  }
+  function update(fresh, idea) {
+    for (const row of rows) {
+      const latest = fresh.get(row.draft.id);
+      if (latest?.version !== row.draft.version && ['waiting_live', 'queueing', 'buffer_queued', 'queue_uncertain'].includes(latest?.status)) {
+        tracking.add(row);
+      }
+    }
+    const totals = new Map();
+    for (const row of tracking) {
+      const draft = fresh.get(row.draft.id);
+      const status = draft?.status;
+      const queued = status === 'buffer_queued';
+      const waiting = status === 'waiting_live' || status === 'queueing';
+      row.outcome.textContent = queued ? queuedLabel(draft, row.brand) :
+        status === 'queue_uncertain' ? 'Unconfirmed · Check Buffer before retrying' :
+        status === 'draft' ? 'Draft · Review again' : statuses[status] ?? 'Refresh to check this draft';
+      row.card.classList.toggle('queued', queued);
+      row.card.classList.toggle('blocked', !queued && !waiting);
+      const key = queued ? 'queued' : waiting ? 'pending' : 'to check';
+      totals.set(key, (totals.get(key) || 0) + 1);
+    }
+    if (!started) {
+      if (idea?.articleState !== articleState || [...tracking].some(row => !row.block)) {
+        confirm.checked = false;
+        submit.hidden = permission.hidden = controls.hidden = true;
+        for (const row of rows) row.check.disabled = true;
+        hint.textContent = 'Publication status changed. Return to the editor and review the remaining channels again.';
+      }
+      return;
+    }
+    if (!defer || !tracking.size) return;
+    const complete = totals.get('queued') === tracking.size && selected().every(row => tracking.has(row));
+    count.textContent = complete ? 'Queued in Buffer' : 'Release status';
+    const unchecked = selected().filter(row => !tracking.has(row)).length;
+    if (unchecked) totals.set('to check', (totals.get('to check') || 0) + unchecked);
+    progress.textContent = [...totals].map(([key, n]) => n + ' ' + key).join(' · ');
+    hint.textContent = complete ? 'Go home to see the scheduled posts in your planner.' :
+      'Check the results below. Only approved channels can queue automatically.';
+  }
   async function run() {
     const chosen = selected();
     if (started || !enabled || !active() || !confirm.checked || !chosen.length) return;
@@ -121,7 +165,8 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       if (!row.block && row.check.checked) row.outcome.textContent = 'Waiting';
     }
     try {
-      for (const { draft, outcome, brand, card } of chosen) {
+      for (const row of chosen) {
+        const { draft, outcome, brand, card } = row;
         if (!active()) break;
         attempted++;
         progress.textContent = (defer ? 'Approving ' : 'Queueing ') + attempted + ' of ' + chosen.length + '…';
@@ -131,11 +176,12 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
           if (!active()) break;
           if (defer && result.draft.status === 'waiting_live') {
             queued++;
+            tracking.add(row);
             outcome.textContent = 'Waiting for publication';
             card.classList.add('queued');
           } else if (result.draft.status === 'buffer_queued') {
             queued++;
-            outcome.textContent = 'Queued · ' + displayTime(result.draft.scheduledAt, brand.timezone);
+            outcome.textContent = queuedLabel(result.draft, brand);
             card.classList.add('queued');
           } else {
             card.classList.add('blocked');
@@ -153,7 +199,8 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       progress.textContent = queued + (defer ? ' waiting for publication' : ' queued') +
         (attempted > queued ? ' · Check ' + (attempted - queued) + (defer ? ' in Postbox' : ' in Buffer') : '') +
         (chosen.length > attempted ? ' · ' + (chosen.length - attempted) + ' not attempted' : '');
-      try { await refresh(); }
+      let refreshed = false;
+      try { await refresh(); refreshed = true; }
       catch { progress.append(' · Refresh the planner to check status.'); }
       if (active()) {
         const complete = queued === chosen.length;
@@ -166,6 +213,10 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
           count.textContent = complete ? 'Waiting for publication' : 'Review your results';
           hint.textContent = 'Open a waiting draft to edit it or cancel automatic release.';
         }
+        if (refreshed && tracking.size) {
+          const fresh = snapshot();
+          if ([...tracking].some(row => fresh.get(row.draft.id)?.status !== 'waiting_live')) update(fresh);
+        }
         const done = button('Go home', () => home(progress.textContent), 'primary');
         done.id = 'queue-home';
         footer.append(done);
@@ -177,4 +228,5 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       edit.disabled = false;
     }
   }
+  return update;
 }
