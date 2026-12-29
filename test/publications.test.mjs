@@ -46,6 +46,35 @@ test('a moved slot defers polling and repeated delays exhaust the budget without
   assert.equal(publicationView(draft.publication).status, 'unconfirmed');
 });
 
+test('manual checks neither consume nor reset automatic retries', async t => {
+  const { worker, read, advance, row } = await fixture(t);
+  let status = 'sending';
+  const app = worker(async () => {
+    if (status === 'unavailable') throw new Error('temporary outage');
+    return { status };
+  });
+  await app.queued(row);
+  await app.run();
+  const first = await read();
+  assert.equal(JSON.parse(first.publication).attempts, 1);
+  for (status of ['unavailable', ...Array(8).fill('sending'), 'scheduled']) {
+    await app.check(row);
+    const refreshed = await read();
+    assert.equal(publicationView(refreshed.publication).status, status);
+    assert.equal(JSON.parse(refreshed.publication).attempts, 1);
+    assert.equal(refreshed.publicationCheckAt, first.publicationCheckAt);
+  }
+  advance(1);
+  await app.run();
+  assert.equal(JSON.parse((await read()).publication).attempts, 2);
+  advance(5);
+  status = 'sent';
+  await app.run();
+  const published = await read();
+  assert.equal(publicationView(published.publication).status, 'sent');
+  assert.equal(published.publicationCheckAt, null);
+});
+
 test('manual status can add a late permalink without leaking credentials or regressing sent posts', async t => {
   const { worker, read, row, requests } = await fixture(t);
   let result = { status: 'sent', externalLink: 'https://fixture-key@social.example/post' };

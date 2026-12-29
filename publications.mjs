@@ -86,7 +86,7 @@ export function createPublications({ db, catalog, now, log, emdash, getBufferSta
     if (track) await sql('UPDATE drafts SET publicationCheckAt=? WHERE id=?').run(row.scheduledAt, row.id);
   }
 
-  async function lookup(row, destination) {
+  async function lookup(row, destination, automatic) {
     let reply;
     try {
       destination ??= await catalog.delivery(row.brandId, row.channel);
@@ -122,8 +122,11 @@ export function createPublications({ db, catalog, now, log, emdash, getBufferSta
         result = await sent(fresh, destination.network, timestamp(reply.sentAt), publicLink(reply.externalLink, destination.token));
       } else if (track && fresh.publicationCheckAt && ['scheduled', 'sending', 'unavailable'].includes(status)) {
         const count = previous.attempts ?? 0;
-        if (fresh.publicationCheckAt > at && status === 'unavailable') next = fresh.publicationCheckAt;
-        else if (due && due > at && status === 'scheduled') next = due;
+        if (!automatic) {
+          // A manual refresh can report progress without spending a scheduled retry.
+          next = fresh.publicationCheckAt;
+          result.attempts = count;
+        } else if (due && due > at && status === 'scheduled') next = due;
         else if (count < retryMinutes.length) {
           next = later(at, retryMinutes[count]);
           result.attempts = count + 1;
@@ -138,8 +141,8 @@ export function createPublications({ db, catalog, now, log, emdash, getBufferSta
     return status;
   }
 
-  function check(row, destination) {
-    if (!jobs.has(row.id)) jobs.set(row.id, lookup(row, destination).finally(() => jobs.delete(row.id)));
+  function check(row, destination, automatic = false) {
+    if (!jobs.has(row.id)) jobs.set(row.id, lookup(row, destination, automatic).finally(() => jobs.delete(row.id)));
     return jobs.get(row.id);
   }
 
@@ -178,7 +181,7 @@ export function createPublications({ db, catalog, now, log, emdash, getBufferSta
     if (track) {
       const due = await sql(`SELECT d.id,d.channel,d.status,d.bufferId,i.brandId FROM drafts d JOIN ideas i ON d.ideaId=i.id
         WHERE d.status='buffer_queued' AND d.publicationCheckAt<=? ORDER BY d.publicationCheckAt LIMIT 5`).all(now());
-      for (const row of due) await check(row);
+      for (const row of due) await check(row, undefined, true);
     }
     if (callback) {
       const events = await sql('SELECT id,publication FROM drafts WHERE publicationNotifyAt<=? ORDER BY publicationNotifyAt LIMIT 5').all(now());

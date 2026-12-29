@@ -2552,9 +2552,10 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
     ['fern', 'linkedin', 'Fern & Fold', 'We’re bringing our print workshop to the waterfront. Meet the artists behind this year’s coastal series.'],
     ['fern', 'bluesky', 'fern.example', 'One ferry, two inks and a morning by the water. See you on the pier!'],
   ];
+  let blueskyStatus = 'scheduled', blueskyId;
   const { page, capture, now, checkPublications } = await desk(t, {
     discover: async () => targets.map(([, network, name]) => ({ network, name, id: network })),
-    getBufferStatus: async ({ channelId }) => channelId === 'bluesky' ? { status: 'scheduled' } : {
+    getBufferStatus: async ({ channelId }) => channelId === 'bluesky' ? { status: blueskyStatus } : {
       status: 'sent', sentAt: '2030-06-05T18:00:20Z',
       externalLink: channelId === 'linkedin' ? 'https://www.linkedin.com/feed/update/urn:li:share:123/' : 'https://www.facebook.com/permalink.php?story_fbid=456&id=123&utm_source=fixture',
     },
@@ -2582,7 +2583,8 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
       await post('facebook-pages', { brandId, channel: channel.id, mode: 'scan' });
       mentions = [{ id: '121', name: 'Island Arts', start: text.indexOf('@') }];
     }
-    await post('drafts', { ideaId: ideas.find(i => i.brandId === brandId).id, channel: channel.id, text, mentions });
+    const { draft } = await post('drafts', { ideaId: ideas.find(i => i.brandId === brandId).id, channel: channel.id, text, mentions });
+    if (network === 'bluesky') blueskyId = draft.id;
   }
   await page.evaluate(id => history.replaceState(null, '', '#/ideas/' + id), ideas[0].id);
   await page.reload();
@@ -2629,6 +2631,22 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   await page.getByText('Post queued', { exact: true }).waitFor();
   await page.locator('#queue-home:enabled').waitFor();
   await capture('queue-complete');
+  const blueskyRow = page.locator('.queue-post').filter({ hasText: 'Bluesky' });
+  for (const [status, label, summary] of [
+    ['sending', 'Sending from Buffer', '1 pending'],
+    ['unavailable', 'Buffer status unavailable', '1 to check'],
+    ['scheduled', 'Queued ·', '1 queued'],
+  ]) {
+    blueskyStatus = status;
+    const response = await page.request.post(new URL('/api/v1/drafts/' + blueskyId + '/buffer-status', page.url()).href,
+      { headers, data: {} });
+    assert.equal(response.status(), status === 'unavailable' ? 502 : 200);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await blueskyRow.getByText(label).waitFor();
+    assert.equal(await page.innerText('.queue-progress'), summary);
+    if (status === 'sending') await capture('publication-sending');
+    if (status === 'scheduled') await capture('publication-recovered');
+  }
   await page.click('#queue-home');
   await page.waitForFunction(() => location.hash === '' && !document.querySelector('#drawer').open);
   assert.match(await page.innerText('#workspace-message'), /1 queued/);

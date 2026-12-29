@@ -132,7 +132,10 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
         status === 'draft' ? 'Draft · Review again' : statusLabel(draft) ?? 'Refresh to check this draft';
       row.card.classList.toggle('queued', queued);
       row.card.classList.toggle('blocked', !queued && !waiting);
-      const key = reported ? (draft.publication.status === 'sent' ? 'published' : 'to check') : queued ? 'queued' : waiting ? 'pending' : 'to check';
+      let key = 'to check';
+      if (waiting || (queued && draft.publication?.status === 'sending')) key = 'pending';
+      else if (queued && draft.publication?.status === 'sent') key = 'published';
+      else if (queued && !reported) key = 'queued';
       totals.set(key, (totals.get(key) || 0) + 1);
     }
     if (!started) {
@@ -144,7 +147,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       }
       return;
     }
-    if (!tracking.size || (!defer && !totals.has('published') && !totals.has('to check'))) return;
+    if (!tracking.size) return;
     const complete = totals.get('queued') === tracking.size && selected().every(row => tracking.has(row));
     const published = totals.get('published') === tracking.size && selected().every(row => tracking.has(row));
     count.textContent = published ? 'Published' : complete ? 'Queued in Buffer' : 'Release status';
