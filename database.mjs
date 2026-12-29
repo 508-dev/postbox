@@ -5,7 +5,7 @@ export class StorageError extends Error {
   name = 'StorageError';
 }
 
-const draftColumns = ['imageUrl', 'postId', 'pageTags', 'createdBy'];
+const draftColumns = ['imageUrl', 'postId', 'pageTags', 'createdBy', 'publication', 'publicationCheckAt', 'publicationNotifyAt'];
 const ideaColumns = ['groupId', 'angle', 'mainPost', 'brandPost', 'ideaRevision', 'articleUrl', 'articleState', 'createdBy'];
 const additions = { ideas: ideaColumns, drafts: draftColumns, destinations: ['bufferIssue'] };
 const tables = {
@@ -256,6 +256,8 @@ export async function openDatabase({ dbPath, databaseUrl, instanceId, onDisconne
           }
         }
       }
+      await db.exec(`CREATE INDEX IF NOT EXISTS publication_due ON drafts(publicationCheckAt) WHERE publicationCheckAt IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS publication_outbox ON drafts(publicationNotifyAt) WHERE publicationNotifyAt IS NOT NULL;`);
     });
     markReady?.();
     return db;

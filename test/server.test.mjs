@@ -644,6 +644,7 @@ test('publishes a due native draft only after explicit owner confirmation and re
   const published = await act(retry, 'publish', { confirm: true });
   assert.equal(published.status, 'published');
   assert.equal(published.postId, 'fixture-post-id');
+  assert.deepEqual(published.publication, { status: 'sent', url: null, sentAt: published.updatedAt });
   assert.equal(published.bufferId, null);
   assert.deepEqual(published.allowedActions, []);
   assert.equal((await api('summary')).brands[0].uncertain, 0);

@@ -3,8 +3,8 @@ import { markedCopy } from './page-mentions.js';
 const delivered = new Set(['waiting_live', 'sending', 'uncertain', 'buffer_draft', 'queueing', 'queue_uncertain',
   'buffer_queued', 'handed_off', 'published']);
 
-function reason(draft, channel, drafts, statuses, over) {
-  if (!['draft', 'review', 'approved'].includes(draft.status)) return statuses[draft.status];
+function reason(draft, channel, drafts, statusLabel, over) {
+  if (!['draft', 'review', 'approved'].includes(draft.status)) return statusLabel(draft);
   if (channel.archived) return 'Archived channel';
   if (!channel.canBuffer) return 'Check the Buffer connection';
   if (channel.id === channel.network) return 'Connect this account in Channels';
@@ -17,7 +17,7 @@ function reason(draft, channel, drafts, statuses, over) {
 // Review only saved revisions. The server repeats all checks and loads the
 // copy and credentials itself. A request is never replayed on a lost reply.
 export function reviewQueue({ root, drafts, enabled, articleState, destinationFor, brandFor, networkName,
-  statuses, textUsage, node, button, brandIdentity, displayTime, back, home, send, busy, active, refresh, snapshot }) {
+  statusLabel, textUsage, node, button, brandIdentity, displayTime, back, home, send, busy, active, refresh, snapshot }) {
   const defer = articleState === 'draft';
   const intro = node('div', null, 'queue-intro');
   const count = node('strong');
@@ -71,7 +71,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
     label.append(check, node('strong', network), brandIdentity(brand));
     const identity = [...new Set([channel.targetName || channel.name, channel.accountName].filter(Boolean))].join(' · ');
     const block = draft.expiresAt ? 'Expiring idea · choose a specific time instead' :
-      reason(draft, channel, drafts, statuses, textUsage(draft.text, channel).over);
+      reason(draft, channel, drafts, statusLabel, textUsage(draft.text, channel).over);
     const outcome = node('p', block || 'Next available slot', 'queue-outcome');
     check.disabled = !!block;
     // Multiple saved versions must be chosen deliberately.
@@ -126,12 +126,16 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       const status = draft?.status;
       const queued = status === 'buffer_queued';
       const waiting = status === 'waiting_live' || status === 'queueing';
-      row.outcome.textContent = queued ? queuedLabel(draft, row.brand) :
+      const reported = queued && draft.publication && draft.publication.status !== 'scheduled';
+      row.outcome.textContent = reported ? statusLabel(draft) : queued ? queuedLabel(draft, row.brand) :
         status === 'queue_uncertain' ? 'Unconfirmed · Check Buffer before retrying' :
-        status === 'draft' ? 'Draft · Review again' : statuses[status] ?? 'Refresh to check this draft';
+        status === 'draft' ? 'Draft · Review again' : statusLabel(draft) ?? 'Refresh to check this draft';
       row.card.classList.toggle('queued', queued);
       row.card.classList.toggle('blocked', !queued && !waiting);
-      const key = queued ? 'queued' : waiting ? 'pending' : 'to check';
+      let key = 'to check';
+      if (waiting || (queued && draft.publication?.status === 'sending')) key = 'pending';
+      else if (queued && draft.publication?.status === 'sent') key = 'published';
+      else if (queued && !reported) key = 'queued';
       totals.set(key, (totals.get(key) || 0) + 1);
     }
     if (!started) {
@@ -143,13 +147,14 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       }
       return;
     }
-    if (!defer || !tracking.size) return;
+    if (!tracking.size) return;
     const complete = totals.get('queued') === tracking.size && selected().every(row => tracking.has(row));
-    count.textContent = complete ? 'Queued in Buffer' : 'Release status';
+    const published = totals.get('published') === tracking.size && selected().every(row => tracking.has(row));
+    count.textContent = published ? 'Published' : complete ? 'Queued in Buffer' : 'Release status';
     const unchecked = selected().filter(row => !tracking.has(row)).length;
     if (unchecked) totals.set('to check', (totals.get('to check') || 0) + unchecked);
     progress.textContent = [...totals].map(([key, n]) => n + ' ' + key).join(' · ');
-    hint.textContent = complete ? 'Go home to see the scheduled posts in your planner.' :
+    hint.textContent = published ? 'Go home and open Publication results for links.' : complete ? 'Go home to see the scheduled posts in your planner.' :
       'Check the results below. Only approved channels can queue automatically.';
   }
   async function run() {

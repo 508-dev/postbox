@@ -28,7 +28,7 @@ function occupiesCalendar(draft) {
 
 export function renderAgenda(ctx) {
   const { state, view, brands, drafts, get, node, button, brandTone, brandIdentity, localDate,
-    displayTime, dateLabel, offsetDate, badge, draftTitle, destinationLabel, destinationFor, statuses,
+    displayTime, dateLabel, offsetDate, badge, draftTitle, destinationLabel, destinationFor, statusLabel,
     openDraft, openNewIdea, render } = ctx;
   const viewChanged = currentView !== view;
   selectView(view);
@@ -97,7 +97,7 @@ export function renderAgenda(ctx) {
         slot.append(brandIdentity(brand), node('span', draftTitle(draft), 'slot-title'),
           node('span', draftDestination(draft, destinationFor, destinationLabel, true), 'slot-meta subtle'),
           node('span', displayTime(draft.scheduledAt, brand.timezone, false), 'slot-meta subtle'),
-          draft.due ? badge('Due', 'attention') : badge(statuses[draft.status], draft.status));
+          draft.due ? badge('Due', 'attention') : badge(statusLabel(draft), draft.status));
         day.append(slot);
       }
       if (!slots.length && date >= today) {
@@ -122,7 +122,7 @@ const needsReconciliation = (draft) => ['uncertain', 'publish_uncertain', 'queue
 
 export function renderQueue(ctx) {
   const { view, brands, drafts, get, node, button, brandIdentity, badge, draftTitle,
-    destinationLabel, destinationFor, draftAttention, statuses, openDraft, render } = ctx;
+    destinationLabel, destinationFor, draftAttention, statusLabel, openDraft, render } = ctx;
   selectView(view);
   const reminders = get('reminders');
   const queue = get('queue');
@@ -171,7 +171,7 @@ export function renderQueue(ctx) {
   queue.replaceChildren(...[...visibleDrafts].sort((a, b) => priority(a) - priority(b) || b.updatedAt.localeCompare(a.updatedAt)).map((draft) => {
     const card = button('', () => openDraft(draft.id), 'card');
     const meta = node('span', null, 'meta');
-    meta.append(badge(statuses[draft.status], draft.status));
+    meta.append(badge(statusLabel(draft), draft.status));
     const attention = draftAttention(draft);
     if (attention) meta.append(badge(attention, 'attention'));
     card.dataset.focusKey = 'draft:' + draft.id;

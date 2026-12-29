@@ -10,7 +10,7 @@ import { createAdmin } from '../admin.mjs';
 import { demoBrands, newInstance, provision } from '../config.mjs';
 import { createApp } from '../server.mjs';
 
-async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emdashRequest, checkPublicPage) {
+async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emdashRequest, checkPublicPage, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-catalog-'));
   const dbPath = join(dir, 'catalog.sqlite');
   const config = newInstance(demoBrands);
@@ -40,7 +40,7 @@ async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emda
   let app, session;
   async function start() {
     if (app) await stop();
-    app = await createApp({ dbPath, config, dataDir: dir, lookupPages, queueBuffer, emdashRequest, checkPublicPage, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
+    app = await createApp({ dbPath, config, dataDir: dir, lookupPages, queueBuffer, emdashRequest, checkPublicPage, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus, ...options });
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
     session = await ownerSession('http://127.0.0.1:' + app.server.address().port, session ? undefined : owner);
@@ -76,7 +76,7 @@ async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emda
     });
     await api('accounts/' + id + '/discover', {});
   };
-  return { origin: `http://127.0.0.1:${app.server.address().port}`, api, editor, account, dbPath, sent, discoveredTokens, checks, restart: start, release: () => app.releaseArticles() };
+  return { origin: `http://127.0.0.1:${app.server.address().port}`, api, editor, account, dbPath, sent, discoveredTokens, checks, restart: start, release: () => app.releaseArticles(), check: () => app.checkPublications() };
 }
 
 test('EmDash imports once and releases only the selected, unchanged revisions at a verified public URL', async t => {
@@ -1021,4 +1021,75 @@ test('authenticated EmDash wakeups target one entry and race safely with fallbac
   assert.equal(await status('pier'), 'queue_uncertain');
   assert.equal(await status('unapproved'), 'draft');
   assert.deepEqual(sent, ['pier', 'ferry', 'missed']);
+});
+
+test('publication tracking checks only due queue IDs, coalesces checks and retries just the EmDash receipt', async t => {
+  const origin = 'https://blog.example.test';
+  const settings = { POSTBOX_EMDASH_ORIGIN: origin, POSTBOX_EMDASH_BRAND_ID: 'tide', POSTBOX_ENABLE_BUFFER_QUEUE: '1',
+    POSTBOX_TRACK_BUFFER: '1', POSTBOX_BRIEF_TOKEN: crypto.randomUUID(), POSTBOX_EMDASH_RESULTS_TOKEN: crypto.randomUUID(),
+    POSTBOX_EMDASH_RESULTS_URL: origin + '/api/results' };
+  for (const [key, value] of Object.entries(settings)) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  let time = Date.parse('2031-05-01T19:59:00Z');
+  const checks = [], sends = [], events = [];
+  const url = 'https://www.facebook.com/permalink.php?story_fbid=456&id=123';
+  const app = await fixture(t, undefined, () => [{ id: 'coast0', network: 'facebook_page', name: 'News' }], undefined, async ({ text }) => {
+    sends.push(text);
+    return { status: 'queued', id: 'post-' + sends.length, dueAt: '2031-05-01T20:00:00Z' };
+  }, async (_, options) => options.method === 'HEAD' ? new Response(null) :
+    Response.json({ id: 'ferry', live: true, title: 'Ferry', summary: '', url: origin + '/posts/ferry' }), undefined, {
+    clock: () => new Date(time),
+    getBufferStatus: async ({ bufferId, channelId }) => {
+      checks.push({ bufferId, channelId });
+      if (checks.length === 1) throw new Error('private upstream error');
+      return { status: 'sent', externalLink: url + '&tracking=private#fragment', sentAt: '2031-05-01T20:00:20Z' };
+    },
+    publicationRequest: async (endpoint, options) => {
+      const event = JSON.parse(options.body);
+      events.push({ event, endpoint, key: options.headers['Idempotency-Key'], redirect: options.redirect,
+        authorized: options.headers.Authorization === 'Bearer ' + settings.POSTBOX_EMDASH_RESULTS_TOKEN });
+      return new Response(null, { status: events.length === 1 ? 503 : 202 });
+    },
+  });
+  const { api, account, check } = app;
+  await account('coast');
+  const { channel } = await api('channels', { brandId: 'tide', accountId: 'coast', targetId: 'coast0', network: 'facebook_page', name: 'News' });
+  const idea = await api('emdash', { id: 'ferry' });
+  const { draft } = await api('drafts', { ideaId: idea.id, channel: channel.id, text: 'Private draft' }, 201);
+  const path = 'drafts/' + draft.id + '/queue_buffer';
+  const body = { ideaId: idea.id, channel: channel.id, version: 1, confirm: true, mentions: [] };
+  body.articleUrl = idea.articleUrl;
+  await api(path, body);
+  await check();
+  assert.equal(checks.length, 0);
+  time += 60000;
+  await Promise.all([check(), check()]);
+  await check();
+  assert.deepEqual(checks, [{ bufferId: 'post-1', channelId: 'coast0' }]);
+  assert.equal(events.length, 0);
+  time += 60000;
+  await app.restart();
+  await check();
+  const state = await api('state');
+  const row = state.drafts.find(d => d.id === draft.id);
+  assert.equal(row.status, 'buffer_queued');
+  assert.deepEqual(row.publication, { status: 'sent', url, sentAt: '2031-05-01T20:00:20.000Z' });
+  assert.doesNotMatch(JSON.stringify(state), /api\/results|publicationNotifyAt|publicationCheckAt|private upstream|tracking=private/);
+  assert.equal(events.length, 1);
+  const eventId = events[0].key;
+  assert.ok(eventId);
+  assert.deepEqual(events[0], { event: { eventId, id: 'ferry', network: 'facebook_page', sentAt: row.publication.sentAt, url },
+    endpoint: settings.POSTBOX_EMDASH_RESULTS_URL, key: eventId, authorized: true, redirect: 'error' });
+  await app.restart();
+  time += 60000;
+  await check();
+  time += 600000;
+  await check();
+  assert.deepEqual(events, [events[0], events[0]]);
+  assert.equal(checks.length, 2);
+  await api(path, body, 409);
+  assert.deepEqual(sends, ['Private draft']);
 });

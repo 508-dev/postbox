@@ -226,3 +226,17 @@ Send `POST /api/v1/drafts/{id}/{action}` with `{"version":1}` using the actual c
 Errors use `{error:{code,message}}`. Recheck credentials on 401. Stop on forbidden actions (403) or missing or inaccessible objects (404). Correct invalid input (400, 413, 415). Refresh state on conflicts (409) and review the changed copy before proceeding. After transport errors, inspect state and any external destination before another attempt. Never automatically retry handoffs or publication. A successful direct write sets `postId` to the provider ID or URI. A manual resolution can record publication without a provider ID. After an interrupted write, startup changes `publishing` to `publish_uncertain`. Summary counts include both kinds of uncertainty.
 
 Future SEO tasks and email delivery can use separate resources scoped by instance and brand with their own permissions and delivery receipts. The current email channel holds editorial text only.
+
+## Publication results and optional EmDash receipts
+
+A confirmed handoff keeps its existing draft status and duplicate guard. For direct posts and checked Buffer queue entries, `draft.publication` contains `status`, nullable `sentAt` (UTC) and nullable `url`. Only `sent` confirms publication. A Buffer status change advances the revision. A saved Buffer draft is never polled. See [publication results](providers.md#find-the-published-posts).
+
+Outbound receipts are disabled by default. Implement a receiving endpoint on the configured EmDash HTTPS origin first. Configure `POSTBOX_EMDASH_RESULTS_URL` with its exact path, without credentials, query or fragment, and provide a dedicated `POSTBOX_EMDASH_RESULTS_TOKEN` on both sides. Keep both separate from the brief and inbound publication webhook credentials. The existing [blog publication sender](https://github.com/508-dev/blog/pull/50) handles the opposite direction.
+
+For confirmed posts on linked articles in the configured brand, Postbox sends one event per draft via JSON POST with `Authorization: Bearer <results token>` and `Idempotency-Key` equal to `eventId`. Example payload
+
+```json
+{"eventId":"509407ad-a8cd-41e5-967c-472f4453f0a1","id":"ferry","network":"threads","sentAt":"2031-05-01T20:00:20.000Z","url":"https://www.threads.net/@tide/post/123"}
+```
+
+Authenticate the bearer token, deduplicate by event ID and return 2xx after storing the result. No copy, account credentials or editor identity are included. Treat links as untrusted data. Receipt delivery runs each minute, without redirects, with a five-second timeout. Timeouts, HTTP 429 and 5xx retry up to seven times with the same ID across restarts. Other HTTP failures stop immediately. Check draft activity for delivery or failure. Removing configuration pauses delivery. A pending event cannot be sent to a different endpoint. No historical backfill runs.

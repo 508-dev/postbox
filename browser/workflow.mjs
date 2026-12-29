@@ -76,7 +76,7 @@ async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, m
   await page.fill('#setup-confirm', ownerPassword);
   await page.click('#setup-finish');
   await page.waitForSelector('#queue .card');
-  return { page, now, capture, token, reader, editor, dir };
+  return { page, now, checkPublications: app.checkPublications, capture, token, reader, editor, dir };
 }
 
 test('claim with a code alone, create the owner login and add a first brand without an ID', async t => {
@@ -2552,8 +2552,13 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
     ['fern', 'linkedin', 'Fern & Fold', 'We’re bringing our print workshop to the waterfront. Meet the artists behind this year’s coastal series.'],
     ['fern', 'bluesky', 'fern.example', 'One ferry, two inks and a morning by the water. See you on the pier!'],
   ];
-  const { page, capture } = await desk(t, {
+  let blueskyStatus = 'scheduled', blueskyId;
+  const { page, capture, now, checkPublications } = await desk(t, {
     discover: async () => targets.map(([, network, name]) => ({ network, name, id: network })),
+    getBufferStatus: async ({ channelId }) => channelId === 'bluesky' ? { status: blueskyStatus } : {
+      status: 'sent', sentAt: '2030-06-05T18:00:20Z',
+      externalLink: channelId === 'linkedin' ? 'https://www.linkedin.com/feed/update/urn:li:share:123/' : 'https://www.facebook.com/permalink.php?story_fbid=456&id=123&utm_source=fixture',
+    },
     lookupPages: async () => [{ id: '121', name: 'Island Arts' }],
     queueBuffer: async delivery => {
       sent.push(delivery);
@@ -2578,7 +2583,8 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
       await post('facebook-pages', { brandId, channel: channel.id, mode: 'scan' });
       mentions = [{ id: '121', name: 'Island Arts', start: text.indexOf('@') }];
     }
-    await post('drafts', { ideaId: ideas.find(i => i.brandId === brandId).id, channel: channel.id, text, mentions });
+    const { draft } = await post('drafts', { ideaId: ideas.find(i => i.brandId === brandId).id, channel: channel.id, text, mentions });
+    if (network === 'bluesky') blueskyId = draft.id;
   }
   await page.evaluate(id => history.replaceState(null, '', '#/ideas/' + id), ideas[0].id);
   await page.reload();
@@ -2625,10 +2631,45 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   await page.getByText('Post queued', { exact: true }).waitFor();
   await page.locator('#queue-home:enabled').waitFor();
   await capture('queue-complete');
+  const blueskyRow = page.locator('.queue-post').filter({ hasText: 'Bluesky' });
+  for (const [status, label, summary] of [
+    ['sending', 'Sending from Buffer', '1 pending'],
+    ['unavailable', 'Buffer status unavailable', '1 to check'],
+    ['scheduled', 'Queued ·', '1 queued'],
+  ]) {
+    blueskyStatus = status;
+    const response = await page.request.post(new URL('/api/v1/drafts/' + blueskyId + '/buffer-status', page.url()).href,
+      { headers, data: {} });
+    assert.equal(response.status(), status === 'unavailable' ? 502 : 200);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await blueskyRow.getByText(label).waitFor();
+    assert.equal(await page.innerText('.queue-progress'), summary);
+    if (status === 'sending') await capture('publication-sending');
+    if (status === 'scheduled') await capture('publication-recovered');
+  }
   await page.click('#queue-home');
   await page.waitForFunction(() => location.hash === '' && !document.querySelector('#drawer').open);
   assert.match(await page.innerText('#workspace-message'), /1 queued/);
   assert.equal(sent.length, 4);
+  await page.reload();
+  await page.click('#publication-results summary');
+  now.setTime(Date.parse('2030-06-05T18:01:00Z'));
+  await checkPublications();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForSelector('#publication-count:has-text("2 published")');
+  assert.equal(await page.locator('.publication-row').count(), 4);
+  assert.equal(await page.locator('#publication-list section').count(), 1);
+  assert.equal(await page.locator('#publication-list a').count(), 2);
+  assert.equal(await page.locator('#publication-list a[href*="facebook.com"]').getAttribute('href'),
+    'https://www.facebook.com/permalink.php?story_fbid=456&id=123');
+  assert.equal(await page.locator('#publication-list a[href*="linkedin.com"]').getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(sent.length, 4);
+  await page.mouse.move(0, 0);
+  await capture('publication-results');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#publication-results').scrollIntoViewIfNeeded();
+  assert.ok(await page.locator('#publication-list').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture('publication-mobile');
 });
 
 async function articleDesk(t, checkPublicPage, queueBuffer) {

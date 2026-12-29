@@ -12,7 +12,7 @@ Sign in as the local owner or an administrator. Open [Settings → Edit brand](i
    | `posts:write` | Create an approved [text draft](https://developers.buffer.com/examples/create-draft-post.html) or schedule public posts when queueing is enabled. |
    | `posts:read` | Optional. Check a saved post’s [current status](https://developers.buffer.com/types/PostStatus.html) in Buffer or scan saved drafts for Facebook and LinkedIn Page tags. |
 
-   Read access includes posts and the queue. Status checks request only the saved post ID, channel ID and status. Page scans request only channel IDs and Facebook annotations. Leave the other permissions off. Buffer's write permission is broader than saving drafts. Treat the key as sensitive across every organization it can access.
+   Read access includes posts and the queue. Status checks request only the saved post ID, channel ID, status, due time, send time and final link. Page scans request only channel IDs and Facebook annotations. Leave the other permissions off. Buffer's write permission is broader than saving drafts. Treat the key as sensitive across every organization it can access.
 2. Open [Connect Buffer](images/buffer-connect.png). Paste the key in **Buffer API key**, then select **Find organizations**. Postbox sends the key to Buffer for lookup without saving it. Choose your organization by name and select your existing plan.
 3. Postbox copies the organization name. Expand **Customize the display name** to change it locally. Optionally enter the [key expiry date](images/buffer-expiry.png) from [Buffer’s API settings](https://support.buffer.com/en-us/articles/how-to-create-your-buffer-api-key-ShIgYVwM6j).
 4. Choose **Connect and assign channels**. Postbox stores the key privately. For each [channel found](images/channel-assignment.png), select a brand and click **Assign**. Repeat for every channel you want.
@@ -101,6 +101,14 @@ The owner, administrators and publishers can queue public posts for their brands
 2. Check the [saved text, Page tags, brands and Buffer destinations](images/queue-review.png). Deselect any posts to skip. When a channel has multiple drafts, choose one. Edit copy or tags in the editor before confirming. Existing Buffer drafts must be scheduled in Buffer. Scheduled reminders and time-limited ideas are excluded because the next slot could conflict with them.
 3. Check the [public release confirmation](images/queue-review-mobile.png) and choose **Approve & queue**. Each post goes to the [next available slot](https://developers.buffer.com/guides/posts-and-scheduling.html) in its own channel’s schedule. A slot could be very soon. Keep the page open until the [results](images/queue-results.png) appear.
 4. Choose [**Go home**](images/queue-complete.png) to return to the planner with the result count. Postbox records the time Buffer returns in the brand’s timezone. Manage queued posts in Buffer. If approval is required there, a draft may remain unscheduled. For an unconfirmed result, inspect the queue, drafts and sent posts in Buffer before resolving it in Postbox. Check each card before another attempt. Postbox never automatically retries a public request.
+
+### Find the published posts
+
+Open [**Publication results**](images/publication-results.png) above the calendar, including [on mobile](images/publication-mobile.png). The brand filter applies here too. Each idea groups its channels. Choose a channel to inspect its handoff history or **View post** to open a reported link. A successful direct publish is recorded immediately. Some networks return only an ID. Postbox never opens these links for you.
+
+**Queued in Buffer** means the channel has a slot. **Published** means Buffer reported `sent` or a direct publish succeeded. Buffer checks require `posts:read`. Postbox looks up only known IDs of newly queued posts, starting at their scheduled time, up to five per minute across the instance. No account history scan runs. Set `POSTBOX_TRACK_BUFFER=0` to disable automatic checks. You can still use **Check Buffer status** in the draft.
+
+For temporary failures or delays, Postbox backs off from one minute to twelve hours. A new future slot defers the next check. After repeated failures, inspect the draft and check Buffer manually. Missing links, failed checks and delivery errors never trigger a resend. For an uncertain handoff, check the original account before resolving it.
 
 ### Reconnect a Buffer channel
 
