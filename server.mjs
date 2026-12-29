@@ -19,6 +19,7 @@ import { createWritingAccess } from './ai-access.mjs';
 import { createWorkspaces } from './workspaces.mjs';
 import { createTeams, canManage, canReview, canDeliver } from './teams.mjs';
 import { createPublicPages } from './public-pages.mjs';
+import { createPublications, publicationView } from './publications.mjs';
 import { createEmDash } from './emdash.mjs';
 
 const active = new Set(['draft', 'review', 'approved', 'scheduled']);
@@ -195,7 +196,7 @@ function viewIdea(row, now) {
   return { ...idea, ...(articleUrl && { articleUrl, articleState }), expired: expired(row, now) };
 }
 
-export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest, checkPublicPage,
+export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest, publicationRequest, checkPublicPage,
   monitoring, reporter, oidcFetch, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, oidcFetch, now: authClock ?? (() => clock().getTime()) });
@@ -238,6 +239,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     throw error;
   }
 
+  const publications = createPublications({ db, catalog, now, log, emdash, getBufferStatus, request: publicationRequest });
   const joinedDrafts = 'SELECT d.*, i.brandId, i.expiresAt FROM drafts d JOIN ideas i ON i.id = d.ideaId';
   const getDraft = id => sql(`${joinedDrafts} WHERE d.id = ?`).get(id);
 
@@ -288,7 +290,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   async function viewDraft(row, user, at, channels) {
     channels ??= await catalog.channels(row.brandId);
     const channel = channels.find(channel => channel.id === row.channel);
-    const { expiresAt, pageTags, createdBy, ...draft } = row;
+    const { expiresAt, pageTags, createdBy, publication, publicationCheckAt, publicationNotifyAt, ...draft } = row;
+    if (publication) draft.publication = publicationView(publication);
     if (pageTags && canDeliver(user) && library) {
       const pages = library.pages(channel?.network);
       const savedTags = JSON.parse(pageTags);
@@ -753,6 +756,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
           row.bufferId = outcome.id;
           row.scheduledAt = new Date(outcome.dueAt).toISOString();
           row.status = 'buffer_queued';
+          await publications.queued(row);
           return save(row, user, now(), row.status);
         }
         if (known && outcome.status === 'draft') {
@@ -770,6 +774,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
             /^[A-Za-z0-9._:/%~-]{1,512}$/.test(outcome.id) && !outcome.id.includes(delivery.token)) {
           row.status = 'published';
           row.postId = outcome.id;
+          await publications.direct(row, delivery, outcome);
           return save(row, user, now(), 'published');
         }
         row.status = rejected ? beforeDelivery(row) : 'publish_uncertain';
@@ -1122,7 +1127,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const destination = await catalog.delivery(row.brandId, row.channel);
       if (!destination) throw new HttpError(409, 'unavailable', 'Check the Buffer connection for this destination.');
       try {
-        return { status: await getBufferStatus({ ...destination, bufferId: row.bufferId }) };
+        const status = await publications.check(row, destination);
+        if (status === 'unavailable') throw new Error();
+        return { status };
       } catch {
         throw new HttpError(502, 'status_unavailable', 'Could not check Buffer. Check posts:read, channel access and request limits.');
       }
@@ -1220,7 +1227,13 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     timer = setInterval(releaseArticles, 60_000);
     timer.unref();
   }
-  return { server, releaseArticles, async close() {
+  const publicationTimer = setInterval(() => {
+    publications.run().catch(() => console.error('Publication result check failed.'));
+  }, 60_000);
+  publicationTimer.unref();
+  return { server, releaseArticles, checkPublications: publications.run, async close() {
+    clearInterval(publicationTimer);
+    await publications.close();
     clearInterval(timer);
     operations?.stop();
     await running;

@@ -87,14 +87,15 @@ export async function readBufferPages({ token, channelId, organizationId, networ
 
 export async function readBufferStatus({ token, channelId, bufferId, fetchImpl = globalThis.fetch }) {
   const reply = await discoverJson(fetchImpl, BUFFER_URL, bufferRequest(token,
-    'query PostStatus($input: PostInput!) { post(input: $input) { id channelId status } }',
+    'query PostStatus($input: PostInput!) { post(input: $input) { id channelId status sentAt externalLink dueAt } }',
     { input: { id: bufferId } }));
   const post = reply.data?.post;
   if (reply.errors || !post || post.id !== bufferId || post.channelId !== channelId ||
       !['draft', 'error', 'needs_approval', 'scheduled', 'sending', 'sent'].includes(post.status)) {
     throw new Error('Buffer status unavailable.');
   }
-  return post.status;
+  const { status, sentAt, externalLink, dueAt } = post;
+  return { status, sentAt, externalLink, dueAt };
 }
 
 export async function discoverTargets({ provider, token, remoteId, organizations = false, reportIssue, fetchImpl = globalThis.fetch } = {}) {

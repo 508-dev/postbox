@@ -158,9 +158,9 @@ function writeRequest({ provider, remoteId, token, text, draftId, version }, tar
         url: `https://${host}/api/v1/statuses`,
         requestOptions: options(token, { status: text, visibility: 'public' }, { 'Idempotency-Key': key }),
         readId: async (response, signal) => {
-          const { id } = await readJson(response, signal);
+          const { id, url } = await readJson(response, signal);
           if (!matches(id, NUMERIC_ID)) throw new Error();
-          return id;
+          return typeof url === 'string' && URL.parse(url)?.origin === 'https://' + host ? { id, url } : { id };
         },
       };
     }
@@ -201,7 +201,8 @@ export async function publishSocial({ fetchImpl = globalThis.fetch, ...input } =
     return await request(fetchImpl, write.url, write.requestOptions, async (response, signal) => {
       if (response.status >= 400 && response.status < 500 && response.status !== 408) return rejection;
       if (!response.ok) throw new Error();
-      return { status: 'success', id: await write.readId(response, signal) };
+      const post = await write.readId(response, signal);
+      return { status: 'success', ...(typeof post === 'string' ? { id: post } : post) };
     });
   } catch {
     return { status: 'uncertain', message: uncertain.social };

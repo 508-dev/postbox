@@ -76,7 +76,7 @@ async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, m
   await page.fill('#setup-confirm', ownerPassword);
   await page.click('#setup-finish');
   await page.waitForSelector('#queue .card');
-  return { page, now, capture, token, reader, editor, dir };
+  return { page, now, checkPublications: app.checkPublications, capture, token, reader, editor, dir };
 }
 
 test('claim with a code alone, create the owner login and add a first brand without an ID', async t => {
@@ -2552,8 +2552,12 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
     ['fern', 'linkedin', 'Fern & Fold', 'We’re bringing our print workshop to the waterfront. Meet the artists behind this year’s coastal series.'],
     ['fern', 'bluesky', 'fern.example', 'One ferry, two inks and a morning by the water. See you on the pier!'],
   ];
-  const { page, capture } = await desk(t, {
+  const { page, capture, now, checkPublications } = await desk(t, {
     discover: async () => targets.map(([, network, name]) => ({ network, name, id: network })),
+    getBufferStatus: async ({ channelId }) => channelId === 'bluesky' ? { status: 'scheduled' } : {
+      status: 'sent', sentAt: '2030-06-05T18:00:20Z',
+      externalLink: channelId === 'linkedin' ? 'https://www.linkedin.com/feed/update/urn:li:share:123/' : 'https://www.facebook.com/123/posts/456',
+    },
     lookupPages: async () => [{ id: '121', name: 'Island Arts' }],
     queueBuffer: async delivery => {
       sent.push(delivery);
@@ -2629,6 +2633,23 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   await page.waitForFunction(() => location.hash === '' && !document.querySelector('#drawer').open);
   assert.match(await page.innerText('#workspace-message'), /1 queued/);
   assert.equal(sent.length, 4);
+  await page.reload();
+  await page.click('#publication-results summary');
+  now.setTime(Date.parse('2030-06-05T18:01:00Z'));
+  await checkPublications();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForSelector('#publication-count:has-text("2 published")');
+  assert.equal(await page.locator('.publication-row').count(), 4);
+  assert.equal(await page.locator('#publication-list section').count(), 1);
+  assert.equal(await page.locator('#publication-list a').count(), 2);
+  assert.equal(await page.locator('#publication-list a[href*="linkedin.com"]').getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(sent.length, 4);
+  await page.mouse.move(0, 0);
+  await capture('publication-results');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#publication-results').scrollIntoViewIfNeeded();
+  assert.ok(await page.locator('#publication-list').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture('publication-mobile');
 });
 
 async function articleDesk(t, checkPublicPage, queueBuffer) {

@@ -47,6 +47,15 @@ const statuses = {
   publishing: 'Publishing', publish_uncertain: 'Public post unconfirmed', published: 'Published',
   uncertain: 'Needs reconciliation', archived: 'Archived',
 };
+const publicationLabels = new Map([
+  ['sent', 'Published'], ['error', 'Failed in Buffer'], ['sending', 'Sending from Buffer'],
+  ['unavailable', 'Buffer status unavailable'], ['unconfirmed', 'Check Buffer'],
+  ['needs_approval', 'Needs approval in Buffer'], ['draft', 'Draft in Buffer'],
+]);
+function statusLabel(draft) {
+  return publicationLabels.get(draft?.publication?.status) ?? statuses[draft?.status];
+}
+
 const labels = {
   cancel_release: 'Cancel automatic release',
   edit: 'Edit copy', submit: 'Submit for review', approve: 'Approve',
@@ -55,6 +64,13 @@ const labels = {
 };
 
 const historyLabels = {
+  publication_notified: 'Publication receipt delivered to EmDash',
+  publication_notify_failed: 'EmDash receipt delivery failed',
+  buffer_status_sent: 'Buffer confirmed publication', buffer_status_sending: 'Buffer is sending',
+  buffer_status_unavailable: 'Could not reach Buffer for a status update',
+  buffer_status_scheduled: 'Buffer confirmed scheduling', buffer_status_error: 'Buffer reported a failure',
+  buffer_status_unconfirmed: 'Automatic checks stopped · check Buffer',
+  buffer_status_draft: 'Returned to draft in Buffer', buffer_status_needs_approval: 'Awaiting Buffer approval',
   queue_live: 'Approved for Buffer when the linked page goes live',
   cancel_release: 'Cancelled automatic release', article_changed: 'Page link changed or unavailable · review again',
   access_denied: 'Provider denied access',
@@ -303,12 +319,13 @@ function openWorkspaceItem(kind, key, date) {
 
 const releasing = draft => ['waiting_live', 'queueing'].includes(draft.status);
 function hasLinkedDraft(snapshot) {
-  return snapshot.ideas.some(i => i.articleState === 'draft' && i.articleUrl);
+  return snapshot.ideas.some(i => i.articleState === 'draft' && i.articleUrl) ||
+    snapshot.drafts.some(d => d.status === 'buffer_queued' && d.publication?.status !== 'sent');
 }
 
-function watchingRelease(discover) {
+function watchingRelease(discover, manualId) {
   return token && state && !document.hidden && !get('workspace').hidden && !writing && !reading &&
-    (state.drafts.some(releasing) || (discover && hasLinkedDraft(state)) ||
+    ((manualId && panel?.id === manualId) || state.drafts.some(releasing) || (discover && hasLinkedDraft(state)) ||
      (panel?.updateArticle && state.ideas.some(i => i.id === panel.id && i.articleState === 'draft')));
 }
 
@@ -332,10 +349,10 @@ async function readReleases(discover) {
   return combineStates(sources.get('') ?? localState, peers.map(l => [l.id, l.name, sources.get(l.id)]));
 }
 
-async function updateReleases(discover = false) {
-  if (backgroundReading || !watchingRelease(discover)) return;
+async function updateReleases(discover = false, manualId) {
+  if (backgroundReading || !watchingRelease(discover, manualId)) return;
   const session = sessionVersion, previous = state, view = workspaceView;
-  const current = () => session === sessionVersion && view === workspaceView && previous === state && watchingRelease(discover);
+  const current = () => session === sessionVersion && view === workspaceView && previous === state && watchingRelease(discover, manualId);
   backgroundReading = true;
   try {
     const next = await readReleases(discover);
@@ -364,7 +381,7 @@ async function updateReleases(discover = false) {
     panel.updateReleases?.(fresh, idea);
     for (const control of get('drawer-object').querySelectorAll('[data-release-id]')) {
       const draft = fresh.get(control.dataset.releaseId);
-      if (draft) control.textContent = statuses[draft.status] + ' · ' + destinationLabel(destinationFor(draft)) +
+      if (draft) control.textContent = statusLabel(draft) + ' · ' + destinationLabel(destinationFor(draft)) +
         ' · ' + draft.text.slice(0, 80);
     }
   } catch (error) {
@@ -753,7 +770,7 @@ function render() {
   const ctx = {
     state, view, brands, drafts, get, node, button, brandTone, brandIdentity, localDate,
     displayTime, dateLabel, offsetDate, badge, draftTitle, destinationLabel, destinationFor,
-    draftAttention, statuses, render,
+    draftAttention, statusLabel, render,
     openDraft: combined ? (id) => openWorkspaceItem('drafts', id) : openDraft,
     openNewIdea: combined ? (id, date) => openWorkspaceItem('brands', id, date) : openNewIdea,
   };
@@ -802,6 +819,7 @@ function render() {
     return card;
   }));
   renderQueue(ctx);
+  renderPublications(ideas, drafts, ctx.openDraft);
   if (!ideas.length) get('ideas').append(node('p', 'No ideas in this view.', 'empty'));
   agenda.scrollLeft = agendaScroll;
   if (focusKey) {
@@ -1203,7 +1221,65 @@ function appendImageLink(container, value) {
   container.append(image);
 }
 
+function renderPublications(ideas, drafts, showDraft) {
+  const results = get('publication-results');
+  const list = get('publication-list');
+  const rows = drafts.filter(d => ['buffer_queued', 'published', 'queue_uncertain', 'publish_uncertain'].includes(d.status))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const groups = new Map();
+  const byId = new Map(ideas.map(i => [i.id, i]));
+  let live = 0, problems = 0;
+  for (const row of rows) {
+    const idea = byId.get(row.ideaId);
+    if (!idea) continue;
+    const key = idea.groupId || idea.id;
+    if (!groups.has(key)) groups.set(key, { title: idea.title, drafts: [] });
+    groups.get(key).drafts.push(row);
+    if (row.status === 'published' || row.publication?.status === 'sent') live++;
+    else if (row.status.endsWith('_uncertain') || (row.publication && !['scheduled', 'sending'].includes(row.publication.status))) problems++;
+  }
+  results.hidden = !groups.size;
+  const count = [live + ' published', problems && problems + ' to check',
+    rows.length - live - problems && (rows.length - live - problems) + ' pending'].filter(Boolean).join(' · ');
+  if (get('publication-count').textContent !== count) get('publication-count').textContent = count;
+  const scroll = list.scrollTop;
+  list.replaceChildren();
+  for (const group of groups.values()) {
+    const section = node('section');
+    section.append(node('h3', group.title));
+    for (const draft of group.drafts) {
+      const brand = brandFor(draft.brandId);
+      const destination = destinationFor(draft);
+      const line = node('div', null, 'publication-row');
+      const open = button('', () => showDraft(draft.id));
+      open.dataset.focusKey = 'result:' + draft.id;
+      const network = state.networks.find(n => n.id === destination.network)?.name || destination.network;
+      const account = destination.targetName || destination.name;
+      open.append(brandIdentity(brand, [network, account !== brand.name && account !== network && account,
+        destination.provider === 'buffer' ? 'Buffer' : 'Direct'].filter(Boolean).join(' · ')));
+      const at = draft.publication?.sentAt;
+      const published = draft.status === 'published' || draft.publication?.status === 'sent';
+      line.append(open, node('span', statusLabel(draft) + (at && Number.isFinite(Date.parse(at)) ?
+        ' · ' + displayTime(at, brand.timezone) : ''), published ? 'result-live' : 'subtle'));
+      const link = viewPostLink(draft, destination);
+      if (link) {
+        link.dataset.focusKey = 'post:' + draft.id;
+        line.append(link);
+      } else if (published) line.append(node('span', 'No link returned', 'subtle'));
+      section.append(line);
+    }
+    list.append(section);
+  }
+  list.scrollTop = scroll;
+}
+
 function viewPostLink(draft, destination) {
+  if (draft.publication?.status === 'sent' && typeof draft.publication.url === 'string') {
+    const url = URL.parse(draft.publication.url);
+    if (url?.protocol === 'https:' && !url.username && !url.password) {
+      return externalLink(url.href, 'View post ↗', 'view-post-link');
+    }
+  }
   if (draft.status !== 'published' || destination.provider !== 'bluesky' || !draft.postId) return;
   const match = /^at:\/\/(did:(?:plc|web):[A-Za-z0-9._:%-]+)\/app\.bsky\.feed\.post\/([A-Za-z0-9._~:-]{1,512})$/.exec(draft.postId);
   if (!match || match[0] !== draft.postId || match[2] === '.' || match[2] === '..') return;
@@ -1346,7 +1422,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
   }
   if (idea.expiresAt) context.append(node('p', (idea.expired ? 'Expired ' : 'Expires ') + displayTime(idea.expiresAt, brandFor(idea.brandId).timezone), 'subtle'));
   for (const draft of state.drafts.filter(d => d.ideaId === id && d.status !== 'archived')) {
-    const link = button(statuses[draft.status] + ' · ' + destinationLabel(destinationFor(draft)) + ' · ' +
+    const link = button(statusLabel(draft) + ' · ' + destinationLabel(destinationFor(draft)) + ' · ' +
       draft.text.slice(0, 80), () => openDraft(draft.id), 'saved-draft-link');
     link.dataset.releaseId = draft.id;
     context.append(link);
@@ -1441,7 +1517,7 @@ function openAdaptation(idea, groups, previous) {
   for (const draft of attached) {
     const destination = destinationFor(draft);
     if (destination && !configured(destination)) {
-      const link = button(statuses[draft.status] + ' · ' + destinationLabel(destination) + ' · ' +
+      const link = button(statusLabel(draft) + ' · ' + destinationLabel(destination) + ' · ' +
         draft.text.slice(0, 80), () => openDraft(draft.id), 'saved-draft-link');
       link.dataset.releaseId = draft.id;
       get('drawer-object').append(link);
@@ -1451,7 +1527,7 @@ function openAdaptation(idea, groups, previous) {
     form, save, idea, groups, previous,
     pagePreference: groups.some(g => g.destinations.some(d => pageLookup(d) || usesHandles(d))) ? pagePreference : null,
     existing: Map.groupBy(attached, d => d.ideaId + '/' + d.channel),
-    openDraft, statuses,
+    openDraft, statusLabel,
     saveDraft: async (draft, changes) => {
       const { draft: updated } = await api('/drafts/' + draft.id + '/edit', { ...changes, version: draft.version });
       if (panel === current && get('drawer').open && workspaceView === current.workspace) {
@@ -1552,7 +1628,7 @@ function openBufferReview(idea, included) {
     },
     root: get('drawer-object'), drafts, enabled: state.bufferQueueEnabled, articleState: idea.articleState,
     destinationFor, brandFor, networkName: d => state.networks.find(n => n.id === d.network).name,
-    statuses, textUsage, node, button, brandIdentity, displayTime,
+    statusLabel, textUsage, node, button, brandIdentity, displayTime,
     active: () => current === panel && dialog.open && token === session && workspaceView === localView,
     busy(value) {
       writing = value;
@@ -1584,7 +1660,7 @@ function renderDraftContext(id) {
   }
   const brand = brandFor(draft.brandId);
   const meta = node('div', null, 'meta');
-  meta.append(brandIdentity(brand, destinationLabel(destinationFor(draft))), badge(statuses[draft.status], draft.status));
+  meta.append(brandIdentity(brand, destinationLabel(destinationFor(draft))), badge(statusLabel(draft), draft.status));
   const attention = draftAttention(draft);
   if (attention) meta.append(badge(attention, 'attention'));
   const destination = destinationFor(draft);
@@ -1628,7 +1704,8 @@ function renderDraftContext(id) {
       target.append(node('p', 'Publish becomes available when this draft is due.', 'subtle'));
     }
   }
-  if (draft.scheduledAt) target.append(node('p', 'Scheduled · ' + displayTime(draft.scheduledAt, brand.timezone), 'subtle'));
+  if (draft.publication?.sentAt && Number.isFinite(Date.parse(draft.publication.sentAt))) target.append(node('p', 'Published · ' + displayTime(draft.publication.sentAt, brand.timezone), 'subtle'));
+  else if (draft.scheduledAt && draft.publication?.status !== 'sent') target.append(node('p', 'Scheduled · ' + displayTime(draft.scheduledAt, brand.timezone), 'subtle'));
   const expiresAt = state.ideas.find((idea) => idea.id === draft.ideaId)?.expiresAt;
   if (expiresAt) target.append(node('p', (draft.expired ? 'Idea expired ' : 'Idea expires ') + displayTime(expiresAt, brand.timezone), 'subtle'));
   if (draft.note) target.append(node('p', 'Review note · ' + draft.note, 'prose'));
@@ -1645,6 +1722,9 @@ function renderDraftContext(id) {
         result.textContent = 'Checking Buffer…';
         try {
           const { status } = await localApi('/drafts/' + draft.id + '/buffer-status', {});
+          if (draft.status === 'buffer_queued' && panel?.id === draft.id) {
+            await updateReleases(true, draft.id);
+          }
           result.textContent = 'In Buffer now · ' + status.replaceAll('_', ' ') + '. Postbox keeps the original handoff record.';
         } catch (error) { result.textContent = error.message; }
         finally { check.disabled = false; }
@@ -3322,6 +3402,8 @@ function clearSession() {
   targets.clear();
   workspaceStatus('');
   get('workspace-filter').replaceChildren();
+  get('publication-results').open = false;
+  get('publication-count').textContent = '';
   get('drawer-workspace').textContent = '';
   panel = undefined;
   get('drawer').close();
@@ -3329,7 +3411,7 @@ function clearSession() {
   get('drawer-form').replaceChildren();
   drawerError('');
   get('drawer-title').textContent = '';
-  for (const id of ['agenda', 'ideas', 'queue', 'brand-filter', 'identity', 'week-range', 'idea-count', 'draft-count', 'reminders']) {
+  for (const id of ['agenda', 'ideas', 'queue', 'brand-filter', 'identity', 'week-range', 'idea-count', 'draft-count', 'reminders', 'publication-list']) {
     get(id).replaceChildren();
   }
   notice('');

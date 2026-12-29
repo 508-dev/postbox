@@ -335,7 +335,9 @@ test('Buffer status is a single read bound to both saved identifiers', async () 
     assert.equal(init.redirect, 'error');
     return Response.json(reply);
   } });
-  assert.equal(await check({ data: { post } }), 'scheduled');
+  assert.equal((await check({ data: { post } })).status, 'scheduled');
+  const sent = { status: 'sent', sentAt: '2030-05-11T12:00:00Z', externalLink: 'https://bsky.app/profile/example.test/post/abc', dueAt: null };
+  assert.deepEqual(await check({ data: { post: { ...post, ...sent } } }), sent);
   for (const change of [{ id: 'other' }, { status: 'unknown' }, { channelId: 'other' }]) {
     await assert.rejects(check({ data: { post: { ...post, ...change } } }));
   }

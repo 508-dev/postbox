@@ -216,7 +216,7 @@ export function rewriteTools({ input, title, brief, guidance, writer, generate, 
 }
 
 export function mountAdaptation({ form, save, idea, groups, previous, profiles, networkName, active, generate, pagePreference,
-  setup, single, workspace, saveIdea, chooseChannels, onGuardChange, existing, openDraft, statuses, saveDraft, ui }) {
+  setup, single, workspace, saveIdea, chooseChannels, onGuardChange, existing, openDraft, statusLabel, saveDraft, ui }) {
   const { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity } = ui;
   form.className = 'adapt';
   const solo = groups.length === 1;
@@ -543,7 +543,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     if (attached.length) {
       const links = node('div', null, 'actions saved-drafts');
       for (const [index, draft] of attached.entries()) {
-        const label = statuses[draft.status] + (index ? ' · ' + draft.text.slice(0, 48) : '');
+        const label = statusLabel(draft) + (index ? ' · ' + draft.text.slice(0, 48) : '');
         const link = button(!index && draft.status === 'draft' ? 'Open draft' : 'Open draft · ' + label, () => openDraft(draft.id), 'saved-draft-link');
         savedLinks.set(draft.id, { link, index });
         links.append(link);
@@ -964,7 +964,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       row.pick.checked = row.check.checked;
       row.clear.hidden = !row.note.value;
       const editing = editedDraft(row);
-      row.state.textContent = row.saved ? (editing ? 'Unsaved changes' : statuses[row.draft?.status] || 'Saved') : row.hasDraft ? (row.check.checked ? 'Another draft' : 'In queue') : !row.check.checked ? 'Skipped' :
+      row.state.textContent = row.saved ? (editing ? 'Unsaved changes' : statusLabel(row.draft) || 'Saved') : row.hasDraft ? (row.check.checked ? 'Another draft' : 'In queue') : !row.check.checked ? 'Skipped' :
         stale(row) ? 'Out of date' : !row.linked ? '' : p ? 'Copy of main post' : 'Linked';
       row.state.classList.toggle('outdated', !!stale(row) && row.check.checked);
       row.pick.parentElement.classList.toggle('is-skipped', !row.saved && !row.check.checked);
@@ -1041,7 +1041,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     updateReleases(fresh) {
       for (const [id, { link, index }] of savedLinks) {
         const latest = fresh.get(id);
-        if (latest) link.textContent = 'Open draft · ' + statuses[latest.status] + (index ? ' · ' + latest.text.slice(0, 48) : '');
+        if (latest) link.textContent = 'Open draft · ' + statusLabel(latest) + (index ? ' · ' + latest.text.slice(0, 48) : '');
       }
       for (const row of rows) {
         const latest = fresh.get(row.draft?.id);
@@ -1049,7 +1049,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
         // Never rebase an unsaved edit onto a newer revision.
         if (editedDraft(row) || latest.text !== row.draft.text ||
             JSON.stringify(latest.mentions) !== JSON.stringify(row.draft.mentions)) {
-          row.error.textContent = 'Status changed to ' + statuses[latest.status] + '. Keep a copy of your edits and reopen this draft.';
+          row.error.textContent = 'Status changed to ' + statusLabel(latest) + '. Keep a copy of your edits and reopen this draft.';
         } else row.draft = latest;
       }
       sync();
