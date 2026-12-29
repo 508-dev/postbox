@@ -1389,7 +1389,7 @@ function openAdaptation(idea, groups, previous) {
       }
     } : null,
     profiles: (localState.inference?.profiles || []).filter(p => p.textModel),
-    setup: !link && localState.inference ? snapshot => {
+    setup: !link && localState.user.role === 'owner' && localState.inference ? snapshot => {
       clearFormGuard();
       openWriting('', { idea, groups, snapshot });
     } : null,
@@ -2542,7 +2542,7 @@ function openSettings(message = '') {
   }
   const federation = button('Connected Postbox instances', openFederation);
   federation.id = 'federation';
-  if (state.inference) controls.append(button('Writing & images', () => openWriting()));
+  if (state.user.role === 'owner' && state.inference) controls.append(button('Writing & images', () => openWriting()));
   if (state.user.canManageLogin) controls.append(button('Email & password', openLogin), securityButton());
   if (localPermission('canManageTeams')) controls.append(button('Team', () => openTeam()));
   if (owner) controls.append(federation);

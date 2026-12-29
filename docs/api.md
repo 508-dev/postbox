@@ -50,7 +50,7 @@ A receiving owner may use `POST /workspaces/{linkId}/drafts/{draftId}/{action}` 
 
 ## Optional writing and image assistant
 
-Only the owner can use these endpoints. Owner state includes `inference` with the configured `gateways` and a list of `profiles` without API keys. See [provider setup and data sharing](assistant.md).
+Only the owner manages profiles or generates images. A signed-in editor with an [operator grant](assistant.md#share-text-profiles-with-an-editor) can use `inference/generate` for text and receives only `id`, `name`, `provider` and `textModel` for granted profiles in state. Owner state includes `inference` with the configured `gateways` and a list of `profiles` without API keys. See [provider setup and data sharing](assistant.md).
 
 | POST path under `/api/v1` | JSON body | Result |
 | --- | --- | --- |

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { createAdmin, isPending, issueSetupCode, writePrivate } from './admin.mjs';
 import { demoBrands, newInstance, provision, ssoWriter, validate } from './config.mjs';
+import { setTextAccess } from './inference.mjs';
 import { createOperations } from './operations.mjs';
 import { createReporter } from './sentry.mjs';
 
@@ -217,6 +218,9 @@ async function run() {
     } finally {
       lock.close();
     }
+  } else if (command === 'text-access' && args.length === 2) {
+    const count = setTextAccess(dir, readConfig(), args[0], args[1]);
+    console.log('Granted text profiles: %d', count);
   } else if (command === 'setup-code' && !args.length) {
     const config = readConfig({ allowPending: true });
     if (!isPending(config)) throw new Error('Postbox is already set up.');
@@ -268,7 +272,7 @@ async function run() {
   } else if (command === 'serve' && !args.length) {
     await serve();
   } else {
-    throw new Error('Usage: node cli.mjs init --demo | init <id> "<brand>" <timezone> | add <user> <role> <brandIds> | add-sso-writer <brandId> <email> <subject> "<team>" [--dry-run] | serve | sentry-test | trace-test | setup-code | reset-owner | migrate-postgres');
+    throw new Error('Usage: node cli.mjs init --demo | init <id> "<brand>" <timezone> | add <user> <role> <brandIds> | add-sso-writer <brandId> <email> <subject> "<team>" [--dry-run] | text-access <email> grant|revoke | serve | sentry-test | trace-test | setup-code | reset-owner | migrate-postgres');
   }
 }
 

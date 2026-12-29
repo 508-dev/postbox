@@ -1,8 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createAdmin } from '../admin.mjs';
 import { demoBrands, newInstance, provision, validate } from '../config.mjs';
@@ -305,4 +306,52 @@ test('publishers can confirm only their brands, including after the article chec
   await api('team', { action: 'saveTeam', ...group });
   assert.equal((await api(release, approval, await pub.signIn())).draft.status, 'waiting_live');
   assert.deepEqual(sent, [input.text]);
+});
+
+test('text grants follow the invited login, pin models and never grant administration or delivery', async t => {
+  let calls = 0;
+  const { api, configFile, legacy, agent } = await fixture(t, { inferenceFetch: async () => {
+    calls++;
+    return Response.json({ choices: [{ message: { content: 'By ferry' } }] });
+  } });
+  const email = 'invitee@example.test';
+  const access = action => execFileSync(process.execPath, ['cli.mjs', 'text-access', email, action],
+    { env: { ...process.env, POSTBOX_DATA: dirname(configFile) } });
+  const invite = () => api('team', { action: 'invite', email, brandIds: ['tide'] });
+  const join = ({ code }) => api('auth/join', { email, code, password: 'An imaginary testing password' }, {});
+  const invitation = await invite();
+  const profile = { name: 'Studio', provider: 'openai', textModel: 'mock', imageModel: 'pictures' };
+  const { profiles: [{ id }] } = await api('inference/save', { ...profile, apiKey: 'fake-key' });
+  access('grant');
+  const session = await join(invitation);
+  const { user, inference, brands } = await api('state', undefined, session);
+  assert.deepEqual(brands.map(b => b.id), ['tide']);
+  assert.deepEqual(inference, { profiles: [{ id, name: 'Studio', provider: 'openai', textModel: 'mock' }] });
+  assert.equal(user.role, 'editor');
+  assert.equal(user.canBatch, true);
+  const generate = { id, kind: 'text', prompt: 'Travel by water' };
+  const run = (actor, expected = 403, body = generate) => api('inference/generate', body, actor, expected);
+  assert.deepEqual(await run(session, 200), { text: 'By ferry' });
+  for (const actor of [agent, legacy]) await run(actor);
+  await run(session, 403, { ...generate, kind: 'image' });
+  await api('inference/remove', { id }, session, 403);
+  await api('inference/save', { ...profile, id }, session, 403);
+  const { idea: mine } = await api('ideas', idea, session, 201);
+  const { drafts: [draft] } = await api('draft-batch', { ideaId: mine.id, drafts: [copy] }, session, 201);
+  await api('drafts/' + draft.id + '/approve', { version: 1 }, session, 403);
+  await api('ideas', { ...idea, brandId: 'fern' }, session, 404);
+  const { profiles: [, extra] } = await api('inference/save', { ...profile, name: 'Other', apiKey: 'fake-key' });
+  await run(session, 403, { ...generate, id: extra.id });
+  await api('inference/save', { ...profile, id, textModel: 'different' });
+  await run(session);
+  access('grant');
+  await run(session, 200);
+  access('revoke');
+  await run(session);
+  assert.equal((await api('state', undefined, session)).inference, undefined);
+  access('grant');
+  await api('team', { action: 'revoke', name: user.name });
+  await run(session, 401);
+  await run(await join(await invite()));
+  assert.equal(calls, 2);
 });

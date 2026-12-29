@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { writePrivate } from './admin.mjs';
 import { InferenceError, runInference, validateImage } from './inference-adapters.mjs';
@@ -33,6 +33,29 @@ function trustedGateways() {
     .map(url => url.trim().replace(/\/$/, ''))
     .filter(validGateway);
   return [...new Set(urls)];
+}
+
+// An invitation has the same account identity after acceptance. Re-inviting
+// the same email creates a different identity and cannot inherit access.
+function grantFile(dir, user) {
+  const identity = createHash('sha256').update(user.tokenHash).digest('hex');
+  return join(dir, 'inference.json.writer-' + identity);
+}
+
+export function setTextAccess(dir, config, email, action) {
+  const user = config.users.find(u => u.role === 'editor' && u.login?.email === email.toLowerCase());
+  if (!user) throw new Error('Choose an existing editor login.');
+  const path = grantFile(dir, user);
+  if (action === 'revoke') {
+    rmSync(path, { force: true });
+    return 0;
+  }
+  if (action !== 'grant') throw new Error('Choose grant or revoke.');
+  const { profiles } = JSON.parse(readFileSync(join(dir, 'inference.json'), 'utf8'));
+  const allowed = profiles.filter(p => p.textModel).map(({ id, textModel }) => ({ id, textModel }));
+  if (!allowed.length) throw new Error('Configure a text profile first.');
+  writePrivate(path, JSON.stringify(allowed) + '\n');
+  return allowed.length;
 }
 
 export function createInference({ dir, HttpError, observe, fetchImpl = globalThis.fetch }) {
@@ -133,7 +156,20 @@ export function createInference({ dir, HttpError, observe, fetchImpl = globalThi
     return write(profiles.filter(profile => profile.id !== id));
   }
 
-  async function generate(input) {
+  function forEditor(user, profiles) {
+    if (user.role !== 'editor' || !user.login || user.delegated) return [];
+    try {
+      const allowed = JSON.parse(readFileSync(grantFile(dir, user), 'utf8'));
+      return (profiles ?? read()).filter(p => p.textModel && allowed.some(
+        entry => entry.id === p.id && entry.textModel === p.textModel
+      )).map(({ id, name, provider, textModel }) => ({ id, name, provider, textModel }));
+    } catch {
+      // Missing or unreadable grant files must never break normal editing.
+      return [];
+    }
+  }
+
+  async function generate(input, editor) {
     const { id, kind, prompt, text, image } = inputObject(input);
     if (kind !== 'text' && kind !== 'image') invalid('Invalid inference kind.');
     string(prompt, 'prompt', 4000, { required: true });
@@ -141,7 +177,12 @@ export function createInference({ dir, HttpError, observe, fetchImpl = globalThi
     if (kind === 'text' && image !== undefined) invalid('Images are only accepted for image generation.');
     if (image !== undefined && !validateImage(image)) invalid('Invalid inference image.');
 
-    const profile = find(read(), id);
+    const profiles = read();
+    // Check against the same profile snapshot used to send the request.
+    if (editor && (kind !== 'text' || !forEditor(editor, profiles).some(p => p.id === id))) {
+      throw new HttpError(403, 'forbidden', 'This writing profile is unavailable.');
+    }
+    const profile = find(profiles, id);
     const { provider, apiKey } = profile;
     const baseUrl = endpoint(provider, profile.baseUrl);
     if (kind === 'image' && provider === 'anthropic') invalid('Anthropic profiles support text generation only.');
@@ -176,5 +217,5 @@ export function createInference({ dir, HttpError, observe, fetchImpl = globalThi
     throw new HttpError(502, 'inference_failed', 'Inference generation failed.');
   }
 
-  return { info: () => info(), save, remove, generate };
+  return { info: () => info(), forEditor, save, remove, generate };
 }

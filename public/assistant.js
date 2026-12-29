@@ -103,7 +103,7 @@ export function mountAssistant({ form, input, destination, brand, idea, info, ap
   const profiles = info.profiles || [];
   const panel = node('details', null, 'inference-box inference-composer');
   panel.id = 'assistant-panel';
-  panel.append(node('summary', 'Writing & image assistant'));
+  panel.append(node('summary', info.gateways ? 'Writing & image assistant' : 'Writing assistant'));
   form.append(panel);
   const body = node('div', null, 'inference-stack');
   panel.append(body);

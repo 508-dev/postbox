@@ -1,6 +1,19 @@
 # Write and illustrate posts with an optional assistant
 
-Postbox works without an AI account. The owner can add several profiles, pick a different one for each task and remove them at any time. Profiles are shared across the owner's brands. Collaborators, agent tokens and federated readers cannot use them.
+Postbox works without an AI account. The owner can add several profiles, pick a different one for each task and remove them at any time. Profiles are shared across the owner's brands. Editors need an explicit grant for text generation. Agent tokens and federated readers have no assistant access.
+
+## Share text profiles with an editor
+
+An operator can grant a local editor access to every currently configured text model. Review the profiles and provider spending limits first. The editor can send arbitrary prompts at your expense. Run either command in the app container, substituting the editor’s login email.
+
+```sh
+node cli.mjs text-access editor@example.org grant
+node cli.mjs text-access editor@example.org revoke
+```
+
+You can grant access while an invitation is pending. The editor must sign in, then refresh and open an idea to [adapt and save channel drafts](images/editor-writing.png) for their existing brands. The grant adds batch drafting and text generation. It gives no image generation, profile management, approval or publishing rights.
+
+New profiles and changed models require another grant. Revoking access blocks new requests immediately. A request already sent may finish. Re-inviting someone creates a fresh account without the old grant. Keep the private `inference.json.writer-*` files with your data backups.
 
 ## Start with one profile
 
