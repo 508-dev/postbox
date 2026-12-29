@@ -20,7 +20,7 @@ function selectedIdeaBrands(page) {
   return page.locator('.idea-choice input:checked').evaluateAll(checked => checked.map(input => input.value));
 }
 
-async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, emdashRequest, sendBuffer, queueBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
+async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, emdashRequest, checkPublicPage, sendBuffer, queueBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
   if (separate) config.brands[0].overview = false;
@@ -34,7 +34,7 @@ async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, m
   const now = new Date('2030-06-03T17:00:00Z');
   if (!unclaimed) await seedDemo({ config, dbPath, databaseUrl, token, now });
   const admin = createAdmin({ dir, config });
-  const app = await createApp({ config, admin, lookupPages, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, emdashRequest, inferenceFetch, dbPath, databaseUrl, sendBuffer, queueBuffer, discover, publish, clock: () => now });
+  const app = await createApp({ config, admin, lookupPages, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, emdashRequest, checkPublicPage, inferenceFetch, dbPath, databaseUrl, sendBuffer, queueBuffer, discover, publish, clock: () => now });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -2613,9 +2613,9 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   assert.equal(sent.length, 4);
 });
 
-async function articleDesk(t) {
+async function articleDesk(t, checkPublicPage) {
   const origin = 'https://blog.example.test';
-  const settings = { POSTBOX_EMDASH_ORIGIN: origin, POSTBOX_BRIEF_TOKEN: crypto.randomUUID(),
+  const settings = checkPublicPage ? { POSTBOX_ENABLE_BUFFER_QUEUE: '1' } : { POSTBOX_EMDASH_ORIGIN: origin, POSTBOX_BRIEF_TOKEN: crypto.randomUUID(),
     POSTBOX_EMDASH_BRAND_ID: 'tide', POSTBOX_ENABLE_BUFFER_QUEUE: '1' };
   for (const [name, value] of Object.entries(settings)) {
     const old = process.env[name];
@@ -2624,7 +2624,7 @@ async function articleDesk(t) {
   }
   const brief = { title: 'Crossing at sunrise', summary: 'Meet at the pier.', id: 'ferry', authorEmail: 'writer@example.test', url: origin + '/posts/ferry', live: false };
   const { page, capture } = await desk(t, {
-    emdashRequest: async () => Response.json(brief),
+    checkPublicPage, emdashRequest: async () => Response.json(brief),
     discover: async () => ['linkedin', 'bluesky'].map(network => ({ network, id: network, name: 'Tide Atlas' })),
     queueBuffer: () => assert.fail('Waiting posts must stay local.'),
   });
@@ -2693,9 +2693,9 @@ test('EmDash link opens an editable idea and the owner can hold or cancel releas
   await page.check('#queue-confirm');
   await capture('queue-live');
   await page.click('#queue-submit');
-  await page.getByText('Waiting for publication').waitFor();
+  await page.waitForSelector('#queue-count:has-text("Waiting for publication")');
   await page.click('#queue-home');
-  await page.locator('#queue .card').filter({ hasText: 'Waiting for article' }).click();
+  await page.locator('#queue .card').filter({ hasText: 'Waiting for publication' }).click();
   await page.click('[data-action=cancel_release]');
   await page.click('#drawer-form button.primary');
   await page.locator('#drawer-object .badge').filter({ hasText: 'Draft' }).waitFor();
@@ -2840,4 +2840,53 @@ test('AI access is explicit about review edits, reveals once and revokes a singl
   await page.goto(a.reviewUrl);
   await page.waitForFunction(() => Array.from(document.querySelectorAll('textarea')).some(el => el.value === 'Catch the first ferry.'));
   await capture('ai-draft-review');
+});
+
+test('manual page link supports site setup, selective release, edits and removal without EmDash', async t => {
+  let status = 'draft';
+  const { page, capture, post } = await articleDesk(t, async () => status);
+  const { idea } = await post('ideas', { title: 'First ferry to Northbay', brandId: 'tide' });
+  const base = new URL(page.url()).origin;
+  const address = base + '/#/ideas/' + idea.id;
+  await page.reload();
+  await page.waitForSelector('#queue .card');
+  await page.goto(address);
+  const press = name => page.getByRole('button', { name, exact: true }).click();
+  await press('Attach page URL');
+  await press('Manage supported sites');
+  const site = 'https://tideatlas.example.org';
+  await page.fill('#public-sites', site);
+  await capture('public-sites');
+  await press('Save sites');
+  await page.fill('#page-url', site + '/routes/northbay');
+  await press('Save & check page');
+  await page.getByText('Waiting for page', { exact: true }).waitFor();
+  await page.fill('#main-post', 'Catch the sunrise on the first ferry to Northbay. See the summer timetable at ' + site + '/routes/northbay');
+  await page.click('#save-variants');
+  await page.waitForSelector('#queue .card:has-text("Catch the sunrise")');
+  await page.goto(address);
+  await page.click('#review-buffer');
+  await page.getByText('0 of 2 selected').waitFor();
+  await page.locator('.queue-post').filter({ hasText: 'LinkedIn' }).locator('input').check();
+  await page.check('#queue-confirm');
+  await capture('public-page-review');
+  await page.click('#queue-submit');
+  await page.waitForSelector('#queue-count:has-text("Waiting for publication")');
+  await press('Back to editor');
+  await press('Edit link');
+  await page.fill('#page-url', site + '/northbay');
+  await capture('public-page-edit');
+  await press('Save & check page');
+  await page.getByText(site + '/northbay', { exact: true }).waitFor();
+  assert.equal(await page.locator('#queue .card:has-text("Waiting for publication")').count(), 0);
+  status = 'unavailable';
+  await press('Check now');
+  await page.getByText('Check unavailable', { exact: true }).waitFor();
+  status = 'live';
+  await press('Check now');
+  await page.getByText('Page live', { exact: true }).waitFor();
+  await press('Edit link');
+  page.once('dialog', d => d.accept());
+  await press('Remove link');
+  await page.getByRole('button', { name: 'Attach page URL' }).waitFor();
 });

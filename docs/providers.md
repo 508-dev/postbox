@@ -18,6 +18,39 @@ Sign in as the local owner or an administrator. Open [Settings → Edit brand](i
 4. Choose **Connect and assign channels**. Postbox stores the key privately. For each [channel found](images/channel-assignment.png), select a brand and click **Assign**. Repeat for every channel you want.
 5. Select the new destination when drafting. After approval, **Send to Buffer drafts** creates one draft. The owner, administrators and publishers can use [Check Buffer status](images/buffer-status.png) on a draft with a returned ID. This preserves the original handoff record. Scheduling in Postbox creates a reminder. It never starts a background send.
 
+### Queue when a public page goes live
+
+1. As the local owner, open [Settings → Supported sites](images/public-sites.png).
+   Enter each HTTPS origin on its own line, including any subdomain you use.
+   For example, `https://blog.example.org` covers only that host. Save the list.
+2. Open an ordinary idea and choose **Attach page URL**. Paste the final public
+   URL without credentials, query strings or fragments. **Save & check page**
+   checks it now. Add the link to your post text yourself if you want it there.
+3. With the [Buffer queue enabled](#queue-saved-posts-for-publication), open
+   [Review & queue](images/public-page-review.png). Owners, administrators and
+   publishers can select saved drafts for their own brands. Confirm the selection
+   and choose **Queue when live**. Unchecked channels stay in Postbox.
+   For an already live page, use **Approve & queue** instead.
+
+Postbox checks the exact URL with an anonymous HTTPS HEAD request when you save,
+review or approve, and about once a minute while drafts are waiting. You can also
+use **Check now**. A 404 means **Waiting for page**. A 200 with `text/html` means
+**Page live** and authorizes release of previously selected drafts to the next
+Buffer slot. Redirects, other responses, private addresses, DNS errors and
+timeouts pause release. Existing approvals stay pending and checks resume
+automatically. A check alone never approves a draft.
+
+Use sites that return a genuine 404 until publication. A login screen, placeholder
+or custom error page that returns 200 HTML also counts as live. For a blog with
+an explicit publication signal, see [EmDash](#emdash-articles).
+
+Choose [Edit link](images/public-page-edit.png) to change or remove it. The link
+applies to all brand versions of the idea. A change returns outstanding reviews,
+approvals and schedules to Draft and requires fresh approval. It leaves the text
+and already queued posts alone. Resolve any uncertain delivery first. To stop
+one waiting draft, choose **Cancel automatic release**. Cancel or move all waiting
+drafts before removing a supported site.
+
 ### EmDash articles
 
 Set `POSTBOX_EMDASH_ORIGIN` to the blog’s HTTPS origin without a trailing slash.

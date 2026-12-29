@@ -27,7 +27,7 @@ for (const [network, prefix] of [
   blocked.addSubnet(network, prefix, 'ipv6');
 }
 
-function publicAddress({ address, family }) {
+export function publicAddress({ address, family }) {
   if (typeof address !== 'string' || address.includes('%') || isIP(address) !== family) return false;
   if (family === 4) return !blocked.check(address, 'ipv4');
   return family === 6 && globalIPv6.check(address, 'ipv6') && !blocked.check(address, 'ipv6');
