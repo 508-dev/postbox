@@ -1,3 +1,4 @@
+import { setTextAccess } from '../inference.mjs';
 import { call as mcpCall } from '../postbox-mcp.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -2981,4 +2982,40 @@ test('one brand edits one main post, uses its angle and preserves the original s
   await page.click('#save-idea');
   await page.getByText('Idea saved', { exact: true }).waitFor();
   assert.equal((await saved()).mainPost, original);
+});
+
+test('an invited editor adapts a post with a shared text profile and no owner controls', async t => {
+  const result = 'Catch the first ferry to Port Vale this Saturday for a day of open studios.';
+  const { page, capture, dir } = await desk(t, { inferenceFetch: async () =>
+    Response.json({ choices: [{ message: { content: result } }] }) });
+  const base = new URL(page.url()).origin;
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  const post = async (path, data) => {
+    const response = await page.request.post(base + '/api/v1/' + path, { headers, data });
+    assert.ok(response.ok());
+    return response.json();
+  };
+  const email = 'writer@example.test';
+  await post('inference/save', { name: 'Studio writer', provider: 'openrouter', textModel: 'fixture/writer', apiKey: 'fixture' });
+  const { idea } = await post('ideas', { brandId: 'tide', title: 'Saturday in Port Vale' });
+  const { code } = await post('team', { action: 'invite', email, brandIds: ['tide'] });
+  setTextAccess(dir, JSON.parse(await readFile(join(dir, 'config.json'), 'utf8')), email, 'grant');
+  await Promise.all([page.waitForResponse('**/auth/logout'), page.click('#sign-out')]);
+  await page.goto(base + '/#invite=' + code);
+  await page.waitForSelector('#join-guide');
+  await page.fill('#email', email);
+  await page.fill('#password', ownerPassword);
+  await page.fill('#password-confirm', ownerPassword);
+  await page.click('#email-form button');
+  await page.waitForSelector('#sign-out:visible');
+  await page.goto(base + '/#/ideas/' + idea.id);
+  assert.match(await page.innerText('#adapt-profile'), /Studio writer/);
+  await page.fill('#main-post', 'Port Vale studios open this Saturday. Take the first ferry.');
+  await page.click('#adapt-preview');
+  await page.waitForFunction(value => document.querySelector('#variant-0')?.value === value, result);
+  assert.equal(await page.locator('#save-idea, #review-buffer:visible, #inference-add').count(), 0);
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  await capture('editor-writing');
+  await page.click('#save-variants');
+  await page.locator('#queue .card:has-text("Catch the first ferry")').first().waitFor();
 });

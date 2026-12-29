@@ -112,7 +112,7 @@ function expired(row, now) {
 // external workspaces must never make their drafts visible to a local writer.
 const creator = user => user.login && !user.delegated ? user.name : null;
 
-const mayBatch = user => user.role === 'owner' || !!user.teamRole ||
+const mayBatch = user => user.role === 'owner' || !!user.teamRole || !!user.textProfiles?.length ||
   (user.delegated && user.role === 'delegate' && user.permissions.includes('draft'));
 
 const delegatedActionPermissions = new Map([
@@ -383,6 +383,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       canManageTeams: canManage(user), canManageIntegrations: canManage(user),
       canReview: canReview(user), canDeliver: canDeliver(user), canQueue: canDeliver(user),
     });
+    if (user.textProfiles?.length) {
+      identity.canBatch = true;
+      accounts.inference = { profiles: user.textProfiles };
+    }
     if (logins && !user.delegated && !user.login?.oidc && (user.role === 'owner' || user.login)) identity.canManageLogin = true;
     if (identity.canManageLogin && user.login?.digest) identity.protected = protectedLogin(user.login);
     if (user.role === 'delegate') {
@@ -808,7 +812,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (user.teamId && (!team || !user.login || user.role !== 'editor' || user.delegated || request.headers.authorization)) {
       throw new HttpError(403, 'forbidden', 'Sign in with an active team membership.');
     }
-    return { ...user, brands, teamRole: team?.role, teamName: team?.name };
+    const textProfiles = request.headers.authorization === undefined && user.role === 'editor'
+      ? inference?.forEditor(user) : undefined;
+    return { ...user, brands, teamRole: team?.role, teamName: team?.name, textProfiles };
   }
 
   const writing = admin && dataDir && createWritingAccess({
@@ -972,7 +978,12 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       return { ok: true };
     }
     if (path.startsWith('/api/v1/inference/')) {
-      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only the owner can use the assistant.');
+      if (user.role !== 'owner') {
+        if (path !== '/api/v1/inference/generate' || !user.textProfiles?.length) {
+          throw new HttpError(403, 'forbidden', 'Assistant access denied.');
+        }
+        return inference.generate(await readAuthorized(), user);
+      }
       if (!inference) missing();
       if (path === '/api/v1/inference/save') return inference.save(await readAuthorized());
       if (path === '/api/v1/inference/remove') return inference.remove(await readAuthorized());
@@ -1073,7 +1084,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     if (path === '/api/v1/drafts' || path === '/api/v1/draft-batch') {
       const batch = path === '/api/v1/draft-batch';
       if (batch && !mayBatch(user)) throw new HttpError(403, 'forbidden', 'Batch drafting is unavailable.');
-      const result = await createDraft(user, await readAuthorized(batch ? 1024 * 1024 : undefined), batch);
+      const body = await readAuthorized(batch ? 1024 * 1024 : undefined);
+      if (batch && user.textProfiles?.length && !mayBatch(authenticate(request))) {
+        throw new HttpError(403, 'forbidden', 'Batch drafting is unavailable.');
+      }
+      const result = await createDraft(user, body, batch);
       operations?.milestone('draft_created');
       response.statusCode = 201;
       return result;

@@ -305,7 +305,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   const channelInfo = node('span', '', 'subtle');
   const overview = node('div', null, 'adapt-line adapt-overview');
   overview.append(node('h3', 'Channel drafts'), channelInfo);
-  const standalone = button(workspace ? 'Single draft' : 'Single draft & images', single);
+  const standalone = button(workspace || !setup ? 'Single draft' : 'Single draft & images', single);
   standalone.id = 'single-draft';
   overview.append(standalone, start);
   const picker = node('div', null, 'adapt-picker');
