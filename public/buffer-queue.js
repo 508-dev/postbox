@@ -109,6 +109,10 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
 
   let started = false;
   const tracking = new Set(rows.filter(row => ['waiting_live', 'queueing'].includes(row.draft.status)));
+  function queuedLabel(draft, brand) {
+    return Number.isFinite(Date.parse(draft.scheduledAt))
+      ? 'Queued · ' + displayTime(draft.scheduledAt, brand.timezone) : 'Queued in Buffer';
+  }
   function update(fresh, idea) {
     for (const row of rows) {
       const latest = fresh.get(row.draft.id);
@@ -122,7 +126,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       const status = draft?.status;
       const queued = status === 'buffer_queued';
       const waiting = status === 'waiting_live' || status === 'queueing';
-      row.outcome.textContent = queued ? 'Queued · ' + displayTime(draft.scheduledAt, row.brand.timezone) :
+      row.outcome.textContent = queued ? queuedLabel(draft, row.brand) :
         status === 'queue_uncertain' ? 'Unconfirmed · Check Buffer before retrying' :
         status === 'draft' ? 'Draft · Review again' : statuses[status] ?? 'Refresh to check this draft';
       row.card.classList.toggle('queued', queued);
@@ -139,7 +143,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       }
       return;
     }
-    if (!tracking.size) return;
+    if (!defer || !tracking.size) return;
     const complete = totals.get('queued') === tracking.size && selected().every(row => tracking.has(row));
     count.textContent = complete ? 'Queued in Buffer' : 'Release status';
     const unchecked = selected().filter(row => !tracking.has(row)).length;
@@ -177,7 +181,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
             card.classList.add('queued');
           } else if (result.draft.status === 'buffer_queued') {
             queued++;
-            outcome.textContent = 'Queued · ' + displayTime(result.draft.scheduledAt, brand.timezone);
+            outcome.textContent = queuedLabel(result.draft, brand);
             card.classList.add('queued');
           } else {
             card.classList.add('blocked');
@@ -195,7 +199,8 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       progress.textContent = queued + (defer ? ' waiting for publication' : ' queued') +
         (attempted > queued ? ' · Check ' + (attempted - queued) + (defer ? ' in Postbox' : ' in Buffer') : '') +
         (chosen.length > attempted ? ' · ' + (chosen.length - attempted) + ' not attempted' : '');
-      try { await refresh(); }
+      let refreshed = false;
+      try { await refresh(); refreshed = true; }
       catch { progress.append(' · Refresh the planner to check status.'); }
       if (active()) {
         const complete = queued === chosen.length;
@@ -208,7 +213,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
           count.textContent = complete ? 'Waiting for publication' : 'Review your results';
           hint.textContent = 'Open a waiting draft to edit it or cancel automatic release.';
         }
-        if (defer && tracking.size) {
+        if (refreshed && tracking.size) {
           const fresh = snapshot();
           if ([...tracking].some(row => fresh.get(row.draft.id)?.status !== 'waiting_live')) update(fresh);
         }

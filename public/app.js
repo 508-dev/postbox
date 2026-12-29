@@ -1425,6 +1425,7 @@ function openAdaptation(idea, groups, previous) {
   });
   finish();
   function applyIdeaChanges(updated) {
+    sessionVersion++;
     for (const { idea: version } of groups) {
       Object.assign(version, updated.find(row => row.id === version.id));
     }
@@ -1452,6 +1453,7 @@ function openAdaptation(idea, groups, previous) {
     saveDraft: async (draft, changes) => {
       const { draft: updated } = await api('/drafts/' + draft.id + '/edit', { ...changes, version: draft.version });
       if (panel === current && get('drawer').open && workspaceView === current.workspace) {
+        sessionVersion++;
         state.drafts = state.drafts.map(item => item.id === updated.id ? updated : item);
         render();
       }

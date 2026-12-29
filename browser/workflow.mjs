@@ -2695,9 +2695,13 @@ test('EmDash link opens an editable idea and the owner can hold or cancel releas
   await page.locator('.queue-post').filter({ hasText: 'LinkedIn' }).locator('input').check();
   await page.check('#queue-confirm');
   await capture('queue-live');
+  await page.route('**/api/v1/state', route => route.abort(), { times: 1 });
   await page.click('#queue-submit');
+  await page.getByText(/Refresh the planner to check status/).waitFor();
+  assert.match(await page.locator('.queue-post').filter({ hasText: 'LinkedIn' }).innerText(), /Waiting for publication/);
   await page.waitForSelector('#queue-count:has-text("Waiting for publication")');
   await page.click('#queue-home');
+  await page.click('#refresh');
   await page.locator('#queue .card').filter({ hasText: 'Waiting for publication' }).click();
   await page.click('[data-action=cancel_release]');
   await page.click('#drawer-form button.primary');
@@ -3030,7 +3034,7 @@ test('publication updates review, queue and federated composer without replacing
   });
   const sent = [];
   const { page, capture, brief, post } = await articleDesk(t, undefined, async delivery => {
-    sent.push(delivery.text);
+    sent.push(delivery.network);
     return { status: 'queued', id: 'fixture', dueAt: '2030-06-04T16:00:00Z' };
   });
   const base = new URL(page.url()).origin;
@@ -3082,7 +3086,8 @@ test('publication updates review, queue and federated composer without replacing
   await remote.waitForSelector('.article-source:has-text("Article live")');
   assert.equal(await main.inputValue(), 'Unsaved alternate opening for the evening ferry.');
   assert.ok(await main.evaluate(el => document.activeElement === el));
-  assert.equal(sent.length, 1);
+  assert.deepEqual(sent, ['linkedin']);
+  assert.match(await page.locator('.queue-post').filter({ hasText: 'Bluesky' }).innerText(), /Hold for manual review/);
   await capture('release-updated');
   await hub.capture('release-remote');
   await combined.waitForSelector('#queue .card:has-text("Queued in Buffer")');
