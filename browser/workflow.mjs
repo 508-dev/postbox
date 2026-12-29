@@ -2616,7 +2616,7 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   assert.equal(sent.length, 4);
 });
 
-async function articleDesk(t, checkPublicPage) {
+async function articleDesk(t, checkPublicPage, queueBuffer) {
   const origin = 'https://blog.example.test';
   const settings = checkPublicPage ? { POSTBOX_ENABLE_BUFFER_QUEUE: '1' } : { POSTBOX_EMDASH_ORIGIN: origin, POSTBOX_BRIEF_TOKEN: crypto.randomUUID(),
     POSTBOX_EMDASH_BRAND_ID: 'tide', POSTBOX_ENABLE_BUFFER_QUEUE: '1' };
@@ -2629,7 +2629,7 @@ async function articleDesk(t, checkPublicPage) {
   const { page, capture } = await desk(t, {
     checkPublicPage, emdashRequest: async () => Response.json(brief),
     discover: async () => ['linkedin', 'bluesky'].map(network => ({ network, id: network, name: 'Tide Atlas' })),
-    queueBuffer: () => assert.fail('Waiting posts must stay local.'),
+    queueBuffer: queueBuffer ?? (() => assert.fail('Waiting posts must stay local.')),
   });
   const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
   async function post(route, data) {
@@ -3018,4 +3018,76 @@ test('an invited editor adapts a post with a shared text profile and no owner co
   await capture('editor-writing');
   await page.click('#save-variants');
   await page.locator('#queue .card:has-text("Catch the first ferry")').first().waitFor();
+});
+
+test('publication updates review, queue and federated composer without replacing edits', { timeout: 45000 }, async t => {
+  const secret = crypto.randomUUID();
+  const old = process.env.POSTBOX_EMDASH_WEBHOOK_TOKEN;
+  process.env.POSTBOX_EMDASH_WEBHOOK_TOKEN = secret;
+  t.after(() => {
+    if (old === undefined) delete process.env.POSTBOX_EMDASH_WEBHOOK_TOKEN;
+    else process.env.POSTBOX_EMDASH_WEBHOOK_TOKEN = old;
+  });
+  const sent = [];
+  const { page, capture, brief, post } = await articleDesk(t, undefined, async delivery => {
+    sent.push(delivery.text);
+    return { status: 'queued', id: 'fixture', dueAt: '2030-06-04T16:00:00Z' };
+  });
+  const base = new URL(page.url()).origin;
+  await page.goto(base + '/?emdash=ferry');
+  await page.fill('#main-post', 'The first ferry sails at sunrise. Meet us at the pier. ' + brief.url);
+  await page.click('#save-variants');
+  await page.waitForSelector('#queue .card:has-text("first ferry")');
+  await page.goto(base + '/?emdash=ferry');
+  await page.click('#review-buffer');
+  await page.locator('.queue-post').filter({ hasText: 'LinkedIn' }).locator('input').check();
+  await page.check('#queue-confirm');
+  await page.click('#queue-submit');
+  await page.getByText('Waiting for publication', { exact: true }).first().waitFor();
+  await page.waitForSelector('#queue-home');
+  const hub = await desk(t, { workspaceRequest: async ({ path, body, token }) => {
+    const r = await fetch(base + path, { method: body ? 'POST' : 'GET', body: JSON.stringify(body),
+      headers: { 'content-type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) } });
+    return { status: r.status, body: await r.json() };
+  } });
+  const { code } = await post('workspaces/invite', { name: 'Studio writer', brandIds: ['tide'], permissions: ['draft'] });
+  const remote = hub.page;
+  const headers = { 'X-Postbox-Session': await remote.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  const connect = await remote.request.post(new URL('/api/v1/workspaces/connect', remote.url()).href, {
+    headers, data: { name: 'Island Studio', origin: 'https://studio.example', code },
+  });
+  assert.ok(connect.ok(), 'Pairing failed');
+  await remote.reload();
+  await remote.selectOption('#workspace-filter', { label: 'All workspaces' });
+  await remote.locator('#queue .card:has-text("Waiting for publication")').first().waitFor();
+  const combined = await remote.context().newPage();
+  combined.setDefaultTimeout(12000);
+  await combined.addInitScript(id => sessionStorage.setItem('postbox-session', id), headers['X-Postbox-Session']);
+  await combined.goto(remote.url());
+  await combined.selectOption('#workspace-filter', { label: 'All workspaces' });
+  await combined.waitForSelector('#queue .card:has-text("Waiting for publication")');
+  // Drill through to the source and leave unsaved text in its open composer.
+  await remote.locator('#ideas .card:has-text("Crossing at sunrise")').first().click();
+  const main = remote.locator('#main-post');
+  await main.fill('Unsaved alternate opening for the evening ferry.');
+  await remote.locator('.adapt-card:has-text("Waiting for publication")').first().waitFor();
+  brief.live = true;
+  const response = await page.request.post(base + '/api/v1/emdash/published', {
+    headers: { Authorization: 'Bearer ' + secret }, data: { id: brief.id },
+  });
+  assert.equal(response.status(), 202);
+  await page.waitForSelector('#queue-count:has-text("Queued in Buffer")');
+  await page.waitForSelector('.article-source:has-text("Article live")');
+  await remote.waitForSelector('.adapt-card:has-text("Queued in Buffer")');
+  await remote.waitForSelector('.article-source:has-text("Article live")');
+  assert.equal(await main.inputValue(), 'Unsaved alternate opening for the evening ferry.');
+  assert.ok(await main.evaluate(el => document.activeElement === el));
+  assert.equal(sent.length, 1);
+  await capture('release-updated');
+  await hub.capture('release-remote');
+  await combined.waitForSelector('#queue .card:has-text("Queued in Buffer")');
+  await combined.close();
+  await page.click('#queue-home');
+  await page.waitForSelector('#queue .card:has-text("Queued in Buffer")');
+  await page.waitForSelector('#queue .card:has-text("first ferry"):has-text("Draft")');
 });

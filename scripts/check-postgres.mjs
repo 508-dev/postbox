@@ -48,9 +48,9 @@ try {
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  // Each desk needs a separate database. The suite uses 34 desks across 32
-  // tests, including multi-instance workflows. Leave room for new scenarios.
-  for (let i = 1; i <= 40; i++) docker('exec', name, 'createdb', '-U', 'postgres', 'browser_' + i);
+  // Each desk needs a separate database. Allow multiple desks per test for
+  // federated workflows, including cross-workspace release updates.
+  for (let i = 1; i <= 45; i++) docker('exec', name, 'createdb', '-U', 'postgres', 'browser_' + i);
   execFileSync(process.execPath, ['--test', 'browser/workflow.mjs'], {
     env: { ...process.env, POSTBOX_BROWSER_CLUSTER: url }, stdio: 'inherit', timeout: 300000,
   });

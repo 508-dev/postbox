@@ -301,13 +301,84 @@ function openWorkspaceItem(kind, key, date) {
   });
 }
 
+const releasing = draft => ['waiting_live', 'queueing'].includes(draft.status);
+function hasLinkedDraft(snapshot) {
+  return snapshot.ideas.some(i => i.articleState === 'draft' && i.articleUrl);
+}
+
+function watchingRelease(discover) {
+  return token && state && !document.hidden && !get('workspace').hidden && !writing && !reading &&
+    (state.drafts.some(releasing) || (discover && hasLinkedDraft(state)) ||
+     (panel?.updateArticle && state.ideas.some(i => i.id === panel.id && i.articleState === 'draft')));
+}
+
+// Combined IDs are namespaced. Reload only origins with pending releases.
+async function readReleases(discover) {
+  const local = () => localApi('/state', undefined, AbortSignal.timeout(12000));
+  if (workspaceView === localView) return { state: await local() };
+  if (workspaceView !== combinedView) return { state: await loadRemote(currentLink(), localState.user) };
+  const sources = new Map();
+  for (const { workspace, snapshot } of targets.values()) sources.set(workspace, snapshot);
+  const peers = links.filter(link => sources.has(link.id));
+  await Promise.all([...sources].map(async ([id, snapshot]) => {
+    if (!snapshot.drafts.some(releasing) && !(discover && hasLinkedDraft(snapshot))) return;
+    try {
+      sources.set(id, id ? await loadRemote(peers.find(l => l.id === id), localState.user) : await local());
+    } catch (error) {
+      if ([401, 403, 404].includes(error.status)) throw error;
+      // A transient outage on one peer should not hide other releases.
+    }
+  }));
+  return combineStates(sources.get('') ?? localState, peers.map(l => [l.id, l.name, sources.get(l.id)]));
+}
+
+async function updateReleases(discover = false) {
+  if (backgroundReading || !watchingRelease(discover)) return;
+  const session = sessionVersion, previous = state, view = workspaceView;
+  const current = () => session === sessionVersion && view === workspaceView && previous === state && watchingRelease(discover);
+  backgroundReading = true;
+  try {
+    const next = await readReleases(discover);
+    if (!current()) return;
+    const fresh = new Map(next.state.drafts.map(d => [d.id, d]));
+    const changed = previous.drafts.filter(d => {
+      const updated = fresh.get(d.id);
+      return updated?.version !== d.version && (releasing(d) || (updated && (releasing(updated) ||
+        ['buffer_queued', 'queue_uncertain'].includes(updated.status))));
+    });
+    const latest = new Map(next.state.ideas.map(i => [i.id, i]));
+    const updated = previous.ideas.filter(i => i.articleUrl && (i.articleState !== latest.get(i.id)?.articleState ||
+      i.articleUrl !== latest.get(i.id)?.articleUrl));
+    if (!changed.length && !updated.length) return;
+    if (next.targets) targets = next.targets;
+    state = next.state;
+    if (view === localView) localState = state;
+    render();
+    if (!get('drawer').open) return;
+    if (panel?.type === 'draft' && changed.some(d => d.id === panel.id)) renderDraftContext(panel.id);
+    if (!['idea', 'adapt'].includes(panel?.type)) return;
+    const idea = latest.get(panel.id);
+    if (!idea || !(changed.some(d => d.ideaId === panel.id) || updated.some(i => i.id === panel.id))) return;
+    panel.updateArticle?.(idea);
+    panel.updateReleases?.(fresh, idea);
+    for (const control of get('drawer-object').querySelectorAll('[data-release-id]')) {
+      const draft = fresh.get(control.dataset.releaseId);
+      if (draft) control.textContent = statuses[draft.status] + ' · ' + destinationLabel(destinationFor(draft)) +
+        ' · ' + draft.text.slice(0, 80);
+    }
+  } catch (error) {
+    if (current() && view !== localView && [403, 404].includes(error.status)) await refresh().catch(() => {});
+  } finally { backgroundReading = false; }
+}
+
 function canRefreshReminders() {
   return token && state && workspaceView === localView && !document.hidden && !get('workspace').hidden &&
     !get('drawer').open && !writing && !reading;
 }
 
 setInterval(async () => {
-  if (!canRefreshReminders() || backgroundReading) return;
+  if (!canRefreshReminders()) return updateReleases(true);
+  if (backgroundReading) return;
   const session = sessionVersion;
   backgroundReading = true;
   try {
@@ -327,6 +398,8 @@ setInterval(async () => {
     backgroundReading = false;
   }
 }, 60000);
+setInterval(updateReleases, 5000);
+document.addEventListener('visibilitychange', () => updateReleases(true));
 
 function options(select, entries, value) {
   const current = Array.from(select.options, (option) => [option.value, option.textContent]);
@@ -1200,20 +1273,26 @@ function openPageLink(idea) {
 }
 
 function articleInfo(idea, editable = false) {
-  if (workspaceView !== localView) return;
+  const remote = workspaceView !== localView;
   const manual = !idea.source;
-  const manage = editable && manual && !idea.expired && state.user.role === 'owner' && state.publicSites;
+  const manage = !remote && editable && manual && !idea.expired && state.user.role === 'owner' && state.publicSites;
   if (!idea.articleUrl && !manage) return;
   const row = node('div', null, 'meta article-source');
   if (idea.articleUrl) {
-    const live = idea.articleState === 'live';
-    const status = live ? 'Article live' : idea.articleState === 'draft' ? 'Article unpublished' : 'Article unavailable';
-    const pageStatus = live ? 'Page live' : idea.articleState === 'draft' ? 'Waiting for page' : 'Check unavailable';
-    row.append(badge(manual ? pageStatus : status, live ? 'approved' : 'attention'),
-      live ? externalLink(idea.articleUrl, idea.articleUrl) : node('span', idea.articleUrl));
+    const info = node('span', null, 'meta');
+    info.setAttribute('role', 'status');
+    row.append(info);
+    panel.updateArticle = latest => {
+      const live = latest.articleState === 'live';
+      const status = live ? 'Article live' : latest.articleState === 'draft' ? 'Article unpublished' : 'Article unavailable';
+      const pageStatus = live ? 'Page live' : latest.articleState === 'draft' ? 'Waiting for page' : 'Check unavailable';
+      info.replaceChildren(badge(manual ? pageStatus : status, live ? 'approved' : 'attention'));
+      if (!remote && latest.articleUrl) info.append(live ? externalLink(latest.articleUrl, latest.articleUrl) : node('span', latest.articleUrl));
+    };
+    panel.updateArticle(idea);
   }
   if (manage) row.append(button(idea.articleUrl ? 'Edit link' : 'Attach page URL', () => openPageLink(idea)));
-  if (manual && idea.articleUrl) {
+  if (!remote && manual && idea.articleUrl) {
     if (editable && localPermission('canQueue')) row.append(button('Check now', () => {
       if (hasEdits()) return drawerError('Save your edits before refreshing the page status.');
       write('/ideas/' + idea.id + '/check-page', {}, () => openIdea(idea.id));
@@ -1266,8 +1345,10 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
   }
   if (idea.expiresAt) context.append(node('p', (idea.expired ? 'Expired ' : 'Expires ') + displayTime(idea.expiresAt, brandFor(idea.brandId).timezone), 'subtle'));
   for (const draft of state.drafts.filter(d => d.ideaId === id && d.status !== 'archived')) {
-    context.append(button(statuses[draft.status] + ' · ' + destinationLabel(destinationFor(draft)) + ' · ' +
-      draft.text.slice(0, 80), () => openDraft(draft.id), 'saved-draft-link'));
+    const link = button(statuses[draft.status] + ' · ' + destinationLabel(destinationFor(draft)) + ' · ' +
+      draft.text.slice(0, 80), () => openDraft(draft.id), 'saved-draft-link');
+    link.dataset.releaseId = draft.id;
+    context.append(link);
   }
   if (idea.expired || (workspaceView !== localView && !mayCreate(state))) return;
   const destinations = brandFor(idea.brandId).channels.filter(configured);
@@ -1357,8 +1438,10 @@ function openAdaptation(idea, groups, previous) {
   for (const draft of attached) {
     const destination = destinationFor(draft);
     if (destination && !configured(destination)) {
-      get('drawer-object').append(button(statuses[draft.status] + ' · ' + destinationLabel(destination) + ' · ' +
-        draft.text.slice(0, 80), () => openDraft(draft.id), 'saved-draft-link'));
+      const link = button(statuses[draft.status] + ' · ' + destinationLabel(destination) + ' · ' +
+        draft.text.slice(0, 80), () => openDraft(draft.id), 'saved-draft-link');
+      link.dataset.releaseId = draft.id;
+      get('drawer-object').append(link);
     }
   }
   const guard = mountAdaptation({
@@ -1400,6 +1483,7 @@ function openAdaptation(idea, groups, previous) {
     ui: { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity },
   });
   assistantGuard = guard;
+  current.updateReleases = guard.updateReleases;
   if (localPermission('canQueue') &&
       attached.some(draft => destinationFor(draft)?.provider === 'buffer')) {
     const review = button('Review & queue', async () => {
@@ -1455,7 +1539,12 @@ function openBufferReview(idea, included) {
   const dialog = get('drawer');
   articleInfo(idea);
   const defer = idea.articleState === 'draft';
-  reviewQueue({
+  current.updateReleases = reviewQueue({
+    snapshot() {
+      const latest = state.ideas.find(i => i.id === idea.id);
+      if (latest) current.updateArticle?.(latest);
+      return new Map(state.drafts.map(d => [d.id, d]));
+    },
     root: get('drawer-object'), drafts, enabled: state.bufferQueueEnabled, articleState: idea.articleState,
     destinationFor, brandFor, networkName: d => state.networks.find(n => n.id === d.network).name,
     statuses, textUsage, node, button, brandIdentity, displayTime,

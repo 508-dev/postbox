@@ -76,7 +76,7 @@ async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emda
     });
     await api('accounts/' + id + '/discover', {});
   };
-  return { api, editor, account, dbPath, sent, discoveredTokens, checks, restart: start, release: () => app.releaseArticles() };
+  return { origin: `http://127.0.0.1:${app.server.address().port}`, api, editor, account, dbPath, sent, discoveredTokens, checks, restart: start, release: () => app.releaseArticles() };
 }
 
 test('EmDash imports once and releases only the selected, unchanged revisions at a verified public URL', async t => {
@@ -917,4 +917,108 @@ test('manual page releases only approved channels, survives restarts and invalid
   assert.equal(checks.length, before);
   await change(null);
   assert.equal((await idea()).articleUrl, undefined);
+});
+
+test('authenticated EmDash wakeups target one entry and race safely with fallback polling', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const secret = crypto.randomUUID();
+  const origin = 'https://blog.example.test';
+  const settings = { POSTBOX_ENABLE_BUFFER_QUEUE: '1', POSTBOX_EMDASH_ORIGIN: origin,
+    POSTBOX_EMDASH_BRAND_ID: 'tide', POSTBOX_BRIEF_TOKEN: crypto.randomUUID(),
+    POSTBOX_EMDASH_WEBHOOK_TOKEN: secret };
+  for (const [name, value] of Object.entries(settings)) {
+    const prior = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (prior === undefined) delete process.env[name]; else process.env[name] = prior; });
+  }
+  const checked = [], sent = [], live = new Set();
+  let visible = false, delay, fail = false;
+  const app = await fixture(t, undefined, undefined, undefined, async ({ text }) => {
+    sent.push(text);
+    if (text === 'pier') throw new Error('Simulated lost reply');
+    return { status: 'queued', id: 'test-' + text, dueAt: '2031-05-01T20:00:00Z' };
+  }, async (url, options) => {
+    const id = url.split('/').at(-1);
+    if (options.method === 'HEAD') {
+      assert.equal(options.headers, undefined);
+      return new Response(null, { status: visible ? 200 : 404 });
+    }
+    checked.push(id);
+    if (fail) return new Response(null, { status: 503 });
+    const brief = { id, live: live.has(id), title: id, summary: '', url: origin + '/posts/' + id };
+    if (delay && id === 'ferry') await delay();
+    return Response.json(brief);
+  });
+  const { api, release } = app;
+  const hook = 'emdash/published';
+  await api(hook, { id: 'pier' }, 401);
+  await api(hook, { id: 'pier' }, 401, settings.POSTBOX_BRIEF_TOKEN);
+  await api('state', undefined, 401, secret);
+  await api(hook, { id: 'bad/url' }, 400, secret);
+  await api(hook, { id: 'pier', live: true }, 400, secret);
+  await api(hook, { id: 'x'.repeat(1024) }, 413, secret);
+  delete process.env.POSTBOX_EMDASH_WEBHOOK_TOKEN;
+  await api(hook, { id: 'pier' }, 404, secret);
+  process.env.POSTBOX_EMDASH_WEBHOOK_TOKEN = settings.POSTBOX_BRIEF_TOKEN;
+  await api(hook, { id: 'pier' }, 404, secret);
+  process.env.POSTBOX_EMDASH_WEBHOOK_TOKEN = secret;
+  const notify = id => api(hook, { id }, 202, secret);
+  await notify('unknown');
+  await app.account('coast');
+  assert.deepEqual(checked, []);
+  const { channel } = await api('channels', { brandId: 'tide', accountId: 'coast', targetId: 'coast0', network: 'threads', name: 'News' });
+  for (const id of ['pier', 'ferry', 'missed', 'unapproved']) {
+    const idea = await api('emdash', { id });
+    const { draft } = await api('drafts', { ideaId: idea.id, channel: channel.id, text: id }, 201);
+    if (id !== 'unapproved') await api('drafts/' + draft.id + '/queue_live', {
+      version: 1, ideaId: idea.id, channel: channel.id, articleUrl: idea.articleUrl, confirm: true, mentions: [],
+    });
+  }
+  const status = async text => (await api('state')).drafts.find(d => d.text === text).status;
+  const until = async condition => {
+    for (let i = 0; i < 100; i++) {
+      if (await condition()) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail('Release worker did not finish');
+  };
+  checked.length = 0;
+  live.add('pier');
+  fail = true;
+  await notify('unapproved');
+  await notify('pier');
+  await until(() => checked.length === 1);
+  fail = false;
+  await notify('pier');
+  await until(() => checked.length === 2);
+  assert.equal(await status('pier'), 'waiting_live');
+  assert.deepEqual(sent, []);
+  visible = true;
+  await Promise.all([notify('pier'), notify('pier')]);
+  await until(async () => await status('pier') === 'queue_uncertain');
+  assert.ok(checked.every(id => id === 'pier'));
+  assert.deepEqual(sent, ['pier']);
+
+  // The poll read an unpublished brief just before the event. The event
+  // must return while that read is blocked, then recheck after it finishes.
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  delay = () => { started.resolve(); return resume.promise; };
+  const poll = release();
+  await started.promise;
+  live.add('ferry');
+  try {
+    await Promise.all([notify('ferry'), notify('ferry')]);
+  } finally { resume.resolve(); }
+  await poll;
+  assert.equal(await status('ferry'), 'buffer_queued');
+  live.add('missed');
+  await Promise.all([notify('pier'), notify('ferry')]);
+  t.mock.timers.tick(59_999);
+  assert.equal(await status('missed'), 'waiting_live');
+  t.mock.timers.tick(1);
+  await until(async () => await status('missed') === 'buffer_queued');
+  await release();
+  assert.equal(await status('pier'), 'queue_uncertain');
+  assert.equal(await status('unapproved'), 'draft');
+  assert.deepEqual(sent, ['pier', 'ferry', 'missed']);
 });

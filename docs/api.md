@@ -136,6 +136,20 @@ returned to draft with `POST /drafts/{id}/cancel_release` and `{version}`. Once
 live, the worker uses the regular Buffer reservation and reconciliation flow.
 Use `queue_buffer` for immediate confirmation of a live article.
 
+### EmDash publication notification
+
+The optional sender calls `POST /api/v1/emdash/published` with `Authorization: Bearer <POSTBOX_EMDASH_WEBHOOK_TOKEN>` and `Content-Type: application/json`.
+
+```json
+{"id":"ferry"}
+```
+
+Send exactly one field. The EmDash entry ID must contain 1–128 ASCII letters, digits, underscores or hyphens. The JSON body limit is 1 KiB. A missing integration or disabled secret returns 404. Invalid credentials return 401. The webhook secret cannot act as a user session.
+
+A valid request receives HTTP 202 with `{"accepted":true}` even when no matching approval exists. This acknowledges a wakeup only. The worker checks waiting drafts for the configured brand, blog origin and entry ID. No notification can import a brief, change the destination URL, approve a draft or override a publication check. The normal brief and public page checks still run.
+
+Concurrent notifications coalesce in memory, with up to 128 distinct pending IDs. A full backlog returns 429. After a restart, a missed event or a transient failure, the 60-second scan finds remaining approvals. An already reserved or unconfirmed Buffer attempt stays outside this scan. See [rollout and recovery](providers.md#immediate-emdash-notifications).
+
 ## Edit an idea
 
 The local owner can send `POST /api/v1/ideas/{id}/edit` for a manual, unexpired idea. Send `{"ideaRevision":null,"title":"Island weekend","body":"Studios open at noon","mainPost":"Join us on Sunday.","versions":[{"id":"…","angle":"Day trip","brandPost":"Catch the morning ferry."}]}`. Include every version in the idea group once. Use the current `ideaRevision` from state, initially null. A stale revision returns 409. The response contains `ideas` with a new shared revision. Title, body and mainPost apply to every version. Each angle (1,000 characters) and brandPost (8,000 characters) belongs to its own brand. Use empty strings to clear optional text. No channel drafts change.

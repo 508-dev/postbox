@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { protectedLogin } from './login-security.mjs';
 import { createLogins } from './auth.mjs';
@@ -864,6 +864,25 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
     if (admin && !admin.claimed()) throw new HttpError(403, 'setup_required', 'Set up this instance first.');
     const method = request.method;
+    if (method === 'POST' && path === '/api/v1/emdash/published') {
+      const secret = process.env.POSTBOX_EMDASH_WEBHOOK_TOKEN?.trim();
+      if (!emdash || !secret || secret === process.env.POSTBOX_BRIEF_TOKEN?.trim()) missing();
+      const digest = value => createHash('sha256').update(value).digest();
+      if (!timingSafeEqual(digest(request.headers.authorization ?? ''), digest('Bearer ' + secret))) {
+        throw new HttpError(401, 'unauthorized', 'Invalid notification credentials.');
+      }
+      const body = await readJson(request, 1024);
+      if (Object.keys(body).length !== 1 || typeof body.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.id)) {
+        invalid('Send only the EmDash article ID.');
+      }
+      // Acknowledge before outbound I/O. Never disclose whether this ID has approvals.
+      if (!notifications.has(body.id) && notifications.size >= 128) {
+        throw new HttpError(429, 'busy', 'Notification backlog full.');
+      }
+      releaseArticles(body.id);
+      response.statusCode = 202;
+      return { accepted: true };
+    }
     if (logins?.oidc && method === 'GET' &&
         ['/api/v1/auth/oidc/login', '/api/v1/auth/oidc/callback'].includes(path)) {
       return logins.oidc.redirect(request, response);
@@ -1140,13 +1159,15 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   });
   // Only an explicit, persisted publishing approval can enter this loop. The normal
   // queue reservation consumes it before contacting Buffer, even across restarts.
-  async function releaseArticles() {
+  async function checkWaiting(entryId) {
     if ((!emdash && !config.publicSites?.length) || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1') return;
     const owner = config.users.find(user => user.role === 'owner');
     if (!owner) return;
+    const scope = entryId ? 'i.brandId=? AND i.source=? AND i.externalId=?'
+      : '(i.source IS NULL OR (i.brandId=? AND i.source=?))';
     const waiting = await sql(`SELECT d.*, i.articleUrl FROM drafts d JOIN ideas i ON i.id=d.ideaId
-      WHERE d.status='waiting_live' AND i.articleUrl IS NOT NULL
-        AND (i.source IS NULL OR (i.brandId=? AND i.source=?))`).all(emdash?.brandId ?? null, emdash?.source ?? null);
+      WHERE d.status='waiting_live' AND i.articleUrl IS NOT NULL AND ${scope}`)
+      .all(emdash?.brandId ?? null, emdash?.source ?? null, ...(entryId ? [entryId] : []));
     // A negative check can skip sibling channels until the next pass.
     // Always check a live URL again before each reservation.
     const pending = new Set();
@@ -1165,11 +1186,38 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       }
     }
   }
-  let timer, running;
+  // Share one worker so a notification cannot supersede an in-flight poll's
+  // article check. A wakeup during a stale poll gets one fresh, targeted pass.
+  const notifications = new Set();
+  let timer, running, pollPending = false, polling = false;
+  function releaseArticles(entryId) {
+    if (entryId) notifications.add(entryId);
+    else if (!polling) pollPending = true;
+    return running ??= drain();
+  }
+  async function drain() {
+    try {
+      while (pollPending || notifications.size) {
+        const id = pollPending ? undefined : notifications.values().next().value;
+        if (id) notifications.delete(id);
+        else {
+          pollPending = false;
+          polling = true;
+        }
+        try {
+          await checkWaiting(id);
+        } catch (error) {
+          void reporter?.server(error, 500);
+        } finally {
+          polling = false;
+        }
+      }
+    } finally {
+      running = null;
+    }
+  }
   if (emdash || admin || config.publicSites?.length) {
-    timer = setInterval(() => {
-      running ??= releaseArticles().catch(error => reporter?.server(error, 500)).finally(() => { running = null; });
-    }, 60_000);
+    timer = setInterval(releaseArticles, 60_000);
     timer.unref();
   }
   return { server, releaseArticles, async close() {
