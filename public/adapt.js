@@ -149,9 +149,9 @@ async function reviewCopy({ input, field, label, source, prompt, first, provider
   }
 }
 
-// Only the shared source goes to the writer. Never pull in brand angles or channel edits.
-export function rewriteTools({ input, title, brief, writer, generate, active, setPending, node, button }) {
-  const field = brief ? 'shared main post' : 'idea brief';
+// Brand guidance belongs only to single-brand post generation. Never include channel edits.
+export function rewriteTools({ input, title, brief, guidance, writer, generate, active, setPending, node, button }) {
+  const field = guidance ? 'main post' : brief ? 'shared main post' : 'idea brief';
   const tools = node('div', null, 'rewrite-tools');
   const tidy = button('Tidy', () => request(true));
   const fresh = button('', () => request(false));
@@ -188,6 +188,7 @@ export function rewriteTools({ input, title, brief, writer, generate, active, se
     const prompt = [
       polish === null ? 'Revise this ' + field + '.' : polish ? 'Tidy the ' + field + '. Fix grammar and flow. Keep the voice, structure and meaning.' :
         'Write a fresh ' + field + ' with a different opening and structure. Keep the intent.',
+      guidance ? (polish ? 'Preserve the existing perspective.' : guidance()) :
       brief ? 'Keep this post suitable for later adaptation across brands. Preserve any named call to action target.' :
         'Keep this as planning notes. Do not turn it into a finished post or add a call to action.',
       'Preserve facts, dates, names and URLs. Return only the revised text without a title.',
@@ -218,6 +219,11 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   setup, single, workspace, saveIdea, chooseChannels, onGuardChange, existing, openDraft, statuses, saveDraft, ui }) {
   const { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity } = ui;
   form.className = 'adapt';
+  const solo = groups.length === 1;
+  // Older ideas can have two saved texts. Edit the effective source in place,
+  // keeping the original shared text available without silently overwriting it.
+  const override = () => solo && !!idea.brandPost?.trim();
+  const savedMain = () => (override() ? idea.brandPost : idea.mainPost) ?? '';
   const rows = [];
   let defaults = 0;
   const sections = [];
@@ -227,7 +233,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   const original = node('details', null, 'original-idea');
   original.open = previous?.editing ?? false;
   original.append(node('summary', 'Edit idea'),
-    node('p', 'The title and brief are shared across these brands. Existing channel drafts stay unchanged.', 'subtle'));
+    node('p', solo ? 'Editing the idea leaves saved channel drafts unchanged.' : 'The title and brief are shared across these brands. Existing channel drafts stay unchanged.', 'subtle'));
   const ideaTitle = textField(original, 'edit-idea-title', 'Title', 160, { value: previous?.title ?? idea.title });
   const brief = textField(original, 'edit-idea-brief', 'Brief', 8000,
     { multiline: true, required: false, value: previous?.brief ?? idea.body ?? '' });
@@ -240,18 +246,18 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   }
   const source = node('section', null, 'adapt-source');
   const header = node('div', null, 'adapt-line');
-  const title = node('label', 'Shared main post');
+  const title = node('label', solo ? 'Main post for ' + groups[0].brand.name : 'Shared main post');
   title.htmlFor = 'main-post';
   header.append(title);
   source.append(header);
   const main = node('textarea');
   main.id = 'main-post';
   main.maxLength = 8000;
-  main.value = previous?.main ?? idea.mainPost ?? '';
-  main.placeholder = 'Write once for all selected brands. Include the facts and links you want to keep.';
+  main.value = previous?.main ?? savedMain();
+  main.placeholder = solo ? 'Write your post here, then adapt it for each channel.' : 'Write once for all selected brands. Include the facts and links you want to keep.';
   source.append(main);
   const useBrief = button('Use idea brief', () => {
-    if (main.value && !window.confirm('Replace the shared main post with the brief? Brand posts will stay as they are.')) return;
+    if (main.value && !window.confirm(solo ? 'Replace the main post with the brief?' : 'Replace the shared main post with the brief? Brand posts will stay as they are.')) return;
     main.value = brief.value;
     main.dispatchEvent(new Event('input', { bubbles: true }));
     main.focus();
@@ -269,10 +275,17 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   }
   const writer = () => profiles.find(p => p.id === profile.value);
   const rewrite = { writer, title: ideaTitle, active, generate, setPending, node, button };
-  const syncMain = rewriteTools({ ...rewrite, input: main, brief });
+  const syncMain = rewriteTools({ ...rewrite, input: main, brief,
+    guidance: solo ? () => postPrompt(sections[0]) : undefined });
+  if (override() && idea.mainPost?.trim()) {
+    const saved = node('details', null, 'saved-source');
+    saved.append(node('summary', 'Original shared post'), node('p', idea.mainPost, 'prose'),
+      node('p', 'Clear the brand version and save to use this original again.', 'subtle'));
+    source.append(saved);
+  }
   const syncBrief = saveIdea ? rewriteTools({ ...rewrite, input: brief }) : null;
   if (setup && !profiles.length) {
-    settings.append(node('p', 'Connect a text model to adapt the main post to each brand and channel.', 'subtle'),
+    settings.append(node('p', 'Connect a text model to adapt your post for each channel.', 'subtle'),
       button('Set up writing & images', () => setup(snapshot())));
   }
   const disclosure = node('p', '', 'subtle');
@@ -285,7 +298,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   const brandGrid = node('div', null, 'adapt-grid brand-posts');
   const generateAll = button('', () => writePosts(includedBrands()));
   generateAll.id = 'generate-brand-posts';
-  settings.append(generateAll);
+  if (!solo) settings.append(generateAll);
   const preference = profiles.length && pagePreference ? pagePreference(settings) : null;
   const directions = node('p', '', 'subtle brand-directions');
   brandHeader.append(node('h3', 'Brand posts'), directions);
@@ -318,6 +331,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       await saveIdea(edit);
       if (!active()) return;
       ideaTitle.value = idea.title;
+      if (solo && !override()) {
+        main.value = savedMain();
+        source.querySelector('.saved-source')?.remove();
+      }
       for (const s of sections) s.angle.value = s.version.angle || '';
       feedback.textContent = 'Idea saved';
     } catch (error) {
@@ -337,7 +354,9 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   footer.append(summary, feedback, stop, retryPosts, retryDrafts);
   if (saveIdea) footer.append(commit);
   footer.append(save);
-  form.append(lead, brandHeader, brandGrid, overview, picker, board, footer);
+  form.append(lead);
+  if (!solo) form.append(brandHeader, brandGrid);
+  form.append(overview, picker, board, footer);
   form.addEventListener('input', () => { feedback.textContent = ''; });
   const hasChannels = groups.some(group => group.destinations.length);
   save.hidden = overview.hidden = picker.hidden = !hasChannels;
@@ -358,8 +377,8 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const heading = node('div', null, 'adapt-line');
     heading.append(brandIdentity(brand));
     board.append(block);
-    block.append(heading);
-    const panel = node('section', null, 'brand-post');
+    if (!solo) block.append(heading);
+    const panel = solo ? settings : node('section', null, 'brand-post');
     const tools = node('div', null, 'adapt-line');
     const generatePost = button('Generate', () => writePosts([section], true));
     const revise = button('Revise…', () => reviseItem(section));
@@ -367,18 +386,26 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const error = node('div', null, 'error generation-error');
     generatePost.dataset.generatePost = brand.id;
     tools.append(brandIdentity(brand), progress, revise, generatePost);
-    panel.append(tools);
-    const angle = textField(panel, 'post-angle-' + index, 'Brand angle', 1000,
+    if (!solo) panel.append(tools);
+    const guidance = solo ? node('details', null, 'writing-guidance') : panel;
+    if (solo) {
+      guidance.append(node('summary', 'Writing guidance'));
+      settings.insertBefore(guidance, disclosure);
+    }
+    const angle = textField(guidance, 'post-angle-' + index, 'Brand angle', 1000,
       { multiline: true, required: false, value: previous?.angles?.[version.id] ?? version.angle ?? '' });
     angle.className = 'adapt-angle';
     angle.placeholder = 'How should this brand tell the story?';
-    const post = textField(panel, 'brand-post-' + index, 'Main post for ' + brand.name, 8000,
+    if (solo) guidance.open = previous?.guidanceOpen ?? !!angle.value.trim();
+    const post = solo ? main : textField(panel, 'brand-post-' + index, 'Main post for ' + brand.name, 8000,
       { multiline: true, required: false, value: previous?.posts?.[version.id] ?? version.brandPost ?? '' });
-    post.placeholder = 'Leave blank to use the shared main post.';
+    if (!solo) post.placeholder = 'Leave blank to use the shared main post.';
     const postStatus = node('p', '', 'subtle');
     postStatus.setAttribute('role', 'status');
-    panel.append(postStatus, error);
-    brandGrid.append(panel);
+    if (!solo) {
+      panel.append(postStatus, error);
+      brandGrid.append(panel);
+    }
     const toggle = button('', () => {
       const enabled = !section.rows.every(row => row.saved || row.check.checked);
       for (const row of section.rows) if (!row.saved) row.check.checked = enabled;
@@ -386,7 +413,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     });
     const regen = button('Regenerate brand', () => run(selected(section)));
     regen.dataset.regenerateBrand = brand.id;
-    heading.append(toggle, regen);
+    if (!solo) heading.append(toggle, regen);
     const section = { brand, version, angle, post, basis: previous?.postBasis?.[version.id], generatePost, postStatus, toggle, regen, revise, progress, error, rows: [] };
     sections.push(section);
     post.addEventListener('input', () => { section.basis = null; postStatus.textContent = ''; });
@@ -402,7 +429,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       return;
     }
     const strip = node('div', null, 'adapt-strip');
-    strip.append(brandIdentity(brand));
+    if (!solo) strip.append(brandIdentity(brand));
     picker.append(strip);
     const grid = node('div', null, 'adapt-grid');
     block.append(grid);
@@ -426,6 +453,8 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       if (row.saved || row.hasDraft) jump.textContent += ' · Saved';
       strip.append(chip);
     }
+    if (solo && destinations.length > 1) strip.append(toggle);
+    if (solo && destinations.length === 1) picker.hidden = true;
   }
 
   function addCard(section, destination) {
@@ -582,18 +611,19 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
   }
 
   function sourceText(section) {
+    if (solo) return override() && !main.value.trim() ? idea.mainPost ?? '' : main.value;
     return section.post.value.trim() ? section.post.value : main.value;
   }
 
   function ideaChanged() {
-    return ideaTitle.value !== idea.title || brief.value !== (idea.body ?? '') || main.value !== (idea.mainPost ?? '') ||
-      sections.some(s => s.angle.value !== (s.version.angle || '') || s.post.value !== (s.version.brandPost || ''));
+    return ideaTitle.value !== idea.title || brief.value !== (idea.body ?? '') || main.value !== savedMain() ||
+      sections.some(s => s.angle.value !== (s.version.angle || '') || (!solo && s.post.value !== (s.version.brandPost || '')));
   }
 
   function ideaEdit() {
     if (!saveIdea || !ideaChanged()) return;
-    return { ideaRevision: idea.ideaRevision, title: ideaTitle.value, body: brief.value, mainPost: main.value,
-      versions: sections.map(s => ({ id: s.version.id, angle: s.angle.value, brandPost: s.post.value })) };
+    return { ideaRevision: idea.ideaRevision, title: ideaTitle.value, body: brief.value, mainPost: override() ? idea.mainPost ?? '' : main.value,
+      versions: sections.map(s => ({ id: s.version.id, angle: s.angle.value, brandPost: solo && !override() ? '' : s.post.value })) };
   }
 
   function editedDraft(row) {
@@ -836,7 +866,9 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
         failure: row.failure, enabled: !saved && row.check.checked, text: row.copy.value, note: row.note.value,
         linked: row.linked, basis: row.basis, before: row.before, undoLabel: row.undo.textContent };
     }
-    return { partial: selected().some(r => !readyToSave(r)), main: main.value, title: ideaTitle.value, brief: brief.value, editing: original.open,
+    return { guidanceOpen: form.querySelector('.writing-guidance')?.open,
+      partial: selected().some(r => !readyToSave(r)), main: saving && solo && saveIdea ? savedMain() : main.value,
+      title: ideaTitle.value, brief: brief.value, editing: original.open,
       postBasis: Object.fromEntries(sections.map(s => [s.version.id, s.basis])),
       posts: Object.fromEntries(sections.map(s => [s.version.id, s.post.value])),
       values, changed: changed(), profileId: saving ? profile.value : undefined,
@@ -872,6 +904,9 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
     const needsAdaptation = p && copies + missing === n;
     const skipped = rows.filter(r => !r.saved && !r.check.checked).length;
     const stale = row => row.basis && basis(row).some((part, i) => part !== row.basis[i]);
+    if (override() && idea.mainPost?.trim()) {
+      main.placeholder = 'The original shared post will be used. Type here to replace it.';
+    }
     const valid = !!ideaTitle.value.trim();
     const ready = !pending && chosen.every(row => sourceText(row.section).trim());
     const included = includedBrands();
@@ -888,7 +923,10 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       included.length + (included.length === 1 ? ' brand post' : ' brand posts');
     directions.textContent = 'Channel drafts use the brand post when filled, otherwise the shared post.' +
       (saveIdea ? '' : ' Changes here last only until you close the composer.');
-    disclosure.textContent = p ? 'Uses the title, ' + (main.value.trim() ? 'shared post' : 'brief') +
+    disclosure.textContent = solo
+      ? (p ? 'Generation and channel adaptation use your brand angle.' : 'Linked drafts follow the main post until you edit them.') +
+        (saveIdea ? '' : ' Changes to the main post and guidance last until you close the editor.')
+      : p ? 'Uses the title, ' + (main.value.trim() ? 'shared post' : 'brief') +
       ' and each brand’s own angle.' :
       'Linked drafts follow the main post until you edit them. Angles guide generation with a writing profile.';
     channelInfo.textContent = rows.some(row => row.saved)
@@ -981,7 +1019,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
       if (!saved) {
         showText(card, 'Generation note', row.note.value);
         showText(card, 'Brand angle', row.section.angle.value);
-        showText(card, 'Brand post', row.section.post.value);
+        if (!solo) showText(card, 'Brand post', row.section.post.value);
       }
       grid.append(card);
     }

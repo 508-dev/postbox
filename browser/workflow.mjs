@@ -113,24 +113,25 @@ test('claim with a code alone, create the owner login and add a first brand with
   await page.waitForSelector('#main-post');
   assert.equal((await page.locator('#drawer').boundingBox()).width, 1440);
   assert.equal(await page.isVisible('#main-post-tidy'), false);
+  assert.equal(await page.locator('.brand-posts, #generate-brand-posts, #brand-post-0').count(), 0);
+  await page.click('.writing-guidance summary');
   await page.fill('#post-angle-0', 'A neighbourhood welcome.');
-  await page.fill('#brand-post-0', 'Join us for opening weekend.');
+  await page.fill('#main-post', 'Join us for opening weekend.');
   await page.click('#save-idea');
   await page.getByText('Idea saved', { exact: true }).waitFor();
   assert.ok(await page.isHidden('#save-variants'));
   await page.click('#close-drawer');
   await page.locator('#ideas .card').first().click();
-  assert.equal(await page.inputValue('#brand-post-0'), 'Join us for opening weekend.');
-  await page.fill('#main-post', 'Our doors open this Saturday.');
+  assert.equal(await page.inputValue('#main-post'), 'Join us for opening weekend.');
   await page.fill('#post-angle-0', 'Welcome the neighbours.');
-  await page.fill('#brand-post-0', 'Come meet our team this Saturday.');
+  await page.fill('#main-post', 'Come meet our team this Saturday.');
   const dialogs = [];
   page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); });
   await page.getByText('Choose channels', { exact: true }).click();
   await page.waitForSelector('#add-destination');
   await capture('choose-channels');
   await page.keyboard.press('Escape');
-  assert.equal(await page.inputValue('#main-post'), 'Our doors open this Saturday.');
+  assert.equal(await page.inputValue('#main-post'), 'Come meet our team this Saturday.');
   await page.getByText('Choose channels', { exact: true }).click();
   await page.click('#add-destination');
   assert.equal(await page.inputValue('#destination-brand'), 'brand-123');
@@ -141,7 +142,7 @@ test('claim with a code alone, create the owner login and add a first brand with
   await page.getByRole('button', { name: 'Back to post' }).click();
   assert.equal(await page.inputValue('#variant-0'), 'Come meet our team this Saturday.');
   assert.equal(await page.inputValue('#post-angle-0'), 'Welcome the neighbours.');
-  assert.equal(await page.inputValue('#main-post'), 'Our doors open this Saturday.');
+  assert.equal(await page.inputValue('#main-post'), 'Come meet our team this Saturday.');
   assert.deepEqual(dialogs, []);
   await capture('channels-return');
   await page.click('#close-drawer');
@@ -2044,6 +2045,7 @@ test('preview a rewrite of a brief or shared main post before applying it', asyn
   assert.ok(await page.isDisabled('#idea-body-tidy'));
   await page.fill('#idea-title', title);
   await page.fill('#idea-body', rough);
+  await page.check('.idea-choice input[value=fern]');
   await page.fill('#angle-tide', 'Keep the focus on the sunset.');
   assert.equal(prompts.length, 0);
   await capture('rewrite-idea');
@@ -2889,4 +2891,94 @@ test('manual page link supports site setup, selective release, edits and removal
   page.once('dialog', d => d.accept());
   await press('Remove link');
   await page.getByRole('button', { name: 'Attach page URL' }).waitFor();
+});
+
+test('one brand edits one main post, uses its angle and preserves the original shared text', async t => {
+  const prompts = [];
+  const { page, capture } = await desk(t, { inferenceFetch: async (_, options) => {
+    prompts.push(JSON.parse(options.body).messages.at(-1).content);
+    return Response.json({ choices: [{ message: { content: 'Ride the ferry to Port Vale. Bring your bike and explore the studios on Saturday.' } }] });
+  } });
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  const base = new URL(page.url()).origin;
+  const post = async (path, data) => {
+    const response = await page.request.post(base + '/api/v1/' + path, { headers, data });
+    assert.ok(response.ok());
+    return response.json();
+  };
+  await post('inference/save', { name: 'Studio', provider: 'openrouter',
+    textModel: 'fixture/writer', apiKey: 'synthetic-profile' });
+  await post('channels', { brandId: 'tide', network: 'threads', name: 'Weekend travel' });
+  await post('channels', { brandId: 'tide', network: 'bluesky', name: 'Ferry updates' });
+  const { idea } = await post('ideas', { brandId: 'tide', title: 'Saturday in Port Vale' });
+  const original = 'The studios in Port Vale will open on Saturday.';
+  const angle = 'Plan a car-free day trip by ferry and bike.';
+  const prior = 'Take the ferry to Port Vale this Saturday and see the print studios.';
+  await post('ideas/' + idea.id + '/edit', { title: idea.title, body: 'Print studio open day', ideaRevision: null,
+    mainPost: original, versions: [{ id: idea.id, angle, brandPost: prior }] });
+  await page.reload();
+  await page.waitForSelector('#queue .card');
+  const address = base + '/#/ideas/' + idea.id;
+  await page.goto(address);
+  const main = page.getByLabel('Main post for Tide Atlas', { exact: true });
+  assert.equal(await main.inputValue(), prior);
+  assert.equal(await page.inputValue('#post-angle-0'), angle);
+  assert.equal(await page.locator('.brand-posts, #generate-brand-posts').count(), 0);
+  await page.click('#main-post-generate');
+  await page.getByRole('button', { name: 'Use suggestion' }).click();
+  await page.waitForSelector('.adapt-lead:not([inert])');
+  assert.ok(prompts[0].includes(angle) && prompts[0].includes(prior));
+  assert.ok(!prompts[0].includes(original));
+  const updated = await main.inputValue();
+  assert.match(updated, /Bring your bike/);
+  await page.click('#save-idea');
+  await page.getByText('Idea saved', { exact: true }).waitFor();
+  await page.click('#close-drawer');
+  await page.goto(address);
+  assert.equal(await main.inputValue(), updated);
+  await page.click('.saved-source summary');
+  assert.equal(await page.innerText('.saved-source .prose'), original);
+  await page.click('.saved-source summary');
+  await page.selectOption('#adapt-profile', '');
+  assert.equal(await page.inputValue('#variant-0'), updated);
+  await main.fill('');
+  assert.equal(await page.inputValue('#variant-0'), original);
+  await page.click('#save-idea');
+  await page.getByText('Idea saved', { exact: true }).waitFor();
+  assert.equal(await main.inputValue(), original);
+  assert.equal(await page.locator('.saved-source').count(), 0);
+  await page.selectOption('#adapt-profile', { index: 0 });
+  await main.fill(updated);
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  await main.blur();
+  assert.equal(await page.locator('.adapt-strip .adapt-chip').count(), 3);
+  await capture('single-brand');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('.writing-guidance summary');
+  await page.locator('#drawer').evaluate(el => { el.scrollTop = 0; });
+  assert.ok(await page.locator('#drawer').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture('single-brand-mobile');
+  assert.equal(prompts.length, 1);
+
+  // A partial batch save reopens the composer after applying the saved version.
+  // Restoring the original must survive this path and a later angle-only save.
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  page.once('dialog', dialog => dialog.accept());
+  await page.click('#close-drawer');
+  const saved = async () => (await (await page.request.get(base + '/api/v1/state', { headers })).json()).ideas.find(i => i.id === idea.id);
+  await post('ideas/' + idea.id + '/edit', { title: idea.title, body: '', ideaRevision: (await saved()).ideaRevision,
+    mainPost: original, versions: [{ id: idea.id, angle, brandPost: prior }] });
+  await page.reload();
+  await page.waitForSelector('#queue .card');
+  await page.goto(address);
+  await page.selectOption('#adapt-profile', '');
+  await main.fill('');
+  await page.locator('.adapt-strip input').last().uncheck();
+  await page.click('#save-variants');
+  await page.getByText(/Your skipped drafts are still here/).waitFor();
+  assert.equal(await main.inputValue(), original);
+  await page.fill('#post-angle-0', 'Focus on Saturday.');
+  await page.click('#save-idea');
+  await page.getByText('Idea saved', { exact: true }).waitFor();
+  assert.equal((await saved()).mainPost, original);
 });

@@ -404,6 +404,9 @@ input[aria-invalid=true] { border-color: #aa452a; }
 .adapt :is(textarea,input:not([type=checkbox]),select) { background: white; }
 .adapt-brief, .adapt-card details { font-size: .85rem; color: var(--muted); }
 .adapt-settings { padding-top: .35rem; overflow-wrap: anywhere; }
+.writing-guidance, .saved-source { margin-top: .85rem; font-size: .92rem; }
+.writing-guidance summary, .saved-source summary { font-weight: 600; }
+.writing-guidance .adapt-angle { width: 100%; min-height: 4.5rem; margin-top: .4rem; }
 .adapt-settings select { margin-top: .45rem; }
 .adapt-settings p { margin: .65rem 0 .9rem; }
 .adapt-settings #generate-brand-posts { min-width: 12rem; }
@@ -511,8 +514,8 @@ dialog.rewrite-review {
 .original-idea { margin-bottom: 1rem; }
 .original-idea summary { width: fit-content; font-weight: 650; color: var(--accent); cursor: pointer; }
 .original-idea[open] { padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); }
-.original-idea label, .brand-post label { display: block; margin: .7rem 0 .3rem; font-size: .87rem; font-weight: 600; }
-.original-idea :is(textarea,input), .brand-post textarea { width: 100%; line-height: 1.45; field-sizing: content; max-height: 18rem; }
+.original-idea label, .writing-guidance label, .brand-post label { display: block; margin: .7rem 0 .3rem; font-size: .87rem; font-weight: 600; }
+.original-idea :is(textarea,input), .writing-guidance textarea, .brand-post textarea { width: 100%; line-height: 1.45; field-sizing: content; max-height: 18rem; }
 .brand-directions { font-size: .9rem; margin: 0; }
 .adapt-overview { scroll-margin-top: 6rem; }
 .adapt-overview .subtle { flex: 1 1 18rem; }

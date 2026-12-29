@@ -24,13 +24,25 @@ A profile can combine different text and image models. To use Claude for copy an
 
 With a text profile, use **Tidy** under the [new idea brief](images/rewrite-idea.png), the saved idea’s editable brief or the [shared main post](images/rewrite-main.png) to correct grammar and improve flow. **Regenerate** tries a different opening and structure. An empty field can start from the title, or from the brief for an empty main post.
 
-Each click sends the title and the text being rewritten to the selected provider. A blank main post uses the brief if available. Review private notes before sending. These requests leave out brand angles and channel drafts.
+Each click sends the title and the text being rewritten to the selected provider. A blank main post uses the brief if available. Review private notes before sending. Shared-post and brief rewrites leave out brand angles. All rewrites leave out channel drafts.
 
 [Compare versions](images/rewrite-preview.png) or [review on mobile](images/rewrite-mobile.png). **Keep original** or Escape dismisses the suggestion. **Use suggestion** changes the field in the editor. Save the idea when ready. Existing brand posts and independently edited drafts stay intact.
 
 ### Give feedback on one version
 
 Choose **Revise…** on a brief, shared post, brand post or channel card. Enter a direction such as “Open with the ferry ride and keep the date.” Select [Revise with feedback](images/writing-feedback.png) to review the result. Each follow-up works from the latest suggestion. Closing the review clears the feedback. Channel notes, in contrast, apply to future generations until you clear them.
+
+## Write for one brand
+
+An idea for one brand opens with [one main post](images/single-brand.png).
+Use **Writing guidance** to set the brand angle. Generate, regenerate or revise
+the main post with that angle, then choose **Adapt** for the channels you want.
+**Tidy** focuses on grammar and keeps your existing perspective. With manual
+copies, untouched channel drafts follow the main post.
+
+For older ideas with both saved versions, the brand version opens in the editor.
+Expand **Original shared post** to read the earlier text. Clear the brand version
+and save the idea to use the earlier text again. [See the mobile editor](images/single-brand-mobile.png).
 
 ## Write one post for several channels
 
