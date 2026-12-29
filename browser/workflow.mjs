@@ -2959,4 +2959,26 @@ test('one brand edits one main post, uses its angle and preserves the original s
   assert.ok(await page.locator('#drawer').evaluate(el => el.scrollWidth <= el.clientWidth));
   await capture('single-brand-mobile');
   assert.equal(prompts.length, 1);
+
+  // A partial batch save reopens the composer after applying the saved version.
+  // Restoring the original must survive this path and a later angle-only save.
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  page.once('dialog', dialog => dialog.accept());
+  await page.click('#close-drawer');
+  const saved = async () => (await (await page.request.get(base + '/api/v1/state', { headers })).json()).ideas.find(i => i.id === idea.id);
+  await post('ideas/' + idea.id + '/edit', { title: idea.title, body: '', ideaRevision: (await saved()).ideaRevision,
+    mainPost: original, versions: [{ id: idea.id, angle, brandPost: prior }] });
+  await page.reload();
+  await page.waitForSelector('#queue .card');
+  await page.goto(address);
+  await page.selectOption('#adapt-profile', '');
+  await main.fill('');
+  await page.locator('.adapt-strip input').last().uncheck();
+  await page.click('#save-variants');
+  await page.getByText(/Your skipped drafts are still here/).waitFor();
+  assert.equal(await main.inputValue(), original);
+  await page.fill('#post-angle-0', 'Focus on Saturday.');
+  await page.click('#save-idea');
+  await page.getByText('Idea saved', { exact: true }).waitFor();
+  assert.equal((await saved()).mainPost, original);
 });

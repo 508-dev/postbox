@@ -867,7 +867,7 @@ export function mountAdaptation({ form, save, idea, groups, previous, profiles, 
         linked: row.linked, basis: row.basis, before: row.before, undoLabel: row.undo.textContent };
     }
     return { guidanceOpen: form.querySelector('.writing-guidance')?.open,
-      partial: selected().some(r => !readyToSave(r)), main: saving && override() ? sourceText(sections[0]) : main.value,
+      partial: selected().some(r => !readyToSave(r)), main: saving && solo && saveIdea ? savedMain() : main.value,
       title: ideaTitle.value, brief: brief.value, editing: original.open,
       postBasis: Object.fromEntries(sections.map(s => [s.version.id, s.basis])),
       posts: Object.fromEntries(sections.map(s => [s.version.id, s.post.value])),
