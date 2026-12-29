@@ -358,7 +358,8 @@ async function updateReleases(discover = false) {
     if (panel?.type === 'draft' && changed.some(d => d.id === panel.id)) renderDraftContext(panel.id);
     if (!['idea', 'adapt'].includes(panel?.type)) return;
     const idea = latest.get(panel.id);
-    if (!idea || !(changed.some(d => d.ideaId === panel.id) || updated.some(i => i.id === panel.id))) return;
+    if (!idea || !(changed.some(d => d.ideaId === panel.id || panel.included?.has(d.ideaId)) ||
+        updated.some(i => i.id === panel.id))) return;
     panel.updateArticle?.(idea);
     panel.updateReleases?.(fresh, idea);
     for (const control of get('drawer-object').querySelectorAll('[data-release-id]')) {
@@ -1434,6 +1435,7 @@ function openAdaptation(idea, groups, previous) {
     render();
   }
   const included = new Set(groups.map(group => group.idea.id));
+  current.included = included;
   const attached = state.drafts.filter(d => included.has(d.ideaId) && d.status !== 'archived');
   // Older or disabled destinations cannot create new drafts, but their history still belongs to this idea.
   for (const draft of attached) {
@@ -1541,6 +1543,7 @@ function openBufferReview(idea, included) {
   const dialog = get('drawer');
   articleInfo(idea);
   const defer = idea.articleState === 'draft';
+  current.included = included;
   current.updateReleases = reviewQueue({
     snapshot() {
       const latest = state.ideas.find(i => i.id === idea.id);

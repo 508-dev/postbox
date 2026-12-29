@@ -1870,6 +1870,21 @@ test('one main post, scoped brand generation, skipped edits and per-channel revi
   await page.click('#single-draft');
   await page.click('#assistant-panel > summary');
   assert.match(await page.inputValue('#assistant-prompt'), /Focus on the ferry crossing/);
+  await page.click('#close-drawer');
+  // Only the second brand changes while the first brand's composer is open.
+  const snapshotForPoll = await snapshot();
+  const sibling = snapshotForPoll.drafts.find(d => d.brandId === 'fern' && d.text === workshop);
+  sibling.status = 'queueing';
+  await page.route('**/api/v1/state', route => route.fulfill({ json: snapshotForPoll }));
+  const primary = snapshotForPoll.drafts.find(d => d.brandId === 'tide' && d.text === third);
+  await page.goto(api.replace('/api/v1/', '/#/ideas/') + primary.ideaId);
+  await page.reload();
+  await page.waitForSelector('.adapt-card:has-text("Queueing in Buffer")');
+  sibling.status = 'buffer_queued';
+  sibling.version++;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForSelector('.adapt-card:has-text("Queued in Buffer")');
+  await page.unroute('**/api/v1/state');
 });
 
 test('eight channels show progress, retry only failures and revise a single result', async t => {
