@@ -1035,8 +1035,8 @@ test('publication tracking checks only due queue IDs, coalesces checks and retri
   }
   let time = Date.parse('2031-05-01T19:59:00Z');
   const checks = [], sends = [], events = [];
-  const url = 'https://www.threads.net/@tide/post/123';
-  const app = await fixture(t, undefined, undefined, undefined, async ({ text }) => {
+  const url = 'https://www.facebook.com/permalink.php?story_fbid=456&id=123';
+  const app = await fixture(t, undefined, () => [{ id: 'coast0', network: 'facebook_page', name: 'News' }], undefined, async ({ text }) => {
     sends.push(text);
     return { status: 'queued', id: 'post-' + sends.length, dueAt: '2031-05-01T20:00:00Z' };
   }, async (_, options) => options.method === 'HEAD' ? new Response(null) :
@@ -1045,7 +1045,7 @@ test('publication tracking checks only due queue IDs, coalesces checks and retri
     getBufferStatus: async ({ bufferId, channelId }) => {
       checks.push({ bufferId, channelId });
       if (checks.length === 1) throw new Error('private upstream error');
-      return { status: 'sent', externalLink: url + '?tracking=private', sentAt: '2031-05-01T20:00:20Z' };
+      return { status: 'sent', externalLink: url + '&tracking=private#fragment', sentAt: '2031-05-01T20:00:20Z' };
     },
     publicationRequest: async (endpoint, options) => {
       const event = JSON.parse(options.body);
@@ -1056,7 +1056,7 @@ test('publication tracking checks only due queue IDs, coalesces checks and retri
   });
   const { api, account, check } = app;
   await account('coast');
-  const { channel } = await api('channels', { brandId: 'tide', accountId: 'coast', targetId: 'coast0', network: 'threads', name: 'News' });
+  const { channel } = await api('channels', { brandId: 'tide', accountId: 'coast', targetId: 'coast0', network: 'facebook_page', name: 'News' });
   const idea = await api('emdash', { id: 'ferry' });
   const { draft } = await api('drafts', { ideaId: idea.id, channel: channel.id, text: 'Private draft' }, 201);
   const path = 'drafts/' + draft.id + '/queue_buffer';
@@ -1081,7 +1081,7 @@ test('publication tracking checks only due queue IDs, coalesces checks and retri
   assert.equal(events.length, 1);
   const eventId = events[0].key;
   assert.ok(eventId);
-  assert.deepEqual(events[0], { event: { eventId, id: 'ferry', network: 'threads', sentAt: row.publication.sentAt, url },
+  assert.deepEqual(events[0], { event: { eventId, id: 'ferry', network: 'facebook_page', sentAt: row.publication.sentAt, url },
     endpoint: settings.POSTBOX_EMDASH_RESULTS_URL, key: eventId, authorized: true, redirect: 'error' });
   await app.restart();
   time += 60000;

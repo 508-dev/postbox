@@ -9,8 +9,22 @@ function publicLink(value, token) {
   if (typeof value !== 'string' || value.length > 2048 || (token && value.includes(token))) return null;
   const url = URL.parse(value);
   if (!url || url.protocol !== 'https:' || url.username || url.password || !url.hostname.includes('.')) return null;
-  // Never request links. Strip query strings and fragments before sharing.
-  return url.origin + url.pathname;
+  // Never request links. Retain only the identifiers needed by Facebook's
+  // query-based permalinks, never tracking parameters or fragments.
+  const link = new URL(url.origin + url.pathname);
+  if (/(^|\.)facebook\.com$/.test(url.hostname)) {
+    const keys = {
+      '/permalink.php': ['story_fbid', 'id'], '/story.php': ['story_fbid', 'id'],
+      '/photo.php': ['fbid'], '/photo/': ['fbid'], '/watch/': ['v'],
+    }[url.pathname];
+    for (const key of keys ?? []) {
+      const values = url.searchParams.getAll(key);
+      if (values.length !== 1 || !/^(?:pfbid)?[a-zA-Z0-9_-]{1,256}$/.test(values[0]) ||
+          (token && values[0].includes(token))) return null;
+      link.searchParams.set(key, values[0]);
+    }
+  }
+  return link.href;
 }
 
 function directLink(provider, id, url, token) {

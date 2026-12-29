@@ -2556,7 +2556,7 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
     discover: async () => targets.map(([, network, name]) => ({ network, name, id: network })),
     getBufferStatus: async ({ channelId }) => channelId === 'bluesky' ? { status: 'scheduled' } : {
       status: 'sent', sentAt: '2030-06-05T18:00:20Z',
-      externalLink: channelId === 'linkedin' ? 'https://www.linkedin.com/feed/update/urn:li:share:123/' : 'https://www.facebook.com/123/posts/456',
+      externalLink: channelId === 'linkedin' ? 'https://www.linkedin.com/feed/update/urn:li:share:123/' : 'https://www.facebook.com/permalink.php?story_fbid=456&id=123&utm_source=fixture',
     },
     lookupPages: async () => [{ id: '121', name: 'Island Arts' }],
     queueBuffer: async delivery => {
@@ -2642,6 +2642,8 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   assert.equal(await page.locator('.publication-row').count(), 4);
   assert.equal(await page.locator('#publication-list section').count(), 1);
   assert.equal(await page.locator('#publication-list a').count(), 2);
+  assert.equal(await page.locator('#publication-list a[href*="facebook.com"]').getAttribute('href'),
+    'https://www.facebook.com/permalink.php?story_fbid=456&id=123');
   assert.equal(await page.locator('#publication-list a[href*="linkedin.com"]').getAttribute('rel'), 'noopener noreferrer');
   assert.equal(sent.length, 4);
   await page.mouse.move(0, 0);

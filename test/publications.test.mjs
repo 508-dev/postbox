@@ -51,7 +51,8 @@ test('manual status can add a late permalink without leaking credentials or regr
   let result = { status: 'sent', externalLink: 'https://fixture-key@social.example/post' };
   const app = worker(async () => result);
   await app.check(row);
-  for (const externalLink of ['javascript:alert(1)', 'https://social.example/fixture-key', 'http://social.example/post']) {
+  for (const externalLink of ['javascript:alert(1)', 'https://social.example/fixture-key', 'http://social.example/post',
+    'https://www.facebook.com/permalink.php?story_fbid=456', 'https://m.facebook.com/story.php?story_fbid=456&id=1&id=2']) {
     result = { status: 'sent', externalLink };
     await app.check(row);
     assert.equal(publicationView((await read()).publication).url, null);

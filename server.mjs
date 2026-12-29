@@ -1233,10 +1233,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   publicationTimer.unref();
   return { server, releaseArticles, checkPublications: publications.run, async close() {
     clearInterval(publicationTimer);
-    await publications.close();
     clearInterval(timer);
     operations?.stop();
-    await running;
+    await Promise.allSettled([running, publications.close()]);
     return db.close();
   } };
 }
