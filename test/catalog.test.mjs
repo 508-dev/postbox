@@ -10,7 +10,7 @@ import { createAdmin } from '../admin.mjs';
 import { demoBrands, newInstance, provision } from '../config.mjs';
 import { createApp } from '../server.mjs';
 
-async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emdashRequest) {
+async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emdashRequest, checkPublicPage) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-catalog-'));
   const dbPath = join(dir, 'catalog.sqlite');
   const config = newInstance(demoBrands);
@@ -40,7 +40,7 @@ async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emda
   let app, session;
   async function start() {
     if (app) await stop();
-    app = await createApp({ dbPath, config, dataDir: dir, lookupPages, queueBuffer, emdashRequest, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
+    app = await createApp({ dbPath, config, dataDir: dir, lookupPages, queueBuffer, emdashRequest, checkPublicPage, admin: fixtureAdmin(config, admin), discover, sendBuffer, getBufferStatus });
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
     session = await ownerSession('http://127.0.0.1:' + app.server.address().port, session ? undefined : owner);
@@ -811,4 +811,110 @@ test('editor cannot see or modify the mention directory, X is manual only', asyn
   const { channel } = await api('channels', destination);
   assert.equal(channel.provider, 'manual');
   assert.equal(channel.canBuffer, false);
+});
+
+test('manual page releases only approved channels, survives restarts and invalidates stale approvals on edits', async t => {
+  const old = process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+  process.env.POSTBOX_ENABLE_BUFFER_QUEUE = '1';
+  t.after(() => {
+    if (old == null) delete process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+    else process.env.POSTBOX_ENABLE_BUFFER_QUEUE = old;
+  });
+  let status = 'draft', hold;
+  const sent = [], checks = [];
+  const { api, account, editor, restart, release } = await fixture(t, createAdmin, undefined, undefined, async message => {
+    sent.push(message.text);
+    return { status: 'queued', id: 'queued', dueAt: '2035-07-01T13:00:00Z' };
+  }, undefined, async url => {
+    checks.push(url.href);
+    if (hold) {
+      const current = hold;
+      hold = null;
+      current.enter.resolve();
+      await current.resume.promise;
+      return 'live';
+    }
+    return status;
+  });
+  const origin = 'https://travel.example.org';
+  const sites = { sites: [origin] };
+  await api('public-sites', sites, 403, editor);
+  await api('public-sites', { sites: ['http://insecure.example.org'] }, 400);
+  await api('public-sites', sites);
+  await account('coast');
+  const { channel } = await api('channels', { brandId: 'tide', accountId: 'coast', targetId: 'coast0', network: 'threads', name: 'Tide' });
+  const { ideas } = await api('ideas', { variants: [{ brandId: 'tide' }, { brandId: 'fern' }], title: 'Summer routes' }, 201);
+  const id = ideas[0].id, path = 'ideas/' + id + '/page';
+  const next = articleUrl => ({ previousUrl: null, ideaRevision: null, articleUrl });
+  const first = origin + '/summer', second = origin + '/fall';
+  await api(path, next(first), 403, editor);
+  await api('ideas/' + id + '/check-page', {}, 403, editor);
+  for (const url of ['https://elsewhere.example.org/a', origin + '/a?preview=true', origin + '/a#private',
+    'https://person@travel.example.org/', 'https://127.0.0.1/page', origin + '.evil.org/page']) {
+    await api(path, next(url), 400);
+  }
+  assert.deepEqual(checks, []);
+  const payload = { ideaId: id, channel: channel.id, text: 'Summer guide' };
+  const { draft } = await api('drafts', payload, 201);
+  const other = (await api('drafts', { ...payload, text: 'Second version' }, 201)).draft;
+  const route = 'drafts/' + draft.id + '/';
+  const approve = { ideaId: id, channel: channel.id, version: 1, confirm: true, mentions: [] };
+  const find = async () => (await api('state')).drafts.find(d => d.id === draft.id);
+  const idea = async () => (await api('state')).ideas.find(i => i.id === id);
+  const change = async articleUrl => {
+    const current = await idea();
+    return api(path, { previousUrl: current.articleUrl ?? null, ideaRevision: current.ideaRevision, articleUrl });
+  };
+  assert.equal((await api(path, next(first))).articleState, 'draft');
+  assert.ok((await api('state')).ideas.every(i => i.articleUrl === first));
+  await api(path, next(second), 409);
+  await api(route + 'queue_buffer', approve, 409);
+  const wait = { ...approve, version: (await find()).version, articleUrl: first };
+  await api(route + 'queue_live', wait, 403, editor);
+  await api(route + 'queue_live', { ...wait, confirm: false }, 400);
+  await api(route + 'queue_live', wait);
+  await api('drafts/' + other.id + '/queue_live', wait, 409);
+  await api('public-sites', { sites: [] }, 409);
+  await restart();
+  status = 'unavailable';
+  await release();
+  assert.equal((await find()).status, 'waiting_live');
+  assert.equal((await idea()).articleState, 'unavailable');
+  status = 'draft';
+  const delayed = hold = { enter: Promise.withResolvers(), resume: Promise.withResolvers() };
+  const pending = release();
+  await delayed.enter.promise;
+  await change(second);
+  delayed.resume.resolve();
+  await pending;
+  assert.equal((await find()).status, 'draft');
+  assert.equal((await idea()).articleUrl, second);
+  assert.deepEqual(sent, []);
+  await api(route + 'queue_live', { ...wait, version: (await find()).version }, 409);
+  await api(route + 'queue_live', { ...wait, version: (await find()).version, articleUrl: second });
+  await change(null);
+  assert.equal((await find()).status, 'draft');
+  assert.equal((await idea()).articleUrl, undefined);
+  await change(first);
+  await api(route + 'queue_live', { ...wait, version: (await find()).version });
+  await release();
+  assert.deepEqual(sent, []);
+  status = 'live';
+  await Promise.all([release(), release()]);
+  await release();
+  assert.deepEqual(sent, ['Summer guide']);
+  assert.equal((await find()).status, 'buffer_queued');
+  assert.equal((await idea()).articleState, 'live');
+  await change(second);
+  assert.equal((await find()).status, 'buffer_queued');
+  const otherVersion = (await api('state')).drafts.find(d => d.id === other.id).version;
+  await api('drafts/' + other.id + '/queue_buffer', { ...wait, version: otherVersion, articleUrl: second }, 409);
+  assert.equal(sent.length, 1);
+  await api('public-sites', { sites: [] });
+  assert.equal((await idea()).articleState, 'unavailable');
+  const before = checks.length;
+  await api('ideas/' + id + '/check-page', {}, 400);
+  assert.equal(checks.length, before);
+  await change(null);
+  assert.equal((await idea()).articleUrl, undefined);
 });

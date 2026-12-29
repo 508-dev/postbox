@@ -14,6 +14,7 @@
 !database.mjs
 !demo.mjs
 !emdash.mjs
+!public-pages.mjs
 !federation.mjs
 !grants.mjs
 !workspace-http.mjs

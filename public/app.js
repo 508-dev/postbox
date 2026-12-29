@@ -40,7 +40,7 @@ function isDirect(provider) {
 }
 
 const statuses = {
-  waiting_live: 'Waiting for article',
+  waiting_live: 'Waiting for publication',
   draft: 'Draft', review: 'In review', approved: 'Approved', scheduled: 'Scheduled',
   handed_off: 'Handed off', sending: 'Sending', buffer_draft: 'Buffer draft',
   queueing: 'Queueing in Buffer', buffer_queued: 'Queued in Buffer', queue_uncertain: 'Buffer queue unconfirmed',
@@ -55,8 +55,8 @@ const labels = {
 };
 
 const historyLabels = {
-  queue_live: 'Approved for Buffer when the article goes live',
-  cancel_release: 'Cancelled automatic release', article_changed: 'Article link changed or unavailable · review again',
+  queue_live: 'Approved for Buffer when the linked page goes live',
+  cancel_release: 'Cancelled automatic release', article_changed: 'Page link changed or unavailable · review again',
   access_denied: 'Provider denied access',
   publish: 'Requested public post', published: 'Published', publish_success: 'Published',
   publish_rejected: 'Provider rejected public post', publish_uncertain: 'Public post outcome unconfirmed',
@@ -1153,13 +1153,73 @@ async function openEmDash(id) {
   }
 }
 
-function articleInfo(idea) {
-  if (!idea.articleUrl || workspaceView !== localView) return;
+const liveRule = 'Postbox checks the exact URL about once a minute while posts are waiting. A public HTML response (HTTP 200) counts as live. A 404 means waiting. Redirects and other errors pause release.';
+
+function openPublicSites(idea) {
+  if (!showPanel('settings', null, 'Supported sites')) return;
+  const back = () => idea ? openPageLink(idea) : openSettings();
+  get('drawer-object').append(button(idea ? '← Page link' : '← Settings', back, 'catalog-back'),
+    node('p', 'Choose which sites can trigger Queue when live across your brands. Include each subdomain separately.'),
+    node('p', liveRule, 'subtle'));
+  const { form, finish } = makeForm('Save sites', () => {
+    const sites = input.value.split('\n').map(site => site.trim()).filter(Boolean);
+    write('/public-sites', { sites }, () => idea ? openPageLink(idea) : openSettings('Supported sites saved.'));
+  });
+  const input = textField(form, 'public-sites', 'HTTPS sites · one per line', 12000,
+    { multiline: true, required: false, value: state.publicSites.join('\n') });
+  input.placeholder = 'https://example.com\nhttps://blog.example.com';
+  input.spellcheck = false;
+  finish();
+  input.focus();
+}
+
+function openPageLink(idea) {
+  if (!showPanel('idea', idea.id, 'Page link')) return;
+  const back = () => openIdea(idea.id);
+  const context = get('drawer-object');
+  context.append(button('← Back to idea', back, 'catalog-back'), node('strong', idea.title),
+    node('p', liveRule, 'subtle'));
+  const sites = state.publicSites;
+  context.append(node('p', sites.length ? 'Supported sites · ' + sites.join(', ') : 'Add a supported site before linking a page.'),
+    button('Manage supported sites', () => openPublicSites(idea)));
+  if (!sites.length && !idea.articleUrl) return;
+  const apply = articleUrl => write('/ideas/' + idea.id + '/page', {
+    articleUrl, previousUrl: idea.articleUrl ?? null, ideaRevision: idea.ideaRevision,
+  }, back);
+  const { form, finish } = makeForm('Save & check page', () => apply(input.value.trim()));
+  const input = textField(form, 'page-url', 'Public HTTPS URL', 1600, { value: idea.articleUrl ?? '' });
+  input.type = 'url';
+  input.placeholder = 'https://example.com/posts/summer-guide';
+  form.append(node('p', 'Use the final URL without a query or fragment. This link controls release. Add it to your post text separately.', 'subtle'),
+    node('p', 'Changing or removing this link resets reviews, approvals and schedules for all brand versions. Check the copy before approving again.', 'notice'));
+  finish();
+  if (idea.articleUrl) form.append(button('Remove link', () => {
+    if (confirm('Remove this link and reset outstanding approvals for all brand versions?')) apply(null);
+  }));
+  input.focus();
+}
+
+function articleInfo(idea, editable = false) {
+  if (workspaceView !== localView) return;
+  const manual = !idea.source;
+  const manage = editable && manual && !idea.expired && state.user.role === 'owner' && state.publicSites;
+  if (!idea.articleUrl && !manage) return;
   const row = node('div', null, 'meta article-source');
-  const live = idea.articleState === 'live';
-  const status = live ? 'Article live' : idea.articleState === 'draft' ? 'Article unpublished' : 'Article unavailable';
-  row.append(badge(status, live ? 'approved' : 'attention'),
-    live ? externalLink(idea.articleUrl, idea.articleUrl) : node('span', idea.articleUrl));
+  if (idea.articleUrl) {
+    const live = idea.articleState === 'live';
+    const status = live ? 'Article live' : idea.articleState === 'draft' ? 'Article unpublished' : 'Article unavailable';
+    const pageStatus = live ? 'Page live' : idea.articleState === 'draft' ? 'Waiting for page' : 'Check unavailable';
+    row.append(badge(manual ? pageStatus : status, live ? 'approved' : 'attention'),
+      live ? externalLink(idea.articleUrl, idea.articleUrl) : node('span', idea.articleUrl));
+  }
+  if (manage) row.append(button(idea.articleUrl ? 'Edit link' : 'Attach page URL', () => openPageLink(idea)));
+  if (manual && idea.articleUrl) {
+    if (editable && localPermission('canQueue')) row.append(button('Check now', () => {
+      if (hasEdits()) return drawerError('Save your edits before refreshing the page status.');
+      write('/ideas/' + idea.id + '/check-page', {}, () => openIdea(idea.id));
+    }));
+    if (!editable || idea.articleState === 'unavailable') row.append(node('span', liveRule, 'subtle'));
+  }
   get('drawer-object').append(row);
 }
 
@@ -1183,7 +1243,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
     if (!single) return openAdaptation(idea, groups, { profileId });
   }
   if (!showPanel('idea', id, idea.title)) return;
-  articleInfo(idea);
+  articleInfo(idea, true);
   const context = get('drawer-object');
   if (single) context.append(button('← All channels', () => openIdea(id), 'catalog-back'));
   if (siblings.length > 1) {
@@ -1253,7 +1313,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
 
 function openAdaptation(idea, groups, previous) {
   if (!canComposeBatch() || !showPanel('adapt', idea.id, idea.title)) return;
-  articleInfo(idea);
+  articleInfo(idea, true);
   const link = currentLink();
   const current = panel;
   const { form, finish, save } = makeForm('Save drafts', async () => {
@@ -1349,17 +1409,27 @@ function openAdaptation(idea, groups, previous) {
       if (idea.articleUrl) {
         form.inert = true;
         try {
-          const fresh = await localApi('/emdash', { id: idea.externalId }, AbortSignal.timeout(20000));
+          const fresh = idea.source
+            ? await localApi('/emdash', { id: idea.externalId }, AbortSignal.timeout(20000))
+            : await localApi('/ideas/' + idea.id + '/check-page', {}, AbortSignal.timeout(12000));
           if (current !== panel || !get('drawer').open) return;
           if (fresh.id !== idea.id || fresh.articleState === 'unavailable') {
+            if (!idea.source) {
+              await refresh(false);
+              if (current !== panel || !get('drawer').open) return;
+              openIdea(idea.id);
+              return drawerError('Release paused. Check the final URL and try again.');
+            }
             return drawerError('Check the article and its brand in EmDash before queueing.');
           }
           await refresh(false);
           if (current !== panel || !get('drawer').open) return;
-          if (idea.articleUrl !== fresh.articleUrl) {
-            return drawerError('The article link changed. Reopen the idea and update your drafts before review.');
+          const currentIdea = state.ideas.find(item => item.id === fresh.id);
+          if (!currentIdea || idea.articleUrl !== fresh.articleUrl || currentIdea.articleUrl !== fresh.articleUrl ||
+              currentIdea.articleState !== fresh.articleState) {
+            return drawerError('The link or page status changed. Reopen the idea and update your drafts before review.');
           }
-          idea = state.ideas.find(item => item.id === fresh.id);
+          idea = currentIdea;
         } catch (error) {
           if (current === panel) drawerError(error.message);
           return;
@@ -2462,6 +2532,7 @@ function openSettings(message = '') {
     const addBrand = button('Add brand', () => openBrandForm(), 'primary');
     addBrand.id = 'add-brand';
     controls.append(addBrand, button('Mentions', () => openMentions()));
+    if (owner && state.publicSites) controls.append(button('Supported sites', () => openPublicSites()));
     if (owner && state.user.canManageLogin) controls.append(button('AI & API access', () => {
       if (!showPanel('settings', null, 'AI & API access')) return;
       assistantGuard = mountKeys({ root: get('drawer-object'), node, button, brands: state.brands,

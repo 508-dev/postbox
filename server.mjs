@@ -18,6 +18,7 @@ import { createOperations } from './operations.mjs';
 import { createWritingAccess } from './ai-access.mjs';
 import { createWorkspaces } from './workspaces.mjs';
 import { createTeams, canManage, canReview, canDeliver } from './teams.mjs';
+import { createPublicPages } from './public-pages.mjs';
 import { createEmDash } from './emdash.mjs';
 
 const active = new Set(['draft', 'review', 'approved', 'scheduled']);
@@ -194,7 +195,7 @@ function viewIdea(row, now) {
   return { ...idea, ...(articleUrl && { articleUrl, articleState }), expired: expired(row, now) };
 }
 
-export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest,
+export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest, checkPublicPage,
   monitoring, reporter, oidcFetch, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, oidcFetch, now: authClock ?? (() => clock().getTime()) });
@@ -207,6 +208,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   const log = (id, action, actor, at) => sql(
     'INSERT INTO activity (draftId, action, actor, at) VALUES (?, ?, ?, ?)',
   ).run(id, action, actor, at);
+  const pages = createPublicPages({ db, config, now, log, HttpError, brandFor, check: checkPublicPage });
   const emdash = createEmDash({ db, now, log, HttpError, request: emdashRequest,
     authorFor: email => config.users.find(u => u.login?.email === email)?.name ?? null });
 
@@ -345,7 +347,12 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
 
     const ideaRows = await sql(`SELECT * FROM ideas WHERE brandId IN (${placeholders}) ${writer ? 'AND createdBy = ?' : ''}
       ORDER BY createdAt DESC, rowid DESC`).all(...(writer ? [...brandIds, user.name] : brandIds));
-    const ideas = ideaRows.map(row => viewIdea(row, at));
+    const ideas = ideaRows.map(row => {
+      if (row.source === null && row.articleUrl && !config.publicSites?.includes(new URL(row.articleUrl).origin)) {
+        row.articleState = 'unavailable';
+      }
+      return viewIdea(row, at);
+    });
     const activity = await sql(`
       WITH ranked AS (
         SELECT a.*, ROW_NUMBER() OVER (PARTITION BY i.brandId ORDER BY a.id DESC) AS rank
@@ -367,6 +374,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       ...(canManage(user) && { accounts: await catalog.accounts(), settingsEnabled: !!admin,
         mentionHandles: config.mentionHandles ?? [] }),
       ...(user.role === 'owner' && { inference: inference?.info(),
+        ...(admin?.savePublicSites && { publicSites: config.publicSites ?? [] }),
         ...(operations ? { outstandingAlerts: operations.outstanding() } : {}) }),
     } : {};
     const identity = { name: user.name, role: user.role };
@@ -565,16 +573,21 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const idea = await sql('SELECT i.* FROM ideas i JOIN drafts d ON d.ideaId=i.id WHERE d.id=?').get(id);
       if (idea) brandFor(user, idea.brandId);
       if (idea?.articleUrl) {
-        if (!emdash || idea.brandId !== emdash.brandId || idea.source !== emdash.source) {
+        if (idea.source === null) {
+          article = await pages.sync(idea, user);
+        } else if (!emdash || idea.brandId !== emdash.brandId || idea.source !== emdash.source) {
           throw new HttpError(409, 'blog_unavailable', 'Check the EmDash connection for this brand.');
+        } else {
+          article = await emdash.sync(idea.externalId, false, user);
         }
-        article = await emdash.sync(idea.externalId, false, user);
-        if (automatic && article.articleState !== 'live') return;
+        if (automatic && article.articleState !== 'live') return { waiting: true };
         if (article.id !== idea.id || article.articleUrl !== body.articleUrl ||
             article.articleState !== (defer ? 'draft' : 'live')) {
           throw new HttpError(409, 'article_changed', 'The article link or publication status changed. Refresh and review again.');
         }
-      } else if (defer || automatic) invalid('Choose a linked EmDash article.');
+      } else if (defer || automatic || body.articleUrl != null) {
+        throw new HttpError(409, 'article_changed', 'Check the linked page and review again.');
+      }
     }
     const result = await db.transaction(async () => {
       const row = await getDraft(id);
@@ -598,8 +611,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         if (!isDeepStrictEqual(body.mentions, JSON.parse(row.pageTags ?? '[]'))) {
           invalid('The saved Page selections changed. Review the post again.');
         }
-        if (article && !await sql('SELECT 1 FROM ideas WHERE id=? AND articleUrl=? AND articleState=?')
-          .get(row.ideaId, article.articleUrl, article.articleState)) {
+        const current = await sql('SELECT articleUrl,articleState,source FROM ideas WHERE id=?').get(row.ideaId);
+        if (current.articleUrl !== (article?.articleUrl ?? null) || (article && current.articleState !== article.articleState) ||
+            (article && current.source === null && !config.publicSites?.includes(new URL(article.articleUrl).origin))) {
           throw new HttpError(409, 'article_changed', 'The article changed. Refresh and review again.');
         }
         if (await sql(`SELECT 1 FROM drafts WHERE ideaId=? AND channel=? AND id<>? AND
@@ -1020,6 +1034,21 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         throw error;
       }
     }
+    if (path === '/api/v1/public-sites') {
+      if (user.role !== 'owner' || !admin?.savePublicSites) throw new HttpError(403, 'forbidden', 'Only owners can configure sites.');
+      return pages.sites(user, await readAuthorized(16384), admin);
+    }
+    const pageRoute = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/(page|check-page)$/.exec(path);
+    if (pageRoute) {
+      const edit = pageRoute[2] === 'page';
+      if (edit ? user.role !== 'owner' : !canDeliver(user)) throw new HttpError(403, 'forbidden', 'Page access denied.');
+      const body = await readAuthorized();
+      const idea = await sql('SELECT * FROM ideas WHERE id=?').get(pageRoute[1]);
+      if (!idea) missing();
+      brandFor(user, idea.brandId);
+      if (idea.source !== null || expired(idea, now())) invalid('Choose a current, manual idea.');
+      return pages.sync(idea, user, edit ? body : undefined);
+    }
     if (path === '/api/v1/emdash') {
       if (!['owner', 'editor'].includes(user.role) || user.delegated) {
         throw new HttpError(403, 'forbidden', 'Only local editors can import articles.');
@@ -1097,17 +1126,23 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   // Only an explicit, persisted publishing approval can enter this loop. The normal
   // queue reservation consumes it before contacting Buffer, even across restarts.
   async function releaseArticles() {
-    if (!emdash || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1') return;
+    if ((!emdash && !config.publicSites?.length) || process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1') return;
     const owner = config.users.find(user => user.role === 'owner');
     if (!owner) return;
     const waiting = await sql(`SELECT d.*, i.articleUrl FROM drafts d JOIN ideas i ON i.id=d.ideaId
-      WHERE d.status='waiting_live' AND i.brandId=? AND i.source=?`).all(emdash.brandId, emdash.source);
+      WHERE d.status='waiting_live' AND i.articleUrl IS NOT NULL
+        AND (i.source IS NULL OR (i.brandId=? AND i.source=?))`).all(emdash?.brandId ?? null, emdash?.source ?? null);
+    // A negative check can skip sibling channels until the next pass.
+    // Always check a live URL again before each reservation.
+    const pending = new Set();
     for (const row of waiting) {
+      if (pending.has(row.ideaId)) continue;
       try {
-        await changeDraft({ role: owner.role, name: 'System', brands: config.brands }, row.id, 'queue_buffer', {
+        const outcome = await changeDraft({ role: owner.role, name: 'System', brands: config.brands }, row.id, 'queue_buffer', {
           version: row.version, ideaId: row.ideaId, channel: row.channel,
           articleUrl: row.articleUrl, confirm: true, mentions: JSON.parse(row.pageTags ?? '[]'),
         }, true);
+        if (outcome?.waiting) pending.add(row.ideaId);
       } catch (error) {
         // A pending article or unavailable blog can be checked again. A lost
         // provider reply is already recorded as queue_uncertain by changeDraft.
@@ -1116,7 +1151,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     }
   }
   let timer, running;
-  if (emdash) {
+  if (emdash || admin || config.publicSites?.length) {
     timer = setInterval(() => {
       running ??= releaseArticles().catch(error => reporter?.server(error, 500)).finally(() => { running = null; });
     }, 60_000);

@@ -94,6 +94,24 @@ For a single brand, `POST /api/v1/ideas` requires a title (160 characters maximu
 
 `POST /api/v1/drafts` accepts `{"ideaId":"…","channel":"threads","text":"…"}` and returns `{draft}` (201). Use a destination ID from the idea brand's `channels` in state. Built-ins retain `instagram`, `threads`, `facebook_page`, `linkedin`, `facebook_group`, `reddit`, and `email`. Multiple independent variants are allowed. Only external idea intake deduplicates by key. Check state before repeating draft creation after a lost response.
 
+## Public page links on regular ideas
+
+- Local owners can read `publicSites` in state and replace it with
+  `POST /api/v1/public-sites` and `{"sites":["https://blog.example.org"]}`.
+  Up to 32 exact HTTPS DNS origins on port 443 are supported. Omitting a site
+  with waiting drafts returns 409.
+- As owner, use `POST /api/v1/ideas/{id}/page` with
+  `{"articleUrl":"https://blog.example.org/summer","previousUrl":null,"ideaRevision":null}`.
+  Send the current URL and revision from state, using null for missing values.
+  Set `articleUrl` to null to remove the link. Changes apply to all brand versions,
+  rotate the idea revision and invalidate pending approvals and schedules.
+  Stale edits and unresolved deliveries return 409. Reload state after changes.
+- A local user with publishing permission for the brand can send
+  `POST /api/v1/ideas/{id}/check-page` with `{}`. Both idea routes return
+  `{id,articleUrl,articleState}`. The [public check](providers.md#queue-when-a-public-page-goes-live)
+  maps 404 to `draft`, 200 HTML to `live` and other results to `unavailable`.
+  Only the first two allow a new queue approval using the linked idea fields below.
+
 ## EmDash article intake
 
 After login, `/?emdash={id}` uses `POST /api/v1/emdash` with `{id}` and opens the

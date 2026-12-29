@@ -46,7 +46,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
   confirm.id = 'queue-confirm';
   const permission = node('label');
   permission.append(confirm, defer
-    ? 'I approve the selected posts for automatic queueing in Buffer when this article goes live.'
+    ? 'I approve the selected posts for automatic queueing in Buffer when the linked page goes live.'
     : 'I approve these posts for public release at each channel’s next Buffer slot.');
   const submit = button('', run, 'primary');
   submit.id = 'queue-submit';
@@ -131,7 +131,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
           if (!active()) break;
           if (defer && result.draft.status === 'waiting_live') {
             queued++;
-            outcome.textContent = 'Waiting for article';
+            outcome.textContent = 'Waiting for publication';
             card.classList.add('queued');
           } else if (result.draft.status === 'buffer_queued') {
             queued++;
@@ -150,7 +150,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
       }
       if (!active()) return;
       for (const row of chosen.slice(attempted)) row.outcome.textContent = 'Not attempted';
-      progress.textContent = queued + (defer ? ' waiting for article' : ' queued') +
+      progress.textContent = queued + (defer ? ' waiting for publication' : ' queued') +
         (attempted > queued ? ' · Check ' + (attempted - queued) + (defer ? ' in Postbox' : ' in Buffer') : '') +
         (chosen.length > attempted ? ' · ' + (chosen.length - attempted) + ' not attempted' : '');
       try { await refresh(); }
