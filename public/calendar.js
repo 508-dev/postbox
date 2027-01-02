@@ -129,7 +129,7 @@ export function renderQueue(ctx) {
   const groups = [
     ['reconcile', drafts.filter(needsReconciliation), 'to reconcile', 'due-reminder'],
     ['due', drafts.filter((draft) => draft.due && !draft.expired), 'due for handoff', 'due-reminder'],
-    ['review', drafts.filter((draft) => draft.status === 'review' && !draft.expired), 'in review', 'review-reminder'],
+    ['review', drafts.filter((draft) => draft.status === 'review' && !draft.expired && !draft.brandDisabled), 'in review', 'review-reminder'],
   ].filter(([, items]) => items.length);
   const activeGroup = groups.find(([key]) => key === queueFilter);
   if (!activeGroup) queueFilter = '';

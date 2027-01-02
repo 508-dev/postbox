@@ -215,11 +215,11 @@ export function rewriteTools({ input, title, brief, guidance, writer, generate, 
   return sync;
 }
 
-export function mountAdaptation({ form, save, idea, groups, previous, profiles, networkName, active, generate, pagePreference,
+export function mountAdaptation({ form, save, idea, groups, hasDisabledBrands = false, previous, profiles, networkName, active, generate, pagePreference,
   setup, single, workspace, saveIdea, chooseChannels, onGuardChange, existing, openDraft, statusLabel, saveDraft, ui }) {
   const { node, button, textField, field, options, destinationLabel, liveUsage, brandIdentity } = ui;
   form.className = 'adapt';
-  const solo = groups.length === 1;
+  const solo = groups.length === 1 && !hasDisabledBrands;
   // Older ideas can have two saved texts. Edit the effective source in place,
   // keeping the original shared text available without silently overwriting it.
   const override = () => solo && !!idea.brandPost?.trim();

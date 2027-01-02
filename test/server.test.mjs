@@ -944,4 +944,80 @@ test('device brand changes require full idea scope and replay one receipt', asyn
   const branched = await api(route, { role: creator, body: add });
   assert.equal(branched.ideas.length, 3);
   assert.ok(branched.ideas.every(row => row.groupId === linked.ideas[0].groupId));
+  const toggle = 'ai/local/set_idea_brand_enabled';
+  const disable = { id: fern.id, enabled: false, ideaRevision: branched.ideas[0].ideaRevision, requestId: 'disable-fern' };
+  await api(toggle, { role: limited, body: { ...disable, id: root.id }, status: 404 });
+  const disabled = await api(toggle, { role: editor, body: disable });
+  assert.equal(disabled.ideas.find(row => row.id === fern.id).brandDisabled, true);
+  assert.deepEqual(await api(toggle, { role: editor, body: disable }), { ...disabled, duplicate: true });
+  const enable = { ...disable, requestId: 'enable-fern', enabled: true };
+  await api(toggle, { role: editor, body: enable, status: 409 });
+  const result = await api(toggle, { role: editor, body: { ...enable, ideaRevision: disabled.ideas[0].ideaRevision } });
+  assert.equal(result.ideas.find(row => row.id === fern.id).brandDisabled, false);
+});
+
+test('disabled brands keep copy and drafts, and disabling refuses outstanding schedules', async t => {
+  const { api, idea, draft, approved, scheduled, act, stop, start, dbPath } = await fixture(t);
+  const { ideas: [root, sibling] } = await api('ideas', { status: 201, body: {
+    title: 'Fictional studio weekend', variants: [{ brandId: 'tide' }, { brandId: 'fern', angle: 'Printmaking' }],
+  } });
+  const other = await idea({ brandId: 'fern' });
+  const pending = await approved(sibling);
+  const plan = await scheduled(sibling);
+  const route = 'ideas/' + sibling.id + '/brand-state';
+  const disable = { ideaRevision: null, enabled: false };
+  await api(route, { role: 'editor', body: disable, status: 403 });
+  const conflict = await api(route, { body: disable, status: 409 });
+  assert.equal(conflict.error.code, 'schedule_conflict');
+  const before = await api('state');
+  assert.equal(before.ideas.find(item => item.id === sibling.id).brandDisabled, false);
+  assert.equal(before.drafts.find(item => item.id === plan.id).scheduledAt, plan.scheduledAt);
+  await act(plan, 'archive');
+  // Represent an already-queued provider schedule without making a provider call.
+  await stop();
+  const sqlite = new DatabaseSync(dbPath);
+  sqlite.prepare("UPDATE drafts SET status='buffer_queued', publication=? WHERE id=?").run('{"status":"scheduled"}', plan.id);
+  sqlite.close();
+  await start();
+  assert.equal((await api(route, { body: disable, status: 409 })).error.code, 'schedule_conflict');
+  await stop();
+  const history = new DatabaseSync(dbPath);
+  history.prepare('UPDATE drafts SET publication=? WHERE id=?').run('{"status":"sent"}', plan.id);
+  history.close();
+  await start();
+
+  const disabled = await api(route, { body: disable });
+  const version = disabled.ideas.find(item => item.id === sibling.id);
+  assert.ok(version.brandDisabled);
+  assert.equal(version.angle, 'Printmaking');
+  assert.equal(disabled.ideas.find(item => item.id === root.id).groupId, root.groupId);
+  const locked = (await api('state')).drafts.find(item => item.id === pending.id);
+  assert.equal(locked.status, pending.status);
+  assert.equal(locked.version, pending.version);
+  assert.equal(locked.text, pending.text);
+  assert.deepEqual(locked.allowedActions, ['archive']);
+  const rejected = await api('drafts', { body: { ideaId: sibling.id, text: 'Fictional', channel: 'threads' }, status: 409 });
+  assert.equal(rejected.error.code, 'idea_brand_disabled');
+  await api('draft-batch', { body: { ideaId: root.id, drafts: [
+    { channel: 'threads', text: 'Active brand' },
+    { ideaId: sibling.id, channel: 'threads', text: 'Disabled brand' },
+  ] }, status: 409 });
+  await act(pending, 'publish', { confirm: true }, { status: 409 });
+  await act(pending, 'buffer', {}, { status: 409 });
+  await act(pending, 'schedule', { scheduledAt: '2026-03-10T12:00:00Z' }, { status: 409 });
+  assert.equal((await draft(other)).ideaId, other.id);
+
+  const edited = await api('ideas/' + root.id + '/edit', { body: {
+    ideaRevision: version.ideaRevision, title: 'Updated shared title', body: '', mainPost: '',
+    versions: [{ id: root.id, angle: '', brandPost: '' }],
+  } });
+  const disabledEdited = edited.ideas.find(item => item.id === sibling.id);
+  assert.equal(disabledEdited.angle, 'Printmaking');
+  assert.equal(disabledEdited.title, 'Updated shared title');
+  await api(route, { body: { ideaRevision: version.ideaRevision, enabled: true }, status: 409 });
+  const enabled = await api(route, { body: { ideaRevision: disabledEdited.ideaRevision, enabled: true } });
+  assert.equal(enabled.ideas.find(item => item.id === sibling.id).brandDisabled, false);
+  assert.equal((await draft(sibling)).ideaId, sibling.id);
+  const restored = (await api('state')).drafts.find(item => item.id === pending.id);
+  assert.deepEqual(restored.allowedActions, pending.allowedActions);
 });

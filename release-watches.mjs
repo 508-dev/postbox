@@ -25,6 +25,7 @@ export function createReleaseWatches({ db, now, config, HttpError, catalog, log,
     .run(JSON.stringify(watch), due, idea.id);
 
   async function validate(idea, entries) {
+    if (idea.brandDisabledAt) throw new HttpError(409, 'idea_brand_disabled', 'Re-enable this brand before approving or proposing a watch.');
     if (idea.articleUrl || idea.source || idea.expiresAt) invalid();
     const channels = await catalog.channels(idea.brandId);
     const selected = [];
@@ -161,7 +162,7 @@ export function createReleaseWatches({ db, now, config, HttpError, catalog, log,
   async function reserve(row, watchId) {
     const idea = await find(row.ideaId);
     const watch = JSON.parse(idea.releaseWatch);
-    if (watch?.id !== watchId || watch.status !== 'approved' || !watch.matches || !authorized(watch) ||
+    if (idea.brandDisabledAt || watch?.id !== watchId || watch.status !== 'approved' || !watch.matches || !authorized(watch) ||
         watch.ideaRevision !== idea.ideaRevision || !publisher(idea, watch) ||
         !remaining(watch).some(d => d.id === row.id && d.version === row.version && d.channel === row.channel)) conflict();
     watch.claimed.push(row.id);
@@ -172,7 +173,7 @@ export function createReleaseWatches({ db, now, config, HttpError, catalog, log,
 
   async function poll(idea) {
     const prior = JSON.parse(idea.releaseWatch);
-    if (prior?.status !== 'approved') return;
+    if (idea.brandDisabledAt || prior?.status !== 'approved') return;
     const result = publisher(idea, prior) && authorized(prior) ? await observe(prior) : null;
     const ready = await db.transaction(async () => {
       const fresh = await find(idea.id);

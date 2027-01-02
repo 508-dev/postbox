@@ -364,7 +364,7 @@ async function updateReleases(discover = false, manualId) {
     const fresh = new Map(next.state.drafts.map(d => [d.id, d]));
     const changed = previous.drafts.filter(d => {
       const updated = fresh.get(d.id);
-      return updated?.version !== d.version && (releasing(d) || (updated && (releasing(updated) ||
+      return updated?.brandDisabled !== d.brandDisabled || updated?.version !== d.version && (releasing(d) || (updated && (releasing(updated) ||
         ['buffer_queued', 'queue_uncertain'].includes(updated.status))));
     });
     const latest = new Map(next.state.ideas.map(i => [i.id, i]));
@@ -816,12 +816,12 @@ function render() {
     if (combined ? !target || (target.workspace && !mayCreate(target.snapshot)) : !canCreate) gap.remove();
   }
   get('ideas').replaceChildren(...[...groups.values()].map((versions) => {
-    const idea = versions[0];
+    const idea = versions.find(version => !version.brandDisabled) ?? versions[0];
     const card = button('', () => combined ? openWorkspaceItem('ideas', idea.id) : openIdea(idea.id), 'card');
     card.dataset.focusKey = 'idea:' + idea.id;
     card.append(node('span', idea.title, 'card-title'));
     for (const version of versions) {
-      card.append(brandIdentity(brandFor(version.brandId), version.source));
+      card.append(brandIdentity(brandFor(version.brandId), version.brandDisabled ? 'Disabled for this idea' : version.source));
       if (version.watch && !['processed', 'cancelled'].includes(version.watch.status)) {
         card.append(badge(watchLabel(version.watch), version.watch.status === 'approved' ? 'approved' : 'review'));
       }
@@ -908,7 +908,7 @@ function panelHash() {
   if (!panel) return '';
   const { type, id, workspace } = panel;
   const path = type === 'draft' ? 'drafts/' + id :
-    ['adapt', 'idea', 'idea-brand'].includes(type) ? 'ideas/' + id : type;
+    ['adapt', 'idea', 'idea-brand', 'idea-brands'].includes(type) ? 'ideas/' + id : type;
   return '#/' + (workspace === localView ? '' : 'workspaces/' + workspace + '/') + path;
 }
 
@@ -1398,7 +1398,7 @@ function articleInfo(idea, editable = false) {
   if (editable && localPermission('canDeliver')) {
     const versions = state.ideas.filter(i => i.id === idea.id || (idea.groupId && i.groupId === idea.groupId));
     for (const version of versions) {
-      if (version.source || version.articleUrl || version.expiresAt) continue;
+      if (version.brandDisabled || version.source || version.articleUrl || version.expiresAt) continue;
       if (!version.watch && !state.drafts.some(d => d.ideaId === version.id && destinationFor(d)?.provider === 'buffer')) continue;
       const name = versions.length > 1 ? ' · ' + brandFor(version.brandId).name : '';
       const status = version.watch ? ' · ' + watchLabel(version.watch) : '';
@@ -1435,27 +1435,103 @@ function articleInfo(idea, editable = false) {
   get('drawer-object').append(row);
 }
 
+function ideaVersions(idea) {
+  return [idea, ...state.ideas.filter(item => idea.groupId && item.groupId === idea.groupId && item.id !== idea.id)];
+}
+
+function canManageIdeaBrands(idea) {
+  return workspaceView === localView && state.user.role === 'owner' && !idea.source && !idea.expired;
+}
+
 function availableIdeaBrands(idea) {
-  if (workspaceView !== localView || state.user.role !== 'owner' || idea.source || idea.expired) return [];
-  const used = new Set(state.ideas.filter(item => item.id === idea.id ||
-    (idea.groupId && item.groupId === idea.groupId)).map(item => item.brandId));
+  if (!canManageIdeaBrands(idea)) return [];
+  const used = new Set(ideaVersions(idea).map(item => item.brandId));
   return state.brands.filter(brand => !used.has(brand.id));
 }
 
-function addIdeaBrandButton(idea) {
-  if (!availableIdeaBrands(idea).length) return;
-  const add = button('Add brand', () => openIdeaBrandForm(idea.id));
-  add.id = 'add-idea-brand';
+function ideaBrandsButton(idea) {
+  if (!canManageIdeaBrands(idea)) return;
+  const manage = button('Manage brands', () => openIdeaBrands(idea.id));
+  manage.id = 'manage-idea-brands';
   const actions = node('div', null, 'actions');
-  actions.append(add);
+  actions.append(manage);
   get('drawer-object').append(actions);
+}
+
+function openIdeaBrands(id, message) {
+  const idea = state.ideas.find(item => item.id === id);
+  if (!idea || !canManageIdeaBrands(idea) || reading ||
+      !showPanel('idea-brands', id, 'Manage brands')) return;
+  const target = get('drawer-object');
+  target.append(button('← ' + idea.title, () => openIdea(id, false), 'catalog-back'));
+  if (message) {
+    const feedback = node('p', message, 'notice');
+    feedback.setAttribute('role', 'status');
+    target.append(feedback);
+  }
+  if (availableIdeaBrands(idea).length) {
+    const add = button('Add brand', () => openIdeaBrandForm(id), 'catalog-back');
+    add.id = 'add-idea-brand';
+    target.append(add);
+  }
+  for (const version of ideaVersions(idea)) {
+    const brand = brandFor(version.brandId);
+    const row = node('section', null, 'account-card idea-brand-row');
+    row.dataset.ideaBrand = version.brandId;
+    const heading = node('div', null, 'meta');
+    heading.append(brandIdentity(brand), badge(version.brandDisabled ? 'Disabled' : 'Enabled'));
+    row.append(heading);
+    const drafts = state.drafts.filter(draft => draft.ideaId === version.id);
+    row.append(node('p', drafts.length + (drafts.length === 1 ? ' saved draft' : ' saved drafts'), 'subtle'));
+    const control = button(version.brandDisabled ? 'Re-enable brand' : 'Disable brand',
+      () => openIdeaBrandState(id, version.id));
+    control.setAttribute('aria-label', (version.brandDisabled ? 'Re-enable ' : 'Disable ') + brand.name);
+    const actions = node('div', null, 'actions');
+    actions.append(button('View idea version', () => openIdea(version.id, false, true)), control);
+    row.append(actions);
+    target.append(row);
+  }
+}
+
+function openIdeaBrandState(id, versionId) {
+  const version = state.ideas.find(item => item.id === versionId);
+  if (!version || !canManageIdeaBrands(version) || reading || writing) return;
+  const brand = brandFor(version.brandId);
+  const enabled = version.brandDisabled;
+  const title = (enabled ? 'Re-enable ' : 'Disable ') + brand.name;
+  if (!showPanel('idea-brands', id, title)) return;
+  const target = get('drawer-object');
+  target.append(button('← Manage brands', () => openIdeaBrands(id), 'catalog-back'),
+    node('p', enabled ? 'Allow drafting and publishing actions for this brand on this idea again.' :
+      'Stop new drafting and publishing for this brand on this idea. Its copy, drafts and history stay available.'));
+  const drafts = state.drafts.filter(draft => draft.ideaId === version.id && draft.disableConflict);
+  const approvedWatch = version.watch?.status === 'approved';
+  if (!enabled && (drafts.length || approvedWatch)) {
+    const conflicts = node('section', null, 'account-card');
+    conflicts.id = 'idea-brand-conflicts';
+    conflicts.append(node('strong', 'Resolve scheduling or delivery conflicts first'),
+      node('p', 'Review these posts or release watches before disabling the brand. Existing schedules stay in place.', 'subtle'));
+    for (const draft of drafts) {
+      const when = draft.scheduledAt ? ' · ' + displayTime(draft.scheduledAt, brand.timezone) : '';
+      const label = draft.disableConflict === 'buffer' ? 'Buffer schedule or unconfirmed post' : statusLabel(draft);
+      conflicts.append(button(label + when + ' · ' + destinationLabel(destinationFor(draft)), () => openDraft(draft.id), 'saved-draft-link'));
+    }
+    if (approvedWatch) conflicts.append(button('Review approved release watch', () => openWatch(version.id), 'saved-draft-link'));
+    target.append(conflicts);
+    return;
+  }
+  const { finish } = makeForm(enabled ? 'Re-enable brand' : 'Disable brand', () => {
+    write('/ideas/' + version.id + '/brand-state', { enabled: Boolean(enabled), ideaRevision: version.ideaRevision },
+      () => openIdeaBrands(id, brand.name + (enabled ? ' re-enabled.' : ' disabled.')));
+  });
+  finish();
 }
 
 function openIdeaBrandForm(id) {
   const idea = state.ideas.find(item => item.id === id);
   const brands = idea && availableIdeaBrands(idea);
   if (reading || writing || !brands?.length || !showPanel('idea-brand', id, 'Add brand to idea')) return;
-  get('drawer-object').append(button('← ' + idea.title, () => openIdea(id, false), 'catalog-back'));
+  get('drawer-object').append(button('← Manage brands', () => openIdeaBrands(id), 'catalog-back'));
   const { form, finish } = makeForm('Add brand', () => {
     const match = matches.find(item => item.id === existing.value && item.brandId === brand.value);
     write('/ideas/' + id + '/brands', {
@@ -1504,9 +1580,9 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
     filter.value = idea.brandId;
     render();
   }
-  const siblings = [idea, ...state.ideas.filter(item => idea.groupId && item.groupId === idea.groupId && item.id !== id)];
-  if (!idea.expired && canComposeBatch()) {
-    const groups = siblings.filter(item => !item.expired).map(version => {
+  const siblings = ideaVersions(idea);
+  if (!idea.expired && !idea.brandDisabled && canComposeBatch()) {
+    const groups = siblings.filter(item => !item.expired && !item.brandDisabled).map(version => {
       const brand = brandFor(version.brandId);
       return { idea: version, brand, destinations: brand.channels.filter(configured) };
     });
@@ -1514,16 +1590,17 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
   }
   if (!showPanel('idea', id, idea.title)) return;
   articleInfo(idea, true);
-  addIdeaBrandButton(idea);
+  ideaBrandsButton(idea);
   const context = get('drawer-object');
-  if (single) context.append(button('← All channels', () => openIdea(id), 'catalog-back'));
+  const activeVersion = siblings.find(item => !item.brandDisabled && !item.expired);
+  if (single && activeVersion && canComposeBatch()) context.append(button('← All channels', () => openIdea(activeVersion.id), 'catalog-back'));
   if (siblings.length > 1) {
     const versions = node('div', null, 'idea-versions');
     for (const version of siblings) {
       const tab = button('', () => {
         if (!writing && version.id !== id) openIdea(version.id, false, single);
       });
-      tab.append(brandIdentity(brandFor(version.brandId)));
+      tab.append(brandIdentity(brandFor(version.brandId), version.brandDisabled ? 'Disabled' : undefined));
       tab.setAttribute('aria-pressed', String(version.id === id));
       versions.append(tab);
     }
@@ -1536,13 +1613,20 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
     context.append(angle);
   }
   if (idea.expiresAt) context.append(node('p', (idea.expired ? 'Expired ' : 'Expires ') + displayTime(idea.expiresAt, brandFor(idea.brandId).timezone), 'subtle'));
+  if (idea.brandDisabled) {
+    context.append(node('p', 'Brand disabled for this idea. Saved copy and drafts remain available.', 'notice'));
+    const copy = idea.brandPost || idea.mainPost;
+    if (copy) {
+      context.append(node('strong', idea.brandPost ? 'Brand post' : 'Shared main post'), node('p', copy, 'prose'));
+    }
+  }
   for (const draft of state.drafts.filter(d => d.ideaId === id && d.status !== 'archived')) {
     const link = button(statusLabel(draft) + ' · ' + destinationLabel(destinationFor(draft)) + ' · ' +
       draft.text.slice(0, 80), () => openDraft(draft.id), 'saved-draft-link');
     link.dataset.releaseId = draft.id;
     context.append(link);
   }
-  if (idea.expired || (workspaceView !== localView && !mayCreate(state))) return;
+  if (idea.brandDisabled || idea.expired || (workspaceView !== localView && !mayCreate(state))) return;
   const destinations = brandFor(idea.brandId).channels.filter(configured);
   if (!destinations.length) {
     context.append(node('p', 'No destinations enabled for this brand yet.', 'empty'));
@@ -1587,7 +1671,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
 function openAdaptation(idea, groups, previous) {
   if (!canComposeBatch() || !showPanel('adapt', idea.id, idea.title)) return;
   articleInfo(idea, true);
-  addIdeaBrandButton(idea);
+  ideaBrandsButton(idea);
   const link = currentLink();
   const current = panel;
   const { form, finish, save } = makeForm('Save drafts', async () => {
@@ -1626,6 +1710,12 @@ function openAdaptation(idea, groups, previous) {
     get('drawer-title').textContent = idea.title;
     render();
   }
+  const disabled = ideaVersions(idea).filter(version => version.brandDisabled);
+  for (const version of disabled) {
+    const view = button('', () => openIdea(version.id, false, true), 'catalog-back');
+    view.append(brandIdentity(brandFor(version.brandId), 'Disabled · View saved copy and drafts'));
+    get('drawer-object').append(view);
+  }
   const included = new Set(groups.map(group => group.idea.id));
   current.included = included;
   const attached = state.drafts.filter(d => included.has(d.ideaId) && d.status !== 'archived');
@@ -1640,7 +1730,7 @@ function openAdaptation(idea, groups, previous) {
     }
   }
   const guard = mountAdaptation({
-    form, save, idea, groups, previous,
+    form, save, idea, groups, hasDisabledBrands: Boolean(disabled.length), previous,
     pagePreference: groups.some(g => g.destinations.some(d => pageLookup(d) || usesHandles(d))) ? pagePreference : null,
     existing: Map.groupBy(attached, d => d.ideaId + '/' + d.channel),
     openDraft, statusLabel,
@@ -1788,11 +1878,12 @@ function renderDraftContext(id) {
   if (draft.status === 'waiting_live') {
     target.append(node('p', 'Postbox will queue this copy at the next Buffer slot once the article is live. Editing the copy cancels automatic release.', 'notice'));
   }
-  if (destination.bufferIssue && ['draft', 'review', 'approved', 'scheduled', 'waiting_live'].includes(draft.status)) {
+  if (draft.brandDisabled) target.append(node('p', 'Brand disabled for this idea. Publishing and draft edits are paused.', 'notice'));
+  if (!draft.brandDisabled && destination.bufferIssue && ['draft', 'review', 'approved', 'scheduled', 'waiting_live'].includes(draft.status)) {
     target.append(bufferAlert({ brand, channel: destination }));
   }
   if (!draft.expired && canComposeBatch()) {
-    const compose = button('Open idea & all channels', () => openIdea(draft.ideaId), 'catalog-back');
+    const compose = button(draft.brandDisabled ? 'Open idea' : 'Open idea & all channels', () => openIdea(draft.ideaId), 'catalog-back');
     compose.id = 'open-idea';
     target.append(compose);
   }
@@ -1807,7 +1898,7 @@ function renderDraftContext(id) {
   if (overLimit) target.append(node('p', direct ? 'Shorten the copy before approval or publishing.' :
     'Shorten the copy before approval or handoff.', 'subtle'));
   if (needsImage) target.append(node('p', 'Add a public HTTPS JPEG image URL before approving this Instagram draft.', 'subtle'));
-  const ownerDirect = direct && localPermission('canDeliver');
+  const ownerDirect = !draft.brandDisabled && direct && localPermission('canDeliver');
   if (ownerDirect && ['draft', 'review', 'approved', 'scheduled'].includes(draft.status) &&
       !destination.archived && !destination.canPublish) {
     target.append(node('p', 'Direct publishing is unavailable. Check that POSTBOX_ENABLE_PUBLISH=1 and that the connected account has a valid token and verified target.', 'subtle'));
@@ -1816,7 +1907,7 @@ function renderDraftContext(id) {
   }
   const delegatedPublish = workspaceView !== localView && state.user.role === 'delegate' &&
     state.user.permissions.includes('publish');
-  if (delegatedPublish && direct && !draft.expired && ['approved', 'scheduled'].includes(draft.status)) {
+  if (delegatedPublish && direct && !draft.brandDisabled && !draft.expired && ['approved', 'scheduled'].includes(draft.status)) {
     if (destination.archived || !destination.canPublish ||
         ((draft.status === 'approved' || draft.due) && !mayAct(state, draft, 'publish'))) {
       target.append(node('p', 'Direct publishing is unavailable for this destination. Check with the workspace owner.', 'subtle'));

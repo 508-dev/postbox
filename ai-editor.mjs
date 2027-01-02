@@ -6,11 +6,11 @@ export const permissions = {
   list_workspaces: ['catalog', 'read', 'create', 'edit_ideas', 'edit_drafts', 'edit_review'],
   list_brands: ['catalog'], list_channels: ['catalog'],
   search_ideas: ['read'], get_idea: ['read'], list_drafts: ['read'], get_draft: ['read'],
-  create_idea: ['create'], save_drafts: ['create'], update_idea: ['edit_ideas'], add_idea_brand: ['edit_ideas'],
+  create_idea: ['create'], save_drafts: ['create'], update_idea: ['edit_ideas'], add_idea_brand: ['edit_ideas'], set_idea_brand_enabled: ['edit_ideas'],
   propose_release_watch: ['create'], get_release_watch: ['read'],
   update_draft: ['edit_drafts', 'edit_review'],
 };
-export const writes = new Set(['propose_release_watch', 'create_idea', 'update_idea', 'add_idea_brand', 'save_drafts', 'update_draft']);
+export const writes = new Set(['propose_release_watch', 'create_idea', 'update_idea', 'add_idea_brand', 'set_idea_brand_enabled', 'save_drafts', 'update_draft']);
 
 function usage(text, channel) {
   const { count, bytes } = measureText(text, channel);
@@ -21,7 +21,7 @@ function usage(text, channel) {
 
 // The operation and its receipt run in one source-side transaction. Mutation results
 // contain IDs and counters only, so receipts never retain a second copy of the text.
-export async function edit({ db, watches, catalog, now, HttpError, createIdea, editIdea, addIdeaBrand, createDraft, getDraft, save }, user, action, args) {
+export async function edit({ db, watches, catalog, now, HttpError, createIdea, editIdea, addIdeaBrand, setIdeaBrandEnabled, createDraft, getDraft, save }, user, action, args) {
   const sql = query => db.prepare(query);
   const fail = () => { throw new HttpError(400, 'invalid_input', 'Check the supplied fields and brand or destination IDs.'); };
   const missing = () => { throw new HttpError(404, 'not_found', 'No matching item in the selected brands.'); };
@@ -67,8 +67,8 @@ export async function edit({ db, watches, catalog, now, HttpError, createIdea, e
   if (action === 'get_draft') return { draft: await draftView(await draft(args.id)) };
   if (action === 'get_idea') {
     const rows = await versions(args.id);
-    return { ideas: rows.map(({ id, title, body, brandId, angle, mainPost, brandPost, ideaRevision, expiresAt, groupId, articleUrl }) =>
-      ({ id, title, body, brandId, angle, mainPost, brandPost, ideaRevision, expiresAt, groupId, articleUrl })) };
+    return { ideas: rows.map(({ id, title, body, brandId, angle, mainPost, brandPost, ideaRevision, expiresAt, groupId, articleUrl, brandDisabledAt }) =>
+      ({ id, title, body, brandId, angle, mainPost, brandPost, ideaRevision, expiresAt, groupId, articleUrl, brandDisabled: Boolean(brandDisabledAt) })) };
   }
   if (action === 'list_drafts' || action === 'search_ideas') {
     const ids = args.brandId ? [args.brandId] : brands.map(b => b.id);
@@ -88,7 +88,7 @@ export async function edit({ db, watches, catalog, now, HttpError, createIdea, e
       where += ' AND d.ideaId IN (' + group.map(() => '?').join(',') + ')';
       ids.push(...group.map(row => row.id));
     }
-    const drafts = await sql(`SELECT d.id,d.ideaId,i.brandId,d.version,d.status,d.channel,d.updatedAt,i.title
+    const drafts = await sql(`SELECT d.id,d.ideaId,i.brandId,d.version,d.status,d.channel,d.updatedAt,d.scheduledAt,i.title
       FROM drafts d JOIN ideas i ON d.ideaId=i.id WHERE ${where}
       ORDER BY d.updatedAt DESC,d.rowid DESC LIMIT 25 OFFSET ?`).all(...ids, offset);
     return { drafts };
@@ -101,7 +101,13 @@ export async function edit({ db, watches, catalog, now, HttpError, createIdea, e
   }
   if (action === 'add_idea_brand') {
     const { addedId, ideas } = await addIdeaBrand(user, id(args.id), args);
-    return { addedId, ideas: ideas.map(({ id, brandId, groupId, ideaRevision }) => ({ id, brandId, groupId, ideaRevision })) };
+    return { addedId, ideas: ideas.map(({ id, brandId, groupId, ideaRevision, brandDisabled }) =>
+      ({ id, brandId, groupId, ideaRevision, brandDisabled })) };
+  }
+  if (action === 'set_idea_brand_enabled') {
+    const { ideas } = await setIdeaBrandEnabled(user, id(args.id), args);
+    return { ideas: ideas.map(({ id, brandId, groupId, ideaRevision, brandDisabled }) =>
+      ({ id, brandId, groupId, ideaRevision, brandDisabled })) };
   }
   if (action === 'update_idea') {
     const rows = await versions(args.id);
@@ -127,6 +133,7 @@ export async function edit({ db, watches, catalog, now, HttpError, createIdea, e
   }
   if (action !== 'update_draft') fail();
   const row = await draft(args.id);
+  if (row.brandDisabledAt) throw new HttpError(409, 'idea_brand_disabled', 'Re-enable this brand before editing its drafts.');
   const right = row.status === 'draft' ? 'edit_drafts' : row.status === 'review' ? 'edit_review' : null;
   if (!right || !user.aiPermissions.includes(right) || row.expiresAt && row.expiresAt <= now()) {
     throw new HttpError(403, 'ai_forbidden', 'This key cannot edit the draft in its current state.');
