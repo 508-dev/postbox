@@ -461,6 +461,72 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return { idea: ideas[0], duplicate: false, ...(shared && { ideas }) };
   }
 
+  async function addIdeaBrand(user, id, { ideaRevision, brandId, existing }) {
+    const editingKey = user.aiPermissions?.includes('edit_ideas');
+    if (user.delegated || (user.role !== 'owner' && !editingKey) ||
+        (editingKey && existing === undefined && !user.aiPermissions.includes('create'))) {
+      throw new HttpError(403, 'forbidden', 'Adding a brand requires idea editing access and creation access for a new version.');
+    }
+    const conflict = (code, message) => { throw new HttpError(409, code, message); };
+    const stale = () => conflict('revision_conflict', 'The idea changed. Reopen it and try again.');
+    const lookup = sql('SELECT * FROM ideas WHERE id=?');
+    const original = await lookup.get(id);
+    if (!original) missing();
+    brandFor(user, original.brandId);
+    const brand = brandFor(user, brandId);
+    const rows = original.groupId
+      ? await sql('SELECT * FROM ideas WHERE groupId=? ORDER BY rowid').all(original.groupId)
+      : [original];
+    for (const row of rows) brandFor(user, row.brandId);
+
+    const at = now();
+    const currentManual = row => row.source === null && !expired(row, at);
+    if (rows.some(row => row.ideaRevision !== ideaRevision)) stale();
+    if (!rows.every(currentManual)) conflict('immutable_idea', 'Choose a current, manual idea.');
+    if (rows.some(row => row.brandId === brand.id)) conflict('brand_exists', 'This idea already has that brand.');
+
+    const shared = ['title', 'body', 'mainPost', 'expiresAt', 'articleUrl'];
+    const matches = (a, b) => shared.every(key => (a[key] ?? '') === (b[key] ?? ''));
+    if (!rows.every(row => matches(original, row))) {
+      conflict('shared_fields_conflict', 'The group has different shared fields. Review its versions before adding a brand.');
+    }
+
+    let attached;
+    if (existing !== undefined) {
+      if (typeof existing?.id !== 'string' || !/^[a-f0-9-]{36}$/.test(existing.id)) invalid('Choose an existing idea.');
+      attached = await lookup.get(existing.id);
+      if (!attached || attached.brandId !== brand.id) missing();
+      if (attached.ideaRevision !== existing.ideaRevision) stale();
+      if (attached.groupId || !currentManual(attached)) {
+        conflict('idea_not_standalone', 'Choose a current, standalone manual idea.');
+      }
+      if (!matches(original, attached)) {
+        conflict('shared_fields_conflict', 'The title, brief, main post, expiry and page URL must match before linking.');
+      }
+    }
+
+    const groupId = original.groupId ?? randomUUID();
+    const revision = randomUUID();
+    const update = sql('UPDATE ideas SET groupId=?, ideaRevision=?, releaseWatch=? WHERE id=?');
+    for (const row of attached ? [...rows, attached] : rows) {
+      const watch = JSON.parse(row.releaseWatch);
+      // Grouping leaves content, selected drafts and publisher approval intact.
+      const releaseWatch = watch && ['pending', 'approved'].includes(watch.status) && watch.ideaRevision === row.ideaRevision
+        ? JSON.stringify({ ...watch, ideaRevision: revision }) : row.releaseWatch;
+      await update.run(groupId, revision, releaseWatch, row.id);
+    }
+
+    const addedId = attached?.id ?? randomUUID();
+    if (!attached) {
+      await sql(`INSERT INTO ideas (id, brandId, title, body, mainPost, expiresAt, articleUrl, articleState, createdAt, groupId, ideaRevision, createdBy)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(addedId, brand.id, original.title, original.body,
+        original.mainPost, original.expiresAt, original.articleUrl, original.articleState, at, groupId, revision, creator(user));
+    }
+    const ideas = await sql('SELECT * FROM ideas WHERE groupId=? ORDER BY rowid').all(groupId);
+    user.assertActive?.();
+    return { addedId, ideas: ideas.map(row => viewIdea(row, at)) };
+  }
+
   // Called inside the same transaction as any accompanying channel drafts.
   async function editIdea(user, id, edit) {
     if ((user.role !== 'owner' && !user.aiPermissions?.includes('edit_ideas')) || user.delegated) {
@@ -842,7 +908,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
 
   const writing = admin && dataDir && createWritingAccess({
     dir: dataDir, config, workspaces, request: workspaceRequest, db, catalog, now, HttpError,
-    watches, createIdea: createIdeaInTransaction, createDraft: createDraftInTransaction, editIdea, getDraft, save,
+    watches, createIdea: createIdeaInTransaction, createDraft: createDraftInTransaction, editIdea, addIdeaBrand, getDraft, save,
   });
 
   function reportsBrowserErrors(user) {
@@ -1115,6 +1181,12 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       brandFor(user, emdash.brandId);
       const { id } = await readAuthorized(1024);
       return emdash.sync(id, true, user);
+    }
+    const ideaBrand = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/brands$/.exec(path);
+    if (ideaBrand) {
+      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can add a brand to an idea.');
+      const body = await readAuthorized(4096);
+      return db.transaction(() => addIdeaBrand(user, ideaBrand[1], body));
     }
     const ideaEdit = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/edit$/.exec(path);
     if (ideaEdit) {

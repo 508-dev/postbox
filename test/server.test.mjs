@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createApp } from '../server.mjs';
+import { issueKey } from '../ai-access.mjs';
 
 const config = {
   instanceId: 'fictional-instance',
@@ -57,7 +58,8 @@ async function fixture(t, sendBuffer, discover, appOptions = {}) {
     });
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const data = await response.json();
-    assert.equal(response.status, status, JSON.stringify(data));
+    if (Array.isArray(status)) assert.ok(status.includes(response.status), JSON.stringify(data));
+    else assert.equal(response.status, status, JSON.stringify(data));
     return data;
   }
 
@@ -866,4 +868,80 @@ test('manual idea edits persist across brands and restarts without touching sche
   assert.doesNotMatch(JSON.stringify(scoped), /greenhouse|Flowers/);
   const external = await idea({ source: 'feed', externalId: '123' });
   await api('ideas/' + external.id + '/edit', { body, status: 409 });
+});
+
+test('adding brands keeps the existing group, idea IDs, brand copy and draft revisions', async t => {
+  const local = structuredClone(config);
+  local.brands.push({ id: 'studio', name: 'Studio', timezone: 'UTC' });
+  const { api, idea, approved } = await fixture(t, undefined, undefined, { config: local });
+  const root = await idea({ title: 'Studio weekend', body: 'Open studios', angle: 'Morning walk' });
+  const standalone = await idea({ brandId: 'fern', title: root.title, body: root.body, angle: 'Meet the makers' });
+  const { ideas: [fern] } = await api('ideas/' + standalone.id + '/edit', { body: {
+    ideaRevision: null, title: standalone.title, body: standalone.body, mainPost: '',
+    versions: [{ id: standalone.id, angle: standalone.angle, brandPost: 'Meet the printmakers at noon.' }],
+  } });
+  const drafts = [await approved(root), await approved(fern)];
+  const route = 'ideas/' + root.id + '/brands';
+  const link = { brandId: 'fern', ideaRevision: null, existing: { id: fern.id, ideaRevision: fern.ideaRevision } };
+  await api(route, { body: link, role: 'editor', status: 403 });
+  assert.equal((await api(route, { body: { ...link, existing: { id: fern.id, ideaRevision: null } }, status: 409 })).error.code,
+    'revision_conflict');
+  const linked = await api(route, { body: link });
+  assert.equal(linked.addedId, fern.id);
+  const [groupRoot, groupFern] = linked.ideas;
+  assert.ok(groupRoot.groupId);
+  assert.equal(groupRoot.id, root.id);
+  assert.equal(groupRoot.angle, root.angle);
+  assert.equal(groupFern.id, fern.id);
+  assert.equal(groupFern.angle, fern.angle);
+  assert.equal(groupFern.brandPost, fern.brandPost);
+  assert.equal(groupFern.groupId, groupRoot.groupId);
+  assert.equal(groupFern.ideaRevision, groupRoot.ideaRevision);
+  const add = { brandId: 'studio', ideaRevision: groupRoot.ideaRevision };
+  const mismatch = await idea({ brandId: 'studio', title: root.title, body: 'Different brief' });
+  assert.equal((await api(route, { body: { ...add, existing: { id: mismatch.id, ideaRevision: null } }, status: 409 })).error.code,
+    'shared_fields_conflict');
+  assert.equal((await api(route, { body: { ...add, brandId: 'fern' }, status: 409 })).error.code, 'brand_exists');
+  const attempts = await Promise.all(Array.from({ length: 2 }, () => api(route, { body: add, status: [200, 409] })));
+  assert.equal(attempts.filter(result => result.addedId).length, 1);
+  assert.equal(attempts.find(result => result.error).error.code, 'revision_conflict');
+
+  const state = await api('state');
+  const group = state.ideas.filter(item => item.groupId === groupRoot.groupId);
+  assert.equal(group.length, 3);
+  assert.equal(group.find(item => item.brandId === 'studio').body, root.body);
+  assert.equal(state.ideas.find(item => item.id === mismatch.id).groupId, null);
+  for (const saved of drafts) {
+    const current = state.drafts.find(draft => draft.id === saved.id);
+    assert.deepEqual([current.ideaId, current.text, current.status, current.version],
+      [saved.ideaId, saved.text, saved.status, saved.version]);
+  }
+});
+
+test('device brand changes require full idea scope and replay one receipt', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'postbox-brand-device-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const local = structuredClone(config);
+  local.brands.push({ id: 'studio', name: 'Studio', timezone: 'UTC' });
+  const { api, idea } = await fixture(t, undefined, undefined, { config: local, dataDir: dir });
+  const key = (brandIds, permissions) => issueKey(dir, local, { name: 'Fixture', brandIds, permissions, days: null }, '2026-03-08T00:00:00Z').token;
+  const editor = key(['tide', 'fern', 'studio'], ['edit_ideas']);
+  const creator = key(['tide', 'fern', 'studio'], ['create', 'edit_ideas']);
+  const limited = key(['tide', 'studio'], ['create', 'edit_ideas']);
+  const root = await idea();
+  const fern = await idea({ brandId: 'fern' });
+  const route = 'ai/local/add_idea_brand';
+  const link = { id: root.id, brandId: 'fern', ideaRevision: null, requestId: 'add-existing', existing: { id: fern.id, ideaRevision: null } };
+  await api(route, { role: key(['tide', 'fern'], ['create']), body: link, status: 403 });
+  const linked = await api(route, { role: editor, body: link });
+  assert.equal(linked.addedId, fern.id);
+  const replay = await api(route, { role: editor, body: link });
+  assert.deepEqual(replay, { ...linked, duplicate: true });
+
+  const add = { id: root.id, brandId: 'studio', ideaRevision: linked.ideas[0].ideaRevision, requestId: 'add-studio' };
+  await api(route, { role: editor, body: add, status: 403 });
+  await api(route, { role: limited, body: add, status: 404 });
+  const branched = await api(route, { role: creator, body: add });
+  assert.equal(branched.ideas.length, 3);
+  assert.ok(branched.ideas.every(row => row.groupId === linked.ideas[0].groupId));
 });

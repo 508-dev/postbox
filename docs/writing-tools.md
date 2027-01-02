@@ -50,13 +50,18 @@ Use `POST /api/v1/ai/{workspace}/{tool}` with an HTTPS Bearer key and a JSON obj
 | read | `search_ideas`, `get_idea`, `list_drafts`, `get_draft`, `get_release_watch` |
 | read and create | `propose_release_watch` |
 | create | `create_idea`, `save_drafts` |
-| edit_ideas | `update_idea` with every linked brand in scope and the current idea revision |
+| edit_ideas | `update_idea`, `add_idea_brand` to link an existing standalone idea |
+| edit_ideas and create | `add_idea_brand` to create a new brand version |
 | edit_drafts | `update_draft` with the current version in Draft |
 | edit_review | `update_draft` with the current version in Review |
 
 Use a unique requestId for each write. After a connection failure check the workspace, then reuse the same ID and payload if needed. A repeated write returns the original receipt. A changed payload or stale revision returns 409. A batch creates up to 32 new drafts atomically within one workspace. To revise an existing draft use its ID and version. Saved over-limit drafts include usage warnings.
 
 Owner browser sessions manage keys at `/api/v1/ai-access`. GET lists metadata and recent activity. POST takes `issue` with name, brandIds, permissions, days (1–365 or explicit null), and optional workspace and remoteToken. Only issuance returns a token. Other actions take the credential ID and `renew` (365 days or null), `check` (connected expiry) or `revoke`. Existing agent and workspace grants retain their original permissions.
+
+## Add a brand to a saved idea
+
+Use `get_idea` to read the original idea and, when linking, the standalone version. Call `add_idea_brand` with the original idea's `id`, its current `ideaRevision`, the new `brandId` and a `requestId`. Include `existing: { "id": "…", "ideaRevision": null }` to link a standalone idea with matching shared fields. Use each idea's actual revision, including explicit null for an unedited idea. The key needs access to every brand in the resulting group. The response includes `addedId` and the current group members and revisions. An identical retry returns the saved receipt. See [the owner API](api.md) for matching and conflict rules.
 
 ## Propose a release watch
 

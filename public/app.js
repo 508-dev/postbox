@@ -908,7 +908,7 @@ function panelHash() {
   if (!panel) return '';
   const { type, id, workspace } = panel;
   const path = type === 'draft' ? 'drafts/' + id :
-    type === 'adapt' || type === 'idea' ? 'ideas/' + id : type;
+    ['adapt', 'idea', 'idea-brand'].includes(type) ? 'ideas/' + id : type;
   return '#/' + (workspace === localView ? '' : 'workspaces/' + workspace + '/') + path;
 }
 
@@ -1435,6 +1435,64 @@ function articleInfo(idea, editable = false) {
   get('drawer-object').append(row);
 }
 
+function availableIdeaBrands(idea) {
+  if (workspaceView !== localView || state.user.role !== 'owner' || idea.source || idea.expired) return [];
+  const used = new Set(state.ideas.filter(item => item.id === idea.id ||
+    (idea.groupId && item.groupId === idea.groupId)).map(item => item.brandId));
+  return state.brands.filter(brand => !used.has(brand.id));
+}
+
+function addIdeaBrandButton(idea) {
+  if (!availableIdeaBrands(idea).length) return;
+  const add = button('Add brand', () => openIdeaBrandForm(idea.id));
+  add.id = 'add-idea-brand';
+  const actions = node('div', null, 'actions');
+  actions.append(add);
+  get('drawer-object').append(actions);
+}
+
+function openIdeaBrandForm(id) {
+  const idea = state.ideas.find(item => item.id === id);
+  const brands = idea && availableIdeaBrands(idea);
+  if (reading || writing || !brands?.length || !showPanel('idea-brand', id, 'Add brand to idea')) return;
+  get('drawer-object').append(button('← ' + idea.title, () => openIdea(id, false), 'catalog-back'));
+  const { form, finish } = makeForm('Add brand', () => {
+    const match = matches.find(item => item.id === existing.value && item.brandId === brand.value);
+    write('/ideas/' + id + '/brands', {
+      ideaRevision: idea.ideaRevision, brandId: brand.value,
+      ...(match && { existing: { id: match.id, ideaRevision: match.ideaRevision } }),
+    }, () => {
+      openIdea(id, false);
+      const feedback = node('p', 'Brand added.', 'notice');
+      feedback.setAttribute('role', 'status');
+      get('drawer-object').prepend(feedback);
+    });
+  });
+  const brand = field(form, 'idea-brand-target', 'Brand', node('select'));
+  options(brand, brands.map(item => [item.id, item.name]));
+  const existing = field(form, 'idea-brand-existing', 'Idea version', node('select'));
+  const shared = ['title', 'body', 'mainPost', 'expiresAt', 'articleUrl'];
+  const matches = state.ideas.filter(item => !item.groupId && !item.source && !item.expired &&
+    shared.every(key => (idea[key] ?? '') === (item[key] ?? '')));
+  const hint = node('p', 'Linking keeps the existing idea and all its drafts. Standalone ideas appear here when their title, brief, main post, expiry and page URL match.', 'subtle');
+  hint.id = 'idea-brand-match-help';
+  existing.setAttribute('aria-describedby', hint.id);
+  form.append(hint);
+  const update = () => {
+    const candidates = matches.filter(item => item.brandId === brand.value);
+    options(existing, [['', 'Create a new brand version'], ...candidates.map(item => {
+      const date = dateLabel(localDate(item.createdAt, brandFor(item.brandId).timezone),
+        { month: 'short', day: 'numeric', year: 'numeric' });
+      return [item.id, candidates.length === 1 ? 'Link existing idea' : 'Link idea from ' + date + ' · ' + item.id.slice(0, 8)];
+    })], '');
+    existing.value = '';
+  };
+  brand.addEventListener('change', update);
+  update();
+  finish();
+  focusForm(brand);
+}
+
 function openIdea(id, focusComposer = true, single = false, profileId) {
   if (reading) return;
   const idea = state.ideas.find((item) => item.id === id);
@@ -1456,6 +1514,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
   }
   if (!showPanel('idea', id, idea.title)) return;
   articleInfo(idea, true);
+  addIdeaBrandButton(idea);
   const context = get('drawer-object');
   if (single) context.append(button('← All channels', () => openIdea(id), 'catalog-back'));
   if (siblings.length > 1) {
@@ -1528,6 +1587,7 @@ function openIdea(id, focusComposer = true, single = false, profileId) {
 function openAdaptation(idea, groups, previous) {
   if (!canComposeBatch() || !showPanel('adapt', idea.id, idea.title)) return;
   articleInfo(idea, true);
+  addIdeaBrandButton(idea);
   const link = currentLink();
   const current = panel;
   const { form, finish, save } = makeForm('Save drafts', async () => {

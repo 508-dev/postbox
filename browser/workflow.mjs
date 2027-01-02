@@ -3252,3 +3252,46 @@ test('Publish when live composes, previews and approves only selected revisions,
   await page.getByText(/Watch cancelled/).waitFor();
   await capture('watch-cancelled');
 });
+
+test('an owner can add a brand and group a standalone idea without recreating drafts', async t => {
+  const { page, capture } = await desk(t, { brands: [...demoBrands, { id: 'studio', name: 'Port Vale Studio', timezone: 'UTC' }] });
+  const base = new URL(page.url()).origin;
+  const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
+  const post = async (path, data) => {
+    const response = await page.request.post(base + '/api/v1/' + path, { headers, data });
+    assert.ok(response.ok(), await response.text());
+    return response.json();
+  };
+  const shared = { title: 'Port Vale open studios', body: 'A weekend visiting local printmakers.' };
+  const { idea: root } = await post('ideas', { ...shared, brandId: 'tide' });
+  const { idea: existing } = await post('ideas', { ...shared, brandId: 'fern', angle: 'Meet the printmakers' });
+  const { draft } = await post('drafts', { ideaId: existing.id, channel: 'threads', text: 'Meet the printmakers at noon.' });
+  await post('drafts/' + draft.id + '/submit', { version: draft.version });
+
+  await page.click('#refresh');
+  await page.selectOption('#brand-filter', 'tide');
+  await page.locator('#ideas .card').filter({ hasText: shared.title }).click();
+  assert.equal(new URL(page.url()).hash, '#/ideas/' + root.id);
+  await page.click('#add-idea-brand');
+  await page.selectOption('#idea-brand-target', 'fern');
+  await page.selectOption('#idea-brand-existing', existing.id);
+  await capture('idea-brand-link');
+  await page.locator('#drawer-form').getByRole('button', { name: 'Add brand', exact: true }).click();
+  await page.getByText('Brand added.', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#/ideas/' + root.id);
+  assert.match(await page.innerText('#drawer'), /Fern & Fold/);
+  await capture('idea-brand-group');
+  await page.click('#add-idea-brand');
+  await page.selectOption('#idea-brand-target', 'studio');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture('idea-brand-new-mobile');
+  await page.locator('#drawer-form').getByRole('button', { name: 'Add brand', exact: true }).click();
+  await page.getByText('Brand added.', { exact: true }).waitFor();
+  assert.match(await page.innerText('#drawer'), /Port Vale Studio/);
+
+  await page.goto(base + '/#/ideas/' + existing.id);
+  await page.waitForSelector('[data-release-id="' + draft.id + '"]');
+  await page.locator('[data-release-id="' + draft.id + '"]').click();
+  await page.locator('#drawer').getByText('In review', { exact: true }).waitFor();
+  assert.match(await page.innerText('#drawer'), /Meet the printmakers at noon/);
+});
