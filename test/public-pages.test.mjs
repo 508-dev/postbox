@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
@@ -51,4 +52,25 @@ test('DNS failures and stalled lookups leave release paused without opening a co
   assert.equal(await pageStatus(url, { lookup: stalled, request, timeout: 5 }), 'unavailable');
   assert.equal(await pageStatus(url, { lookup: async () => { throw new Error(); }, request }), 'unavailable');
   assert.equal(requests, 0);
+});
+
+test('element watches require one unique text value in bounded static HTML on the pinned host', async () => {
+  const run = (html, statusCode = 200) => pageStatus(url, {
+    elementId: 'release', lookup: async () => [address],
+    request(target, options, done) {
+      assert.equal(target.hostname, url.hostname);
+      assert.equal(options.method, 'GET');
+      options.lookup(target.hostname, { all: true }, (err, list) => assert.deepEqual(list, [address]));
+      const req = new EventEmitter();
+      req.end = () => done(Object.assign(Readable.from([Buffer.from(html)]), { statusCode, headers: { 'content-type': 'text/html' } }));
+      return req;
+    },
+  });
+  const markup = '<span id="release"> <b>Available</b> today </span>';
+  assert.deepEqual(await run(markup), { value: 'Available today' });
+  assert.deepEqual(await run(markup + markup), { value: null });
+  assert.deepEqual(await run('<span id="other">Available today</span>'), { value: null });
+  assert.equal(await run(markup, 302), 'unavailable');
+  assert.equal(await run('<script id="release">Available today</script>'), 'unavailable');
+  assert.equal(await run(markup + 'x'.repeat(1048576)), 'unavailable');
 });

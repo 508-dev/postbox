@@ -646,3 +646,18 @@ dialog.rewrite-review {
   .publication-row { grid-template-columns: 1fr auto; gap: .25rem; padding-bottom: .6rem; }
   .publication-row button { grid-column: 1 / -1; }
 }
+
+#ideas .card .badge { justify-self: start; }
+.watch-panel, .watch-summary, .watch-draft { display: grid; gap: .6rem; min-width: 0; overflow-wrap: anywhere; }
+.watch-panel :is(h3,p), .watch-form p, .watch-draft :is(p,pre) { margin: 0; }
+.watch-panel > :is(.catalog-back,.brand), .watch-summary > :is(button,.badge) { justify-self: start; }
+.watch-summary, label.watch-draft { padding: .8rem; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+label.watch-draft { margin: 0; font-weight: 450; font-size: .93rem; }
+.watch-draft:has(input) { cursor: pointer; }
+.watch-draft:has(:checked) { border-color: #397359; background: #edf5ee; }
+.watch-draft .meta { flex-wrap: nowrap; align-items: baseline; }
+.watch-draft input { width: 1rem; height: 1rem; margin: 0; flex-shrink: 0; accent-color: #286341; }
+.watch-listing { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .3rem; }
+.watch-listing a { color: var(--accent); }
+.watch-summary .subtle { font-size: .82rem; }
+.watch-form select { max-width: 100%; }

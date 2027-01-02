@@ -47,7 +47,8 @@ Use `POST /api/v1/ai/{workspace}/{tool}` with an HTTPS Bearer key and a JSON obj
 | --- | --- |
 | Any active key | `list_workspaces` |
 | catalog | `list_brands`, `list_channels` |
-| read | `search_ideas`, `get_idea`, `list_drafts`, `get_draft` |
+| read | `search_ideas`, `get_idea`, `list_drafts`, `get_draft`, `get_store_watch` |
+| read and create | `propose_store_watch` |
 | create | `create_idea`, `save_drafts` |
 | edit_ideas | `update_idea` with every linked brand in scope and the current idea revision |
 | edit_drafts | `update_draft` with the current version in Draft |
@@ -56,3 +57,27 @@ Use `POST /api/v1/ai/{workspace}/{tool}` with an HTTPS Bearer key and a JSON obj
 Use a unique requestId for each write. After a connection failure check the workspace, then reuse the same ID and payload if needed. A repeated write returns the original receipt. A changed payload or stale revision returns 409. A batch creates up to 32 new drafts atomically within one workspace. To revise an existing draft use its ID and version. Saved over-limit drafts include usage warnings.
 
 Owner browser sessions manage keys at `/api/v1/ai-access`. GET lists metadata and recent activity. POST takes `issue` with name, brandIds, permissions, days (1–365 or explicit null), and optional workspace and remoteToken. Only issuance returns a token. Other actions take the credential ID and `renew` (365 days or null), `check` (connected expiry) or `revoke`. Existing agent and workspace grants retain their original permissions.
+
+## Propose a store release
+
+Update the installed MCP client from this checkout. Use `list_drafts` to get current draft IDs and versions for **one brand’s idea ID**. With both read and create permissions, call `propose_store_watch` with the following arguments. Substitute the real idea and draft IDs from that workspace.
+
+```json
+{
+  "workspace": "local",
+  "requestId": "atlas-release-001",
+  "ideaId": "eabc427b-d8fa-4439-b212-c268acd5ff1c",
+  "urls": [
+    "https://chromewebstore.google.com/detail/atlas/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?hl=en",
+    "https://addons.mozilla.org/api/v5/addons/addon/atlas@example.test/"
+  ],
+  "target": "0.0.13",
+  "drafts": [
+    { "id": "02597fc6-f20e-47d1-8519-f50b03685789", "version": 2 }
+  ]
+}
+```
+
+For HTTP, omit `workspace` and POST the remaining fields to `/api/v1/ai/local/propose_store_watch` or substitute the connected workspace ID for `local`. Use one or two distinct stores and 1–32 saved Buffer drafts with distinct channels. The response contains `watch.id`, `watch.ideaId` and `watch.status` of `pending`. MCP adds a review link. Reuse the same request ID only for identical retries.
+
+Use `get_store_watch` with `workspace` and `ideaId` to read the status and latest automatic observations. The HTTP equivalent is POST to `/api/v1/ai/local/get_store_watch` with just `ideaId`. This never contacts the stores. Human-only page conditions are omitted. Only a signed-in local publisher can [preview, approve or cancel](providers.md#publish-when-live). For connected workspaces, sign in on the source instance to approve. An agent cannot replace an active proposal or grant approval.

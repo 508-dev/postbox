@@ -240,3 +240,16 @@ For confirmed posts on linked articles in the configured brand, Postbox sends on
 ```
 
 Authenticate the bearer token, deduplicate by event ID and return 2xx after storing the result. No copy, account credentials or editor identity are included. Treat links as untrusted data. Receipt delivery runs each minute, without redirects, with a five-second timeout. Timeouts, HTTP 429 and 5xx retry up to seven times with the same ID across restarts. Other HTTP failures stop immediately. Check draft activity for delivery or failure. Removing configuration pauses delivery. A pending event cannot be sent to a different endpoint. No historical backfill runs.
+
+## Publish when live
+
+See [scoped API and MCP example](writing-tools.md#propose-a-store-release) for agent proposals and [watch conditions](providers.md#publish-when-live) for matching rules. Local browser sessions with delivery rights receive `idea.watch` in state. Send authenticated JSON POST requests to `/api/v1/ideas/{ideaId}/watch/{action}` using the same session protections as other editorial writes.
+
+| Action | JSON fields | Effect |
+| --- | --- | --- |
+| `propose` | `urls`, `target`, `drafts: [{id, version}]` | Save a pending store proposal. For supported sites use one URL and `condition: "page"` (no target needed) or `condition: "element"` with a bare `elementId` and exact text in `target`. |
+| `check` | `id` of the current watch | Read-only preview returning `matches` and `results` with the observed value in `version`, or null when unavailable. |
+| `approve` | `id`, `confirm: true`, all reviewed `drafts: [{id, version}]` in proposal order | Start the watch after explicit human approval. The next automatic check fetches fresh data. |
+| `cancel` | `id` | Stop a pending or approved watch. |
+
+A brand-specific idea has at most one pending or approved watch. State transitions from `pending` to `approved` to `processed`, or to `cancelled` or `invalidated`. `checkedAt` and `nextCheck` describe automatic polling in UTC. A 409 requires reloading and reviewing the watch and revisions. Handled revisions appear in `claimed` when reserved, before provider I/O. Inspect individual draft statuses for the delivery result. The server never automatically retries a reserved handoff.

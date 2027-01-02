@@ -171,3 +171,22 @@ For Facebook Groups, Reddit, email or any other manual workflow, choose **Add de
 **Where do I replace a key?** In **Channels**, open **Manage connection** and choose **Manage token** or **Set token**. A configured environment variable takes precedence. Update it on the server if necessary. Check discovery again, then [revoke the old key](https://developers.buffer.com/guides/authentication.html) at the provider.
 
 **What if I see an uncertain result?** Check the intended account in Buffer first. Record whether the draft exists in Postbox before retrying. This helps prevent duplicate drafts.
+
+## Publish when live
+
+Use this for a release announcement with saved Buffer drafts. Sign in to the instance that owns the idea as its owner, an administrator or a publisher for the brand. The server must have [public Buffer queueing enabled](#queue-saved-posts-for-publication) to activate a watch. This feature uses no inference.
+
+1. Open an ordinary idea with saved channel drafts. Select [Publish when live](images/watch-entry.png) for the brand. Ideas with an attached page, EmDash source or expiration use their existing workflows.
+2. Paste a URL. Choose the condition below, pick one saved revision per destination and select **Save & preview**. If an agent has [prepared a proposal](writing-tools.md#propose-a-store-release), open it and select **Check now**. Neither action starts polling or sends a post.
+3. [Review the URLs, observed values and actual copy](images/watch-review.png). Check every post you approve and choose **Approve & watch**. To change the selection or condition, cancel the proposal and save a new one. The previous URLs stay in the form for convenience.
+4. Postbox checks again on its next worker run, normally within a minute, then hourly. A match can put posts in the next public Buffer slots immediately. Check [the inbox](images/watch-inbox.png) or reopen the watch for [current status](images/watch-approved.png) and [mobile controls](images/watch-mobile.png). **Check now** only previews. It never advances the automatic check.
+
+| When to use it | What has to match |
+| --- | --- |
+| [Extension listing](images/watch-editor.png) | Paste one Chrome Web Store listing, one Firefox Add-ons URL, or both. Postbox requests English Chrome HTML and reads the value adjacent to the unique Version label. Firefox uses the v5 API field `current_version.version`. Every selected store must report exactly the target string in the same check. A newer version also waits. |
+| [New page](images/watch-page.png) | An owner adds the exact HTTPS origin in **Settings → Supported sites**. Paste a final URL without credentials, query or fragment. HEAD must return HTTP 200 and HTML. A placeholder or custom error page can also return 200. Use the element check if that matters. |
+| [Specific page text](images/watch-element.png) | On a supported site, choose **An element’s text matches exactly**. For `<span id="release">Available now</span>`, enter `#release` and `Available now`. GET must return 200 HTML with one matching ID. The original HTML text must match after trimming outer whitespace. No JavaScript, custom selectors or browser rendering runs. |
+
+Redirects, missing or ambiguous values, oversized responses and temporary failures hold the watch. Postbox reads up to 2 MiB per store response or 1 MiB for a supported page’s HTML. Checks use public URLs without sign-in. Keep secrets out of URLs.
+
+An edit to the idea or a selected revision invalidates approval. The [ordinary queue screen](images/watch-queue.png) also blocks early delivery of watched channels. [Cancel watch](images/watch-cancelled.png) stops remaining checks and releases. It cannot retract an in-flight handoff or a post already in Buffer. Each revision is reserved separately. Check each outcome in Postbox and reconcile uncertain sends in Buffer before trying again. A completed watch alone does not prove publication.

@@ -20,6 +20,7 @@ import { createWorkspaces } from './workspaces.mjs';
 import { createTeams, canManage, canReview, canDeliver } from './teams.mjs';
 import { createPublicPages } from './public-pages.mjs';
 import { createPublications, publicationView } from './publications.mjs';
+import { createStoreWatches, watchView } from './store-watches.mjs';
 import { createEmDash } from './emdash.mjs';
 
 const active = new Set(['draft', 'review', 'approved', 'scheduled']);
@@ -32,6 +33,7 @@ const staticFiles = new Map([
   ['/team.js', ['team.js', 'text/javascript; charset=utf-8']],
   ['/social-copy.js', ['social-copy.js', 'text/javascript; charset=utf-8']],
   ['/page-mentions.js', ['page-mentions.js', 'text/javascript; charset=utf-8']],
+  ['/watch.js', ['watch.js', 'text/javascript; charset=utf-8']],
   ['/buffer-queue.js', ['buffer-queue.js', 'text/javascript; charset=utf-8']],
   ['/adapt.js', ['adapt.js', 'text/javascript; charset=utf-8']],
   ['/assistant.js', ['assistant.js', 'text/javascript; charset=utf-8']],
@@ -192,11 +194,11 @@ function localDate(brand, instant) {
 }
 
 function viewIdea(row, now) {
-  const { articleUrl, articleState, createdBy, ...idea } = row;
+  const { articleUrl, articleState, createdBy, storeWatch, storeDueAt, ...idea } = row;
   return { ...idea, ...(articleUrl && { articleUrl, articleState }), expired: expired(row, now) };
 }
 
-export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest, publicationRequest, checkPublicPage,
+export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest, publicationRequest, storeRequest, checkPublicPage,
   monitoring, reporter, oidcFetch, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, oidcFetch, now: authClock ?? (() => clock().getTime()) });
@@ -240,6 +242,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   }
 
   const publications = createPublications({ db, catalog, now, log, emdash, getBufferStatus, request: publicationRequest });
+  const watches = createStoreWatches({
+    db, now, config, HttpError, catalog, log, changeDraft, enforceTextLimit, checkPreviousHandoff,
+    request: storeRequest, checkPublicPage,
+  });
   const joinedDrafts = 'SELECT d.*, i.brandId, i.expiresAt FROM drafts d JOIN ideas i ON i.id = d.ideaId';
   const getDraft = id => sql(`${joinedDrafts} WHERE d.id = ?`).get(id);
 
@@ -354,7 +360,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (row.source === null && row.articleUrl && !config.publicSites?.includes(new URL(row.articleUrl).origin)) {
         row.articleState = 'unavailable';
       }
-      return viewIdea(row, at);
+      const idea = viewIdea(row, at);
+      if (canDeliver(user) && row.storeWatch) idea.watch = watchView(row);
+      return idea;
     });
     const activity = await sql(`
       WITH ranked AS (
@@ -480,6 +488,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       }
       const angle = string(version.angle, 'angle', 1000, false).trim() || null;
       const brandPost = string(version.brandPost, 'brandPost', 8000, false);
+      await watches.invalidate(row.id);
       await update.run(title, body, mainPost, angle, brandPost, ideaRevision, row.id);
       ideas.push(viewIdea({ ...row, title, body, mainPost, angle, brandPost, ideaRevision }, at));
     }
@@ -549,6 +558,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       version = version + 1, updatedAt = ? WHERE id = ? AND version = ?`)
       .run(row.status, row.text, row.scheduledAt, row.bufferId, row.postId, row.imageUrl, row.pageTags, row.note, at, row.id, row.version);
     if (!result.changes) throw new HttpError(409, 'revision_conflict', 'The draft changed. Refresh and try again.');
+    await watches.invalidate(row.ideaId, row.id);
     await log(row.id, action, user.name, at);
     return { draft: await viewDraft(await getDraft(row.id), user, at) };
   }
@@ -568,7 +578,15 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return row.scheduledAt === null ? 'approved' : 'scheduled';
   }
 
-  async function changeDraft(user, id, action, body, automatic = false) {
+  async function checkPreviousHandoff(row) {
+    if (await sql(`SELECT 1 FROM drafts WHERE ideaId=? AND channel=? AND id<>? AND
+        status IN ('waiting_live','sending','uncertain','buffer_draft','queueing','queue_uncertain','buffer_queued','handed_off','published')`)
+      .get(row.ideaId, row.channel, row.id)) {
+      throw new HttpError(409, 'duplicate_delivery', 'Check the previous handoff for this idea and channel.');
+    }
+  }
+
+  async function changeDraft(user, id, action, body, automatic = false, watchId = null) {
     let delivery;
     const queue = action === 'queue_buffer';
     const defer = action === 'queue_live';
@@ -607,6 +625,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (!Number.isSafeInteger(body.version) || body.version < 1) invalid('Invalid version.');
       if (row.version !== body.version) throw new HttpError(409, 'revision_conflict', 'The draft changed. Refresh and try again.');
       if (queue || defer) {
+        if (watchId) await watches.reserve(row, watchId);
+        else if (queue && !automatic) await watches.guardManualQueue(row);
         const eligible = automatic ? row.status === 'waiting_live' : ['draft', 'review', 'approved'].includes(row.status);
         if (!eligible || row.expiresAt || row.scheduledAt ||
             row.bufferId || row.postId || !channel?.canBuffer || channel.archived || channel.id === channel.network) {
@@ -623,11 +643,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
             (article && current.source === null && !config.publicSites?.includes(new URL(article.articleUrl).origin))) {
           throw new HttpError(409, 'article_changed', 'The article changed. Refresh and review again.');
         }
-        if (await sql(`SELECT 1 FROM drafts WHERE ideaId=? AND channel=? AND id<>? AND
-            status IN ('waiting_live','sending','uncertain','buffer_draft','queueing','queue_uncertain','buffer_queued','handed_off','published')`)
-          .get(row.ideaId, row.channel, id)) {
-          throw new HttpError(409, 'duplicate_delivery', 'Check the previous handoff for this idea and channel.');
-        }
+        await checkPreviousHandoff(row);
       } else if (!actions(row, user, channel, at).includes(action)) {
         throw new HttpError(403, 'action_forbidden', 'This action is unavailable for this draft.');
       }
@@ -824,7 +840,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
 
   const writing = admin && dataDir && createWritingAccess({
     dir: dataDir, config, workspaces, request: workspaceRequest, db, catalog, now, HttpError,
-    createIdea: createIdeaInTransaction, createDraft: createDraftInTransaction, editIdea, getDraft, save,
+    watches, createIdea: createIdeaInTransaction, createDraft: createDraftInTransaction, editIdea, getDraft, save,
   });
 
   function reportsBrowserErrors(user) {
@@ -1073,6 +1089,11 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       if (user.role !== 'owner' || !admin?.savePublicSites) throw new HttpError(403, 'forbidden', 'Only owners can configure sites.');
       return pages.sites(user, await readAuthorized(16384), admin);
     }
+    const watchRoute = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/watch\/(propose|check|approve|cancel)$/.exec(path);
+    if (method === 'POST' && watchRoute) {
+      if (!canDeliver(user) || request.headers.authorization) throw new HttpError(403, 'forbidden', 'Sign in as a local publisher.');
+      return watches.human(user, watchRoute[1], watchRoute[2], await readAuthorized(16384));
+    }
     const pageRoute = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/(page|check-page)$/.exec(path);
     if (pageRoute) {
       const edit = pageRoute[2] === 'page';
@@ -1228,14 +1249,15 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     timer.unref();
   }
   const publicationTimer = setInterval(() => {
+    watches.run().catch(() => console.error('Release watch check failed.'));
     publications.run().catch(() => console.error('Publication result check failed.'));
   }, 60_000);
   publicationTimer.unref();
-  return { server, releaseArticles, checkPublications: publications.run, async close() {
+  return { server, releaseArticles, checkWatches: watches.run, checkPublications: publications.run, async close() {
     clearInterval(publicationTimer);
     clearInterval(timer);
     operations?.stop();
-    await Promise.allSettled([running, publications.close()]);
+    await Promise.allSettled([running, publications.close(), watches.close()]);
     return db.close();
   } };
 }
