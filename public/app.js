@@ -1,6 +1,8 @@
 import { brandChoices, showTeam } from './team.js';
 import { mountKeys } from './ai-settings.js';
 import { markdownExample } from './social-copy.js';
+import { presets } from './watch-rules.js';
+import { watchLabel, watchPanel } from './watch.js';
 import { mountPages, pagePicker, markedCopy, matchPages, insertHandles, handleSuggestions } from './page-mentions.js';
 import { reviewQueue } from './buffer-queue.js';
 import { passwordPair } from './password.js';
@@ -64,6 +66,8 @@ const labels = {
 };
 
 const historyLabels = {
+  watch_proposed: 'Release proposed', watch_approved: 'Release approved',
+  watch_cancelled: 'Release cancelled', watch_invalidated: 'Release needs review',
   publication_notified: 'Publication receipt delivered to EmDash',
   publication_notify_failed: 'EmDash receipt delivery failed',
   buffer_status_sent: 'Buffer confirmed publication', buffer_status_sending: 'Buffer is sending',
@@ -319,7 +323,7 @@ function openWorkspaceItem(kind, key, date) {
 
 const releasing = draft => ['waiting_live', 'queueing'].includes(draft.status);
 function hasLinkedDraft(snapshot) {
-  return snapshot.ideas.some(i => i.articleState === 'draft' && i.articleUrl) ||
+  return snapshot.ideas.some(i => i.watch?.status === 'approved' || (i.articleState === 'draft' && i.articleUrl)) ||
     snapshot.drafts.some(d => d.status === 'buffer_queued' && d.publication?.status !== 'sent');
 }
 
@@ -364,7 +368,8 @@ async function updateReleases(discover = false, manualId) {
         ['buffer_queued', 'queue_uncertain'].includes(updated.status))));
     });
     const latest = new Map(next.state.ideas.map(i => [i.id, i]));
-    const updated = previous.ideas.filter(i => i.articleUrl && (i.articleState !== latest.get(i.id)?.articleState ||
+    const updated = previous.ideas.filter(i => JSON.stringify(i.watch) !== JSON.stringify(latest.get(i.id)?.watch) ||
+      i.articleUrl && (i.articleState !== latest.get(i.id)?.articleState ||
       i.articleUrl !== latest.get(i.id)?.articleUrl));
     if (!changed.length && !updated.length) return;
     if (next.targets) targets = next.targets;
@@ -377,6 +382,7 @@ async function updateReleases(discover = false, manualId) {
     const idea = latest.get(panel.id);
     if (!idea || !(changed.some(d => d.ideaId === panel.id || panel.included?.has(d.ideaId)) ||
         updated.some(i => i.id === panel.id))) return;
+    if (panel.watch && JSON.stringify(idea.watch) !== JSON.stringify(panel.watch)) return openWatch(idea.id);
     panel.updateArticle?.(idea);
     panel.updateReleases?.(fresh, idea);
     for (const control of get('drawer-object').querySelectorAll('[data-release-id]')) {
@@ -814,7 +820,12 @@ function render() {
     const card = button('', () => combined ? openWorkspaceItem('ideas', idea.id) : openIdea(idea.id), 'card');
     card.dataset.focusKey = 'idea:' + idea.id;
     card.append(node('span', idea.title, 'card-title'));
-    for (const version of versions) card.append(brandIdentity(brandFor(version.brandId), version.source));
+    for (const version of versions) {
+      card.append(brandIdentity(brandFor(version.brandId), version.source));
+      if (version.watch && !['processed', 'cancelled'].includes(version.watch.status)) {
+        card.append(badge(watchLabel(version.watch), version.watch.status === 'approved' ? 'approved' : 'review'));
+      }
+    }
     if (idea.expired) card.append(badge('Expired', 'attention'));
     return card;
   }));
@@ -999,10 +1010,11 @@ function makeForm(label, submit) {
     submit();
   });
   get('drawer-form').replaceChildren(form);
-  const finish = () => {
+  const finish = (dynamic = false) => {
     form.append(save);
-    const fields = [...form.elements].filter((control) => control.matches('input:not(#auto-pages), select, textarea'));
-    const values = () => JSON.stringify(fields.map((control) => control.type === 'checkbox' ? control.checked : control.value));
+    const capture = () => [...form.elements].filter((control) => control.matches('input:not(#auto-pages), select, textarea'));
+    const initialFields = capture();
+    const values = () => JSON.stringify((dynamic ? capture() : initialFields).map((control) => control.type === 'checkbox' ? control.checked : control.value));
     const initial = values();
     formIsDirty = () => values() !== initial;
     form.addEventListener('input', updateGuard);
@@ -1309,16 +1321,31 @@ function openPublicSites(idea) {
   if (!showPanel('settings', null, 'Supported sites')) return;
   const back = () => idea ? openPageLink(idea) : openSettings();
   get('drawer-object').append(button(idea ? '← Page link' : '← Settings', back, 'catalog-back'),
-    node('p', 'Choose which sites can trigger Queue when live across your brands. Include each subdomain separately.'),
-    node('p', liveRule, 'subtle'));
+    node('p', 'Allow public HTTPS sites for your brands. Include each subdomain separately.'),
+    node('p', 'Linked pages check every minute. Publish when live watches check hourly after approval.', 'subtle'));
   const { form, finish } = makeForm('Save sites', () => {
     const sites = input.value.split('\n').map(site => site.trim()).filter(Boolean);
-    write('/public-sites', { sites }, () => idea ? openPageLink(idea) : openSettings('Supported sites saved.'));
+    write('/public-sites', { sites, watchPresets: options.filter(o => o.checked).map(o => o.value) }, () => idea ? openPageLink(idea) : openSettings('Supported sites saved.'));
   });
   const input = textField(form, 'public-sites', 'HTTPS sites · one per line', 12000,
     { multiline: true, required: false, value: state.publicSites.join('\n') });
   input.placeholder = 'https://example.com\nhttps://blog.example.com';
   input.spellcheck = false;
+  const extras = node('details', null, 'watch-presets');
+  extras.open = !!state.watchPresets?.length;
+  extras.append(node('summary', 'Optional watch presets'),
+    node('p', 'Recognize these public links in Publish when live. Each preset allows only its built-in release check.', 'subtle'));
+  const options = Object.entries(presets).map(([id, preset]) => {
+    const label = node('label');
+    const box = node('input');
+    box.type = 'checkbox';
+    box.value = id;
+    box.checked = state.watchPresets?.includes(id) ?? false;
+    label.append(box, node('strong', preset.name), node('span', preset.label, 'subtle'));
+    extras.append(label);
+    return box;
+  });
+  form.append(extras);
   finish();
   input.focus();
 }
@@ -1349,12 +1376,41 @@ function openPageLink(idea) {
   input.focus();
 }
 
+function openWatch(id, preview = false) {
+  const idea = state.ideas.find(item => item.id === id);
+  if (!idea || !localPermission('canDeliver') || !showPanel('idea', id, 'Publish when live')) return;
+  const root = node('div');
+  get('drawer-object').append(root);
+  const check = watchPanel({
+    idea, state, root, back: () => openIdea(id), write, reopen: run => openWatch(id, run),
+    check: localApi, node, button, brandIdentity, destinationFor, externalLink, textUsage, statusLabel,
+    displayTime, error: drawerError, makeForm, field, textField, markedCopy,
+  });
+  if (check) panel.watch = idea.watch;
+  if (preview) check?.click();
+}
+
 function articleInfo(idea, editable = false) {
   const remote = workspaceView !== localView;
   const manual = !idea.source;
   const manage = !remote && editable && manual && !idea.expired && state.user.role === 'owner' && state.publicSites;
-  if (!idea.articleUrl && !manage) return;
   const row = node('div', null, 'meta article-source');
+  if (editable && localPermission('canDeliver')) {
+    const versions = state.ideas.filter(i => i.id === idea.id || (idea.groupId && i.groupId === idea.groupId));
+    for (const version of versions) {
+      if (version.source || version.articleUrl || version.expiresAt) continue;
+      if (!version.watch && !state.drafts.some(d => d.ideaId === version.id && destinationFor(d)?.provider === 'buffer')) continue;
+      const name = versions.length > 1 ? ' · ' + brandFor(version.brandId).name : '';
+      const status = version.watch ? ' · ' + watchLabel(version.watch) : '';
+      const action = button('Publish when live' + name + status, () => {
+        if (writing || reading || hasEdits()) return drawerError('Save your changes before choosing posts to watch.');
+        openWatch(version.id);
+      });
+      action.dataset.watchIdea = version.id;
+      row.append(action);
+    }
+  }
+  if (!idea.articleUrl && !manage && !row.childElementCount) return;
   if (idea.articleUrl) {
     const info = node('span', null, 'meta');
     info.setAttribute('role', 'status');
@@ -1611,9 +1667,13 @@ function openAdaptation(idea, groups, previous) {
 
 function openBufferReview(idea, included) {
   const drafts = state.drafts.filter(d => included.has(d.ideaId) && d.status !== 'archived' &&
-    destinationFor(d)?.provider === 'buffer').map(d => ({
-      ...d, expiresAt: state.ideas.find(i => i.id === d.ideaId)?.expiresAt,
-    }));
+    destinationFor(d)?.provider === 'buffer').map(d => {
+      const version = state.ideas.find(i => i.id === d.ideaId);
+      const watch = version?.watch;
+      const watching = watch?.status === 'approved' && watch.drafts.some(entry =>
+        entry.channel === d.channel && !watch.claimed.includes(entry.id));
+      return { ...d, expiresAt: version?.expiresAt, watching };
+    });
   if (!showPanel('adapt', idea.id, idea.title)) return;
   const current = panel, session = token;
   const dialog = get('drawer');

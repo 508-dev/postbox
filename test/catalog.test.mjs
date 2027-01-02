@@ -76,7 +76,7 @@ async function fixture(t, admin, discoverFixture, lookupPages, queueBuffer, emda
     });
     await api('accounts/' + id + '/discover', {});
   };
-  return { origin: `http://127.0.0.1:${app.server.address().port}`, api, editor, account, dbPath, sent, discoveredTokens, checks, restart: start, release: () => app.releaseArticles(), check: () => app.checkPublications() };
+  return { config, origin: `http://127.0.0.1:${app.server.address().port}`, api, editor, account, dbPath, sent, discoveredTokens, checks, restart: start, pollWatches: () => app.checkWatches(), release: () => app.releaseArticles(), check: () => app.checkPublications() };
 }
 
 test('EmDash imports once and releases only the selected, unchanged revisions at a verified public URL', async t => {
@@ -1092,4 +1092,200 @@ test('publication tracking checks only due queue IDs, coalesces checks and retri
   assert.equal(checks.length, 2);
   await api(path, body, 409);
   assert.deepEqual(sends, ['Private draft']);
+});
+
+const storeUrls = [
+  'https://chromewebstore.google.com/detail/atlas/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?hl=en',
+  'https://addons.mozilla.org/api/v5/addons/addon/atlas@example.test/',
+];
+
+async function storeDesk(t, { onRead, queue, page } = {}) {
+  const old = process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+  process.env.POSTBOX_ENABLE_BUFFER_QUEUE = '1';
+  t.after(() => {
+    if (old === undefined) delete process.env.POSTBOX_ENABLE_BUFFER_QUEUE;
+    else process.env.POSTBOX_ENABLE_BUFFER_QUEUE = old;
+  });
+  let time = Date.now();
+  const calls = [], reads = [];
+  const desk = await fixture(t, ({ config, dir }) => createAdmin({ config, dir }), undefined, undefined, async payload => {
+    calls.push(payload);
+    return queue?.() ?? { status: 'queued', id: 'post-' + calls.length, dueAt: '2032-01-01T20:00:00.000Z' };
+  }, undefined, page ?? (async url => {
+    reads.push(url.href);
+    const version = await onRead?.(url.href) ?? '0.0.13';
+    return { body: url.href === storeUrls[0] ? '<dt>Version</dt><dd>' + version + '</dd>' :
+      JSON.stringify({ current_version: { version } }) };
+  }), { clock: () => new Date(time) });
+  const { account, api } = desk;
+  if (!page) await api('public-sites', { sites: [], watchPresets: ['chrome','firefox'] });
+  await account('coast');
+  const { idea } = await api('ideas', { brandId: 'tide', title: 'New atlas' }, 201);
+  const drafts = [];
+  for (const i of [0, 1]) {
+    const { channel } = await api('channels', { brandId: 'tide', accountId: 'coast', targetId: 'coast' + i, network: 'threads', name: 'Feed ' + i });
+    const { draft } = await api('drafts', { ideaId: idea.id, channel: channel.id, text: 'Discover Atlas ' + i }, 201);
+    drafts.push({ id: draft.id, version: draft.version });
+  }
+  const path = 'ideas/' + idea.id + '/watch/';
+  const body = { checks: storeUrls.map(url => ({ url, kind: 'preset', target: '0.0.13' })), drafts };
+  const approve = id => api(path + 'approve', { id, confirm: true, drafts });
+  const propose = async () => (await api(path + 'propose', body)).watch.id;
+  const read = async () => (await api('state')).ideas.find(i => i.id === idea.id).watch;
+  return { ...desk, advance: ms => time += ms, path, body, idea, drafts, propose, approve, read, calls, reads };
+}
+
+test('store watch requires scoped proposal, separate human approval, exact versions and one hourly check after restart', async t => {
+  let firefox = '0.0.12';
+  const { api, path, body, idea, drafts, approve, read, calls, reads, pollWatches, restart, advance } =
+    await storeDesk(t, { onRead: url => url === storeUrls[1] ? firefox : undefined });
+  const issue = async (name, permissions, brand = 'tide') =>
+    (await api('ai-access', { action: 'issue', name, brandIds: [brand], permissions, days: 30 })).token;
+  const args = { ...body, ideaId: idea.id, requestId: 'release-atlas' };
+  const proposal = 'ai/local/propose_release_watch';
+  await api(proposal, args, 403, await issue('Missing read', ['create']));
+  await api(proposal, args, 403, await issue('Missing create', ['read']));
+  await api(proposal, args, 404, await issue('Other brand', ['read', 'create'], 'fern'));
+  const key = await issue('Writing desk', ['read', 'create']);
+  const { watch } = await api(proposal, args, 200, key);
+  assert.equal(watch.status, 'pending');
+  const { id } = watch;
+  assert.equal((await api(proposal, args, 200, key)).watch.id, id);
+  await api(proposal, { ...args, requestId: 'new-proposal' }, 409, key);
+  await api(path + 'approve', { id, confirm: true, drafts }, 401, key);
+  await api(path + 'approve', { id, confirm: true, drafts: drafts.slice(0,1) }, 409);
+  await pollWatches();
+  assert.equal(reads.length, 0);
+  assert.equal((await api(path + 'check', { id })).matches, false);
+  await approve(id);
+  await api('public-sites', { sites: [], watchPresets: ['chrome'] }, 409);
+  const { channel } = (await read()).drafts[0];
+  await api('drafts/' + drafts[0].id + '/queue_buffer',
+    { ideaId: idea.id, channel, confirm: true, version: drafts[0].version, mentions: [] }, 409);
+  await Promise.all([pollWatches(), pollWatches()]);
+  assert.equal((await read()).status, 'approved');
+  assert.equal(reads.length, 4);
+  firefox = '0.0.13';
+  await restart();
+  advance(3599999);
+  await pollWatches();
+  assert.equal(reads.length, 4);
+  assert.equal(calls.length, 0);
+  advance(1);
+  await Promise.all([pollWatches(), pollWatches()]);
+  const saved = (await api('ai/local/get_release_watch', { ideaId: idea.id }, 200, key)).watch;
+  assert.equal(saved.status, 'processed');
+  assert.equal(saved.approver, undefined);
+  assert.equal(saved.claimed.length, 2);
+  advance(3600000);
+  await pollWatches();
+  assert.equal(calls.length, 2);
+  assert.equal(reads.length, 6);
+  assert.ok((await api('state')).drafts.every(d => d.status === 'buffer_queued'));
+});
+
+test('store watch cancellation and edits during a check invalidate the entire release', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { api, path, approve, propose, drafts, read, calls, pollWatches } = await storeDesk(t, {
+    onRead: () => { started.resolve(); return finish.promise; },
+  });
+  const cancelled = await propose();
+  await approve(cancelled);
+  await api(path + 'cancel', { id: cancelled });
+  await pollWatches();
+  assert.equal((await read()).status, 'cancelled');
+  const id = await propose();
+  await approve(id);
+  const running = pollWatches();
+  await started.promise;
+  try {
+    await api('drafts/' + drafts[1].id + '/edit', { version: 1, text: 'New revision' });
+  } finally { finish.resolve(); }
+  await running;
+  assert.equal((await read()).status, 'invalidated');
+  await api(path + 'approve', { id, confirm: true, drafts }, 409);
+  assert.equal(calls.length, 0);
+});
+
+test('store watch never retries ambiguous delivery or assumes a transport error means live', async t => {
+  let failed = true;
+  const { approve, propose, read, pollWatches, calls, advance, api } = await storeDesk(t, {
+    onRead: () => { if (failed) throw new Error('offline'); },
+    queue: () => ({ status: 'uncertain' }),
+  });
+  await approve(await propose());
+  await pollWatches();
+  assert.equal(calls.length, 0);
+  assert.equal((await read()).matches, false);
+  failed = false;
+  for (let i = 0; i < 3; i++) { advance(3600000); await pollWatches(); }
+  assert.equal(calls.length, 2);
+  assert.ok((await api('state')).drafts.every(d => d.status === 'queue_uncertain'));
+});
+
+test('page and element watch checks require a supported site and check again after approval', async t => {
+  const origin = 'https://atlas.example.org';
+  let value = 'Available now';
+  const { api, path, drafts, calls, approve, pollWatches, advance, read } = await storeDesk(t, {
+    page: async (url, { format }) => {
+      assert.equal(url.origin, origin);
+      if (format === 'json') return { body: '{"release":{"ready":true}}' };
+      return format ? { body: '<div id="release">' + value + '</div>' } : 'live';
+    },
+  });
+  const url = origin + '/release';
+  const element = { kind: 'element', url, field: 'release', target: '  Available    now  ' };
+  const input = { checks: [element, { kind: 'json', url: url + '.json', field: 'release.ready', target: 'true' }], drafts };
+  await api(path + 'propose', input, 400);
+  await api('public-sites', { sites: [origin], watchPresets: ['unknown'] }, 400);
+  await api('public-sites', { sites: [origin] });
+  await api(path + 'propose', { checks: [{ url: storeUrls[0], kind: 'preset', target: '0.0.13' }], drafts }, 400);
+  for (const bad of [{ field: 'script()' }, { kind: 'script' }, { url: origin + '?u=secret' }, { url: storeUrls[0] }]) {
+    await api(path + 'propose', { checks: [{ ...element, ...bad }], drafts }, 400);
+  }
+  const first = (await api(path + 'propose', { drafts, checks: [{ kind: 'page', url }] })).watch;
+  assert.equal((await api(path + 'check', { id: first.id })).matches, true);
+  await api(path + 'cancel', { id: first.id });
+  const { token } = await api('ai-access', {
+    action: 'issue', name: 'Release writer', brandIds: ['tide'], permissions: ['read', 'create'], days: 30,
+  });
+  const ideaId = path.split('/')[1];
+  const { watch: { id } } = await api('ai/local/propose_release_watch',
+    { ...input, ideaId, requestId: 'release-preview' }, 200, token);
+  assert.equal((await api(path + 'check', { id })).matches, true);
+  assert.equal(calls.length, 0);
+  await approve(id);
+  await api('public-sites', { sites: [] }, 409);
+  value = 'Available later';
+  await pollWatches();
+  assert.equal(calls.length, 0);
+  assert.equal((await read()).matches, false);
+  advance(3600000);
+  const result = await api('ai/local/get_release_watch', { ideaId }, 200, token);
+  assert.deepEqual(result.watch.results, [{ matches: false }, { matches: true }]);
+  value = 'Available\n now';
+  await pollWatches();
+  assert.equal(calls.length, 2);
+});
+
+test('store watch stops on idea edits or lost publishing rights and respects the queue switch', async t => {
+  const { config, api, path, propose, approve, read, pollWatches, calls, reads, idea, drafts } = await storeDesk(t);
+  const id = await propose();
+  process.env.POSTBOX_ENABLE_BUFFER_QUEUE = '0';
+  await api(path + 'approve', { id, confirm: true, drafts }, 409);
+  process.env.POSTBOX_ENABLE_BUFFER_QUEUE = '1';
+  await approve(id);
+  await api('ideas/' + idea.id + '/edit', {
+    title: 'Updated extension launch', ideaRevision: idea.ideaRevision, body: '', mainPost: '',
+    versions: [{ id: idea.id, angle: '', brandPost: '' }],
+  });
+  assert.equal((await read()).status, 'invalidated');
+  await approve(await propose());
+  const owner = config.users.find(u => u.role === 'owner');
+  const login = owner.login;
+  delete owner.login;
+  try { await pollWatches(); } finally { owner.login = login; }
+  assert.equal((await read()).status, 'invalidated');
+  assert.equal(reads.length, 0);
+  assert.equal(calls.length, 0);
 });

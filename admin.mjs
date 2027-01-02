@@ -205,5 +205,5 @@ export function createAdmin({ dir, config, clock = Date.now }) {
     commit(next);
   }
 
-  return { claimed, setup, savePublicSites: publicSites => commit({ ...config, publicSites }), saveBrand, saveMention, getToken, setToken, saveUsers, saveTeams, expiry };
+  return { claimed, setup, savePublicSites: (publicSites, watchPresets) => commit({ ...config, publicSites, watchPresets }), saveBrand, saveMention, getToken, setToken, saveUsers, saveTeams, expiry };
 }

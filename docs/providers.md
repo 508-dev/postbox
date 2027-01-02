@@ -171,3 +171,34 @@ For Facebook Groups, Reddit, email or any other manual workflow, choose **Add de
 **Where do I replace a key?** In **Channels**, open **Manage connection** and choose **Manage token** or **Set token**. A configured environment variable takes precedence. Update it on the server if necessary. Check discovery again, then [revoke the old key](https://developers.buffer.com/guides/authentication.html) at the provider.
 
 **What if I see an uncertain result?** Check the intended account in Buffer first. Record whether the draft exists in Postbox before retrying. This helps prevent duplicate drafts.
+
+## Publish when live
+
+Use [Publish when live](images/watch-entry.png) for an announcement that depends on a release, launch page or other public signal. Start with a regular idea and at least one saved Buffer draft. Ideas with an attached article, EmDash source or expiration keep their existing workflows.
+
+1. As the owner, open [Settings → Supported sites](images/public-sites.png). Add the final HTTPS origin for each site you trust, including subdomains. You can also enable [optional presets](images/watch-presets.png) for specific services without granting general access to their domains.
+2. Open the idea on its home instance as an owner, administrator or publisher for that brand. Choose **Publish when live** and paste the public URL. Use the suggested condition or choose another supported check. For multiple requirements, use **+ Add condition**. All conditions must match in the same check.
+3. Select saved posts and choose **Save & preview**. If an agent has [prepared a proposal](writing-tools.md#propose-a-release-watch), open the proposal and choose **Check now**. A [preview](images/watch-mixed.png) never queues anything. For example, the page might say “Available now” while the API still reports “pending”.
+4. [Review the URLs, expected values and copy](images/watch-review.png). Check each post you approve and choose **Approve & watch**. Requires [public Buffer queueing](#queue-saved-posts-for-publication). A fresh automatic check runs on the next worker cycle, normally within a minute, then hourly. A match puts the approved posts in the next public Buffer slots, which can be soon.
+5. Look for **Watching** in the [inbox](images/watch-inbox.png) and reopen the watch for [current status](images/watch-approved.png) or [mobile controls](images/watch-mobile.png). **Check now** only previews and leaves the polling schedule unchanged. To revise conditions or change the selection, [cancel the watch](images/watch-cancelled.png), adjust the prefilled form and approve again.
+
+### Choose a condition
+
+| Condition | Example and matching rule |
+| --- | --- |
+| [Page is available](images/watch-page.png) | The final URL responds to HEAD with HTTP 200 and HTML. Placeholder pages and custom error pages can also return 200. Use a text check when the page already exists. |
+| [Page contains text](images/watch-contains.png) | Look for a case-sensitive phrase in the HTML body. Avoid phrases that might also appear in a footer or announcement about a future release. |
+| [Element text matches](images/watch-element.png) | For `<span id="release">Available now</span>`, enter `#release` and `Available now`. Exactly one element must have that ID and its full text must match. |
+| [JSON field matches](images/watch-json.png) | For `{"release":{"status":"published"}}`, enter `release.status` and `published`. Nested object fields support exact strings, booleans and safe integers. Arrays, expressions and ambiguous duplicate keys are unsupported. |
+
+Use final public HTTPS URLs without credentials, query strings or fragments for ordinary sites. Text checks trim outer whitespace and collapse whitespace runs on both sides. Postbox uses the original HTML without executing scripts or rendering CSS. Redirects, missing fields, duplicate IDs, responses over 2 MiB and temporary errors hold the watch. No inference runs.
+
+### Optional presets
+
+All presets start off. Enable only those needed under **Settings → Supported sites → Optional watch presets**. Paste a matching link to choose the built-in check automatically. The preview shows the exact endpoint. Each preset requires an exact match, including any version prefix.
+
+- [Chrome Web Store and Firefox Add-ons](images/watch-editor.png) accept a named Chrome listing and a Firefox listing or v5 add-on API URL. Chrome reads the value adjacent to the English Version label. Firefox reads `current_version.version`. When using both, the same target must match on both stores. A newer version also waits.
+- GitHub Releases accepts a public repository or its releases page and checks [the latest release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) against the tag, such as `v1.2.3`.
+- npm accepts an npmjs.com package page, including scoped packages, and checks [the registry’s latest tag](https://github.com/npm/registry/blob/main/docs/REGISTRY-API.md) against the version.
+
+Editing the idea or a selected revision invalidates approval. The [ordinary queue screen](images/watch-queue.png) blocks early queueing of watched channels. Cancellation stops remaining checks and releases. It cannot retract a handoff already in flight or a post already in Buffer. Each revision is reserved separately. Inspect each draft’s result and reconcile uncertain sends in Buffer before retrying. A completed watch alone does not prove publication.

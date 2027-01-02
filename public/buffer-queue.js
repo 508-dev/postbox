@@ -3,7 +3,8 @@ import { markedCopy } from './page-mentions.js';
 const delivered = new Set(['waiting_live', 'sending', 'uncertain', 'buffer_draft', 'queueing', 'queue_uncertain',
   'buffer_queued', 'handed_off', 'published']);
 
-function reason(draft, channel, drafts, statusLabel, over) {
+export function queueBlock(draft, channel, drafts, statusLabel, over) {
+  if (draft.watching) return 'Publish when live is watching this channel';
   if (!['draft', 'review', 'approved'].includes(draft.status)) return statusLabel(draft);
   if (channel.archived) return 'Archived channel';
   if (!channel.canBuffer) return 'Check the Buffer connection';
@@ -71,7 +72,7 @@ export function reviewQueue({ root, drafts, enabled, articleState, destinationFo
     label.append(check, node('strong', network), brandIdentity(brand));
     const identity = [...new Set([channel.targetName || channel.name, channel.accountName].filter(Boolean))].join(' · ');
     const block = draft.expiresAt ? 'Expiring idea · choose a specific time instead' :
-      reason(draft, channel, drafts, statusLabel, textUsage(draft.text, channel).over);
+      queueBlock(draft, channel, drafts, statusLabel, textUsage(draft.text, channel).over);
     const outcome = node('p', block || 'Next available slot', 'queue-outcome');
     check.disabled = !!block;
     // Multiple saved versions must be chosen deliberately.

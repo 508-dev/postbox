@@ -6,7 +6,7 @@ export class StorageError extends Error {
 }
 
 const draftColumns = ['imageUrl', 'postId', 'pageTags', 'createdBy', 'publication', 'publicationCheckAt', 'publicationNotifyAt'];
-const ideaColumns = ['groupId', 'angle', 'mainPost', 'brandPost', 'ideaRevision', 'articleUrl', 'articleState', 'createdBy'];
+const ideaColumns = ['groupId', 'angle', 'mainPost', 'brandPost', 'ideaRevision', 'articleUrl', 'articleState', 'createdBy', 'releaseWatch', 'releaseDueAt'];
 const additions = { ideas: ideaColumns, drafts: draftColumns, destinations: ['bufferIssue'] };
 const tables = {
   ideas: `id brandId title body source externalId expiresAt createdAt ${ideaColumns.join(' ')}`,
@@ -256,7 +256,8 @@ export async function openDatabase({ dbPath, databaseUrl, instanceId, onDisconne
           }
         }
       }
-      await db.exec(`CREATE INDEX IF NOT EXISTS publication_due ON drafts(publicationCheckAt) WHERE publicationCheckAt IS NOT NULL;
+      await db.exec(`CREATE INDEX IF NOT EXISTS release_due ON ideas(releaseDueAt) WHERE releaseDueAt IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS publication_due ON drafts(publicationCheckAt) WHERE publicationCheckAt IS NOT NULL;
         CREATE INDEX IF NOT EXISTS publication_outbox ON drafts(publicationNotifyAt) WHERE publicationNotifyAt IS NOT NULL;`);
     });
     markReady?.();
