@@ -81,17 +81,17 @@ test('batch destinations use the scoped catalog as the source of channel IDs', a
   await assert.rejects(save('facebook_group'));
 });
 
-test('MCP store proposal returns a review link and cannot authorize activation', async () => {
+test('MCP release proposal returns a review link and cannot authorize activation', async () => {
   const ideaId = 'bd100000-0000-4000-8000-000000000001';
   const config = () => ({ origin: 'https://writer.example', token: 'fixture' });
-  const args = { workspace: 'local', requestId: 'store-proposal', ideaId, target: '0.0.13',
-    urls: ['https://addons.mozilla.org/api/v5/addons/addon/atlas/'], drafts: [{ id: 'draft', version: 2 }] };
-  const result = await call('propose_store_watch', args, config, async (url, options) => {
-    assert.equal(url, 'https://writer.example/api/v1/ai/local/propose_store_watch');
+  const args = { workspace: 'local', requestId: 'store-proposal', ideaId,
+    checks: [{ kind: 'contains', url: 'https://writer.example/product', target: 'Available now' }], drafts: [{ id: 'draft', version: 2 }] };
+  const result = await call('propose_release_watch', args, config, async (url, options) => {
+    assert.equal(url, 'https://writer.example/api/v1/ai/local/propose_release_watch');
     assert.deepEqual({ workspace: 'local', ...JSON.parse(options.body) }, args);
     return Response.json({ watch: { ideaId, status: 'pending' } });
   });
   assert.equal(JSON.parse(result.content[0].text).watch.reviewUrl, 'https://writer.example/#/ideas/' + ideaId);
-  await assert.rejects(call('propose_store_watch', { ...args, confirm: true }, config));
-  await assert.rejects(call('approve_store_watch', args, config));
+  await assert.rejects(call('propose_release_watch', { ...args, confirm: true }, config));
+  await assert.rejects(call('approve_release_watch', args, config));
 });

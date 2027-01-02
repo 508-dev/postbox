@@ -243,13 +243,17 @@ Authenticate the bearer token, deduplicate by event ID and return 2xx after stor
 
 ## Publish when live
 
-See [scoped API and MCP example](writing-tools.md#propose-a-store-release) for agent proposals and [watch conditions](providers.md#publish-when-live) for matching rules. Local browser sessions with delivery rights receive `idea.watch` in state. Send authenticated JSON POST requests to `/api/v1/ideas/{ideaId}/watch/{action}` using the same session protections as other editorial writes.
+See [scoped API and MCP example](writing-tools.md#propose-a-release-watch) for agent proposals and [watch conditions](providers.md#publish-when-live) for matching rules. Local browser sessions with delivery rights receive `idea.watch` in state. Send authenticated JSON POST requests to `/api/v1/ideas/{ideaId}/watch/{action}` using the same session protections as other editorial writes.
 
 | Action | JSON fields | Effect |
 | --- | --- | --- |
-| `propose` | `urls`, `target`, `drafts: [{id, version}]` | Save a pending store proposal. For supported sites use one URL and `condition: "page"` (no target needed) or `condition: "element"` with a bare `elementId` and exact text in `target`. |
-| `check` | `id` of the current watch | Read-only preview returning `matches` and `results` with the observed value in `version`, or null when unavailable. |
+| `propose` | `checks`, `drafts: [{id, version}]` | Save a pending proposal for one brand with one to five conditions. |
+| `check` | `id` of the current watch | Read-only preview returning `matches` and `results` with the observed value in `value`, or null when unavailable. |
 | `approve` | `id`, `confirm: true`, all reviewed `drafts: [{id, version}]` in proposal order | Start the watch after explicit human approval. The next automatic check fetches fresh data. |
 | `cancel` | `id` | Stop a pending or approved watch. |
 
 A brand-specific idea has at most one pending or approved watch. State transitions from `pending` to `approved` to `processed`, or to `cancelled` or `invalidated`. `checkedAt` and `nextCheck` describe automatic polling in UTC. A 409 requires reloading and reviewing the watch and revisions. Handled revisions appear in `claimed` when reserved, before provider I/O. Inspect individual draft statuses for the delivery result. The server never automatically retries a reserved handoff.
+
+Each entry in `checks` takes a public HTTPS `url` and one `kind`. Use `page` alone for HTTP 200 HTML, `contains` with a phrase in `target`, or `element` or `json` with both `field` and `target`. The field is an element ID or dot-separated JSON object path. The target is always a string. For an enabled service, `preset` takes a listing URL and exact `target`. All checks must match together. No client-controlled headers, scripts or expressions are accepted.
+
+The owner may POST `{"sites":["https://atlas.example.org"],"watchPresets":["chrome","firefox"]}` to `/api/v1/public-sites`. The optional preset list accepts `chrome`, `firefox`, `github` and `npm`. Omission preserves the existing list and an empty array disables all presets. Cancel affected approved watches before removing a site or preset.

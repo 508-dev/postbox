@@ -661,3 +661,17 @@ label.watch-draft { margin: 0; font-weight: 450; font-size: .93rem; }
 .watch-listing a { color: var(--accent); }
 .watch-summary .subtle { font-size: .82rem; }
 .watch-form select { max-width: 100%; }
+.watch-conditions { display: grid; gap: .75rem; min-width: 0; }
+.watch-condition, .watch-presets[open] {
+  display: grid; gap: .45rem; background: var(--paper);
+  border: 1px solid var(--line); padding: .8rem; border-radius: 10px; min-width: 0;
+}
+.watch-condition input, .watch-condition select { min-width: 0; }
+.watch-condition label { font-size: .87rem; color: var(--muted); }
+.watch-condition .catalog-back { font-size: .85rem; padding: .2rem .55rem; }
+.watch-presets summary { font-weight: 650; cursor: pointer; }
+.watch-presets p { margin: .4rem 0; }
+.watch-presets label { display: flex; align-items: center; gap: .5rem; padding: .4rem 0; flex-wrap: wrap; cursor: pointer; }
+.watch-presets input { width: auto; accent-color: #286341; }
+.watch-listing .matched { color: #286341; }
+#watch-add { justify-self: start; }

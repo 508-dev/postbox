@@ -47,8 +47,8 @@ Use `POST /api/v1/ai/{workspace}/{tool}` with an HTTPS Bearer key and a JSON obj
 | --- | --- |
 | Any active key | `list_workspaces` |
 | catalog | `list_brands`, `list_channels` |
-| read | `search_ideas`, `get_idea`, `list_drafts`, `get_draft`, `get_store_watch` |
-| read and create | `propose_store_watch` |
+| read | `search_ideas`, `get_idea`, `list_drafts`, `get_draft`, `get_release_watch` |
+| read and create | `propose_release_watch` |
 | create | `create_idea`, `save_drafts` |
 | edit_ideas | `update_idea` with every linked brand in scope and the current idea revision |
 | edit_drafts | `update_draft` with the current version in Draft |
@@ -58,26 +58,34 @@ Use a unique requestId for each write. After a connection failure check the work
 
 Owner browser sessions manage keys at `/api/v1/ai-access`. GET lists metadata and recent activity. POST takes `issue` with name, brandIds, permissions, days (1–365 or explicit null), and optional workspace and remoteToken. Only issuance returns a token. Other actions take the credential ID and `renew` (365 days or null), `check` (connected expiry) or `revoke`. Existing agent and workspace grants retain their original permissions.
 
-## Propose a store release
+## Propose a release watch
 
-Update the installed MCP client from this checkout. Use `list_drafts` to get current draft IDs and versions for **one brand’s idea ID**. With both read and create permissions, call `propose_store_watch` with the following arguments. Substitute the real idea and draft IDs from that workspace.
+Update the installed MCP client from this checkout. Use `list_drafts` to get current draft IDs and versions for one brand’s idea. With both read and create permissions, call `propose_release_watch` with the following arguments, substituting the workspace’s actual IDs and supported URLs.
 
 ```json
 {
   "workspace": "local",
   "requestId": "atlas-release-001",
   "ideaId": "eabc427b-d8fa-4439-b212-c268acd5ff1c",
-  "urls": [
-    "https://chromewebstore.google.com/detail/atlas/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?hl=en",
-    "https://addons.mozilla.org/api/v5/addons/addon/atlas@example.test/"
+  "checks": [
+    { "kind": "element", "url": "https://atlas.example.org/launch", "field": "release", "target": "Available now" },
+    { "kind": "json", "url": "https://atlas.example.org/status.json", "field": "release.status", "target": "published" }
   ],
-  "target": "0.0.13",
   "drafts": [
     { "id": "02597fc6-f20e-47d1-8519-f50b03685789", "version": 2 }
   ]
 }
 ```
 
-For HTTP, omit `workspace` and POST the remaining fields to `/api/v1/ai/local/propose_store_watch` or substitute the connected workspace ID for `local`. Use one or two distinct stores and 1–32 saved Buffer drafts with distinct channels. The response contains `watch.id`, `watch.ideaId` and `watch.status` of `pending`. MCP adds a review link. Reuse the same request ID only for identical retries.
+For HTTP, omit `workspace` and POST the remaining fields to `/api/v1/ai/local/propose_release_watch` or substitute the connected workspace ID for `local`. Use one to five [conditions](api.md#publish-when-live) and 1–32 saved Buffer drafts with distinct channels. The response contains `watch.id`, `watch.ideaId` and `watch.status` of `pending`. MCP adds a review link. Reuse the same request ID only for identical retries.
 
-Use `get_store_watch` with `workspace` and `ideaId` to read the status and latest automatic observations. The HTTP equivalent is POST to `/api/v1/ai/local/get_store_watch` with just `ideaId`. This never contacts the stores. Human-only page conditions are omitted. Only a signed-in local publisher can [preview, approve or cancel](providers.md#publish-when-live). For connected workspaces, sign in on the source instance to approve. An agent cannot replace an active proposal or grant approval.
+If the owner enabled both extension presets, the same proposal can use these checks instead.
+
+```json
+[
+  { "kind": "preset", "url": "https://chromewebstore.google.com/detail/atlas/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?hl=en", "target": "0.0.13" },
+  { "kind": "preset", "url": "https://addons.mozilla.org/api/v5/addons/addon/atlas@example.test/", "target": "0.0.13" }
+]
+```
+
+Use `get_release_watch` with `workspace` and `ideaId` to read status, the saved rules and the latest automatic match flags. The HTTP equivalent is POST to `/api/v1/ai/local/get_release_watch` with just `ideaId`. The response excludes observed page values. Neither AI tool fetches remote pages. Only a signed-in local publisher can [preview, approve or cancel](providers.md#publish-when-live). For connected workspaces, sign in on the source instance to approve. An agent cannot replace an active proposal or grant approval.

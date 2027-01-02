@@ -1,3 +1,4 @@
+import { validPresets } from './public/watch-rules.js';
 import { siteOrigin } from './public-pages.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { validateTeams } from './teams.mjs';
@@ -58,6 +59,7 @@ export function validate(config) {
   };
   const slug = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(value);
   check(isInstanceId(config?.instanceId), 'Missing instance ID');
+  if (config.watchPresets !== undefined) check(validPresets(config.watchPresets), 'Invalid watch presets');
   if (config.publicSites !== undefined) {
     check(Array.isArray(config.publicSites) && config.publicSites.length <= 32 &&
       config.publicSites.every(origin => siteOrigin(origin) === origin), 'Invalid public sites');

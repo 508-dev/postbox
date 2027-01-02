@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { checkListings, listings, validVersion } from './store-listings.mjs';
-import { pageStatus, siteOrigin } from './public-pages.mjs';
+import { normalizeChecks } from './public/watch-rules.js';
+import { checkRelease } from './watch-checks.mjs';
+import { pageStatus } from './public-pages.mjs';
 import { canDeliver } from './teams.mjs';
 
 const binding = user => createHash('sha256').update(user.tokenHash).digest('hex');
@@ -10,17 +11,17 @@ const remaining = watch => watch.drafts.filter(d => !watch.claimed.includes(d.id
 const selections = watch => watch.drafts.map(({ id, version }) => ({ id, version }));
 
 export function watchView(idea) {
-  if (!idea.storeWatch) return null;
-  const { approver, ...watch } = JSON.parse(idea.storeWatch);
-  return { ...watch, nextCheck: idea.storeDueAt };
+  if (!idea.releaseWatch) return null;
+  const { approver, ...watch } = JSON.parse(idea.releaseWatch);
+  return { ...watch, nextCheck: idea.releaseDueAt };
 }
 
-export function createStoreWatches({ db, now, config, HttpError, catalog, log, changeDraft, enforceTextLimit, checkPreviousHandoff, request, checkPublicPage = pageStatus }) {
+export function createReleaseWatches({ db, now, config, HttpError, catalog, log, changeDraft, enforceTextLimit, checkPreviousHandoff, checkPublicPage = pageStatus }) {
   const sql = query => db.prepare(query);
   const conflict = () => { throw new HttpError(409, 'revision_conflict', 'The watch or a selected post changed. Refresh and review again.'); };
-  const invalid = () => { throw new HttpError(400, 'invalid_input', 'Choose a version, supported listings and distinct saved Buffer drafts for one idea.'); };
+  const invalid = () => { throw new HttpError(400, 'invalid_input', 'Choose distinct saved Buffer drafts for one current idea.'); };
   const find = id => sql('SELECT * FROM ideas WHERE id=?').get(id);
-  const save = (idea, watch, due = null) => sql('UPDATE ideas SET storeWatch=?, storeDueAt=? WHERE id=?')
+  const save = (idea, watch, due = null) => sql('UPDATE ideas SET releaseWatch=?, releaseDueAt=? WHERE id=?')
     .run(JSON.stringify(watch), due, idea.id);
 
   async function validate(idea, entries) {
@@ -42,51 +43,49 @@ export function createStoreWatches({ db, now, config, HttpError, catalog, log, c
     return selected;
   }
 
-  function pageAllowed(value) {
-    if (typeof value !== 'string' || !/^https:\/\/[^/@?#]+(?:\/|$)/i.test(value) || value.length > 1600 || /[\\?#\s\p{Cc}]/u.test(value)) return false;
-    const url = URL.parse(value);
-    if (!url || url.username || url.password || url.protocol !== 'https:' || !config.publicSites?.includes(url.origin) ||
-        ['chromewebstore.google.com', 'addons.mozilla.org'].includes(url.hostname)) return false;
-    return siteOrigin(url.origin) === url.origin;
+  function rules(input) {
+    try {
+      return normalizeChecks(input, config);
+    } catch (e) {
+      throw new HttpError(400, 'invalid_input', e.message);
+    }
   }
 
-  async function observe(watch) {
-    if (!watch.condition) return checkListings(watch.urls, watch.target, request);
-    const url = watch.urls[0];
-    let version = null;
-    if (pageAllowed(url)) {
-      const response = await checkPublicPage(new URL(url), { elementId: watch.elementId }).catch(() => null);
-      if (watch.condition === 'page') version = response === 'live' ? '200' : response === 'draft' ? '404' : null;
-      else version = response?.value ?? null;
-    }
-    return { results: [{ store: watch.elementId ? '#' + watch.elementId : 'HTTP', version }],
-      matches: version !== null && version === watch.target };
+  function authorized(watch) {
+    try {
+      const current = rules(watch.checks.map(({ preset, ...rule }) => rule));
+      return isDeepStrictEqual(current, watch.checks);
+    } catch { return false; }
+  }
+
+  function observe(watch) {
+    if (!authorized(watch)) conflict();
+    return checkRelease(watch.checks, checkPublicPage);
   }
 
   async function read(user, ideaId) {
     const idea = await find(ideaId);
     if (!idea || !user.brands.some(b => b.id === idea.brandId)) throw new HttpError(404, 'not_found', 'Idea not found.');
     const watch = watchView(idea);
-    // Page conditions are a human-only tool. Never forward page content to AI clients.
-    return { watch: watch && !watch.condition ? { ...watch, ideaId } : null };
+    // Keep arbitrary page contents out of the agent's context.
+    if (watch?.results) watch.results = watch.results.map(({ matches }) => ({ matches }));
+    return { watch: watch && { ...watch, ideaId } };
   }
 
   // Called inside the existing scoped writer transaction, including its
   // idempotency receipt. An agent cannot replace a human-approved watch.
-  async function propose(user, args, page = null) {
-    const { ideaId, target, urls, drafts } = args;
-    const stores = page ? [{ url: page.url }] : listings(urls);
-    if (!stores) throw new HttpError(400, 'invalid_input', 'Paste one Chrome Web Store or Firefox Add-ons listing per store.');
-    if (typeof ideaId !== 'string' || (!page && !validVersion(target)) || !Array.isArray(drafts) ||
-        !drafts.length || drafts.length > 32 ||
-        Object.keys(args).some(k => !['ideaId', 'target', 'urls', 'drafts', 'requestId'].includes(k))) invalid();
+  async function propose(user, args) {
+    const { ideaId, drafts } = args;
+    if (typeof ideaId !== 'string' || !Array.isArray(drafts) || !drafts.length || drafts.length > 32 ||
+        Object.keys(args).some(k => !['ideaId', 'checks', 'drafts', 'requestId'].includes(k))) invalid();
+    const checks = rules(args.checks);
     const idea = await find(ideaId);
     if (!idea || !user.brands.some(b => b.id === idea.brandId)) throw new HttpError(404, 'not_found', 'Idea not found.');
     if (active(watchView(idea))) conflict();
     const watch = {
-      id: randomUUID(), status: 'pending', ...(page && { condition: page.condition, elementId: page.elementId }),
-      target, urls: stores.map(s => s.url),
-      drafts: await validate(idea, drafts), claimed: [], ideaRevision: idea.ideaRevision };
+      id: randomUUID(), status: 'pending', checks,
+      drafts: await validate(idea, drafts), claimed: [], ideaRevision: idea.ideaRevision,
+    };
     await save(idea, watch);
     for (const d of watch.drafts) await log(d.id, 'watch_proposed', user.name, now());
     return { watch: { id: watch.id, ideaId, status: watch.status } };
@@ -94,7 +93,7 @@ export function createStoreWatches({ db, now, config, HttpError, catalog, log, c
 
   async function invalidate(ideaId, draftId) {
     const idea = await find(ideaId);
-    const watch = JSON.parse(idea.storeWatch);
+    const watch = JSON.parse(idea.releaseWatch);
     if (!active(watch) || (draftId && !remaining(watch).some(d => d.id === draftId))) return;
     watch.status = 'invalidated';
     await save(idea, watch);
@@ -104,17 +103,7 @@ export function createStoreWatches({ db, now, config, HttpError, catalog, log, c
   async function human(user, ideaId, action, body) {
     if (action === 'propose') {
       return db.transaction(async () => {
-        const { urls, drafts, condition, elementId } = body;
-        let page = null;
-        if (condition) {
-          if (!['page','element'].includes(condition) || !Array.isArray(urls) || urls.length !== 1 || !pageAllowed(urls[0])) {
-            throw new HttpError(400, 'invalid_input', 'Use a final HTTPS URL from Settings → Supported sites, without a query or fragment.');
-          }
-          if (condition === 'element' && (typeof elementId !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(elementId) ||
-              typeof body.target !== 'string' || !body.target.trim() || body.target.length > 100)) invalid();
-          page = { condition, url: urls[0], elementId: condition === 'element' ? elementId : undefined };
-        }
-        const result = await propose(user, { ideaId, urls, drafts, target: condition === 'page' ? '200' : body.target }, page);
+        const result = await propose(user, { ideaId, checks: body.checks, drafts: body.drafts });
         user.assertActive?.();
         return result;
       });
@@ -123,7 +112,7 @@ export function createStoreWatches({ db, now, config, HttpError, catalog, log, c
       user.assertActive?.();
       const idea = await find(ideaId);
       if (!idea || !user.brands.some(b => b.id === idea.brandId)) throw new HttpError(404, 'not_found', 'Idea not found.');
-      const watch = JSON.parse(idea.storeWatch);
+      const watch = JSON.parse(idea.releaseWatch);
       if (!active(watch) || watch.id !== body.id) conflict();
       return { idea, watch };
     }
@@ -136,7 +125,7 @@ export function createStoreWatches({ db, now, config, HttpError, catalog, log, c
     return db.transaction(async () => {
       const { idea, watch } = await current();
       if (action === 'approve') {
-        if (watch.status !== 'pending' || (watch.condition && !pageAllowed(watch.urls[0])) || watch.ideaRevision !== idea.ideaRevision ||
+        if (watch.status !== 'pending' || !authorized(watch) || watch.ideaRevision !== idea.ideaRevision ||
             process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1' || body.confirm !== true ||
             !isDeepStrictEqual(body.drafts, selections(watch))) conflict();
         await validate(idea, watch.drafts);
@@ -171,23 +160,23 @@ export function createStoreWatches({ db, now, config, HttpError, catalog, log, c
   // reservation. A crash or ambiguous provider reply must never replay it.
   async function reserve(row, watchId) {
     const idea = await find(row.ideaId);
-    const watch = JSON.parse(idea.storeWatch);
-    if (watch?.id !== watchId || watch.status !== 'approved' || !watch.matches ||
+    const watch = JSON.parse(idea.releaseWatch);
+    if (watch?.id !== watchId || watch.status !== 'approved' || !watch.matches || !authorized(watch) ||
         watch.ideaRevision !== idea.ideaRevision || !publisher(idea, watch) ||
         !remaining(watch).some(d => d.id === row.id && d.version === row.version && d.channel === row.channel)) conflict();
     watch.claimed.push(row.id);
     const done = !remaining(watch).length;
     if (done) watch.status = 'processed';
-    await save(idea, watch, done ? null : idea.storeDueAt);
+    await save(idea, watch, done ? null : idea.releaseDueAt);
   }
 
   async function poll(idea) {
-    const prior = JSON.parse(idea.storeWatch);
+    const prior = JSON.parse(idea.releaseWatch);
     if (prior?.status !== 'approved') return;
-    const result = publisher(idea, prior) ? await observe(prior) : null;
+    const result = publisher(idea, prior) && authorized(prior) ? await observe(prior) : null;
     const ready = await db.transaction(async () => {
       const fresh = await find(idea.id);
-      const watch = JSON.parse(fresh.storeWatch);
+      const watch = JSON.parse(fresh.releaseWatch);
       if (watch?.id !== prior.id || watch.status !== 'approved') return;
       const user = publisher(fresh, watch);
       if (!user || !result || fresh.ideaRevision !== watch.ideaRevision) return invalidate(idea.id);
@@ -217,7 +206,7 @@ export function createStoreWatches({ db, now, config, HttpError, catalog, log, c
   let running;
   async function tick() {
     if (process.env.POSTBOX_ENABLE_BUFFER_QUEUE !== '1') return;
-    const due = await sql('SELECT * FROM ideas WHERE storeDueAt<=? ORDER BY storeDueAt LIMIT 20').all(now());
+    const due = await sql('SELECT * FROM ideas WHERE releaseDueAt<=? ORDER BY releaseDueAt LIMIT 20').all(now());
     for (const idea of due) await poll(idea);
   }
   const run = () => running ??= tick().finally(() => { running = null; });

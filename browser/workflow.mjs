@@ -21,7 +21,7 @@ function selectedIdeaBrands(page) {
   return page.locator('.idea-choice input:checked').evaluateAll(checked => checked.map(input => input.value));
 }
 
-async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, emdashRequest, storeRequest, checkPublicPage, sendBuffer, queueBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
+async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, monitoring, reporter, unclaimed = false, workspaceRequest, emdashRequest, checkPublicPage, sendBuffer, queueBuffer, discover, publish, inferenceFetch = () => assert.fail("Unexpected inference call"), separate = false, timers = false, brands = demoBrands } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'postbox-browser-'));
   const config = newInstance(unclaimed ? [] : structuredClone(brands));
   if (separate) config.brands[0].overview = false;
@@ -35,7 +35,7 @@ async function desk(t, { mailer = null, passkey, lookupPages, getBufferStatus, m
   const now = new Date('2030-06-03T17:00:00Z');
   if (!unclaimed) await seedDemo({ config, dbPath, databaseUrl, token, now });
   const admin = createAdmin({ dir, config });
-  const app = await createApp({ config, admin, lookupPages, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, emdashRequest, storeRequest, checkPublicPage, inferenceFetch, dbPath, databaseUrl, sendBuffer, queueBuffer, discover, publish, clock: () => now });
+  const app = await createApp({ config, admin, lookupPages, getBufferStatus, authClock: Date.now, mailer, monitoring, reporter, dataDir: dir, workspaceRequest, emdashRequest, checkPublicPage, inferenceFetch, dbPath, databaseUrl, sendBuffer, queueBuffer, discover, publish, clock: () => now });
   let browser;
   t.after(async () => {
     await browser?.close();
@@ -1871,13 +1871,16 @@ test('one main post, scoped brand generation, skipped edits and per-channel revi
   await page.click('#assistant-panel > summary');
   assert.match(await page.inputValue('#assistant-prompt'), /Focus on the ferry crossing/);
   await page.click('#close-drawer');
+  // The dialog's asynchronous close handler clears the URL. Let it finish before deep-linking.
+  await page.waitForFunction(() => !location.hash && !document.getElementById('drawer').open);
   // Only the second brand changes while the first brand's composer is open.
   const snapshotForPoll = await snapshot();
   const sibling = snapshotForPoll.drafts.find(d => d.brandId === 'fern' && d.text === workshop);
   sibling.status = 'queueing';
   await page.route('**/api/v1/state', route => route.fulfill({ json: snapshotForPoll }));
   const primary = snapshotForPoll.drafts.find(d => d.brandId === 'tide' && d.text === third);
-  await page.goto(api.replace('/api/v1/', '/#/ideas/') + primary.ideaId);
+  // Load the fixture once. A hash navigation just before reload can race the current editor.
+  await page.evaluate(id => history.replaceState(null, '', '#/ideas/' + id), primary.ideaId);
   await page.reload();
   await page.waitForSelector('.adapt-card:has-text("Queueing in Buffer")');
   sibling.status = 'buffer_queued';
@@ -2672,7 +2675,7 @@ test('owner reviews saved posts across brands and explicitly queues selected Buf
   await capture('publication-mobile');
 });
 
-async function articleDesk(t, checkPublicPage, queueBuffer, storeRequest) {
+async function articleDesk(t, checkPublicPage, queueBuffer) {
   const origin = 'https://blog.example.test';
   const settings = checkPublicPage ? { POSTBOX_ENABLE_BUFFER_QUEUE: '1' } : { POSTBOX_EMDASH_ORIGIN: origin, POSTBOX_BRIEF_TOKEN: crypto.randomUUID(),
     POSTBOX_EMDASH_BRAND_ID: 'tide', POSTBOX_ENABLE_BUFFER_QUEUE: '1' };
@@ -2683,7 +2686,7 @@ async function articleDesk(t, checkPublicPage, queueBuffer, storeRequest) {
   }
   const brief = { title: 'Crossing at sunrise', summary: 'Meet at the pier.', id: 'ferry', authorEmail: 'writer@example.test', url: origin + '/posts/ferry', live: false };
   const { page, capture } = await desk(t, {
-    checkPublicPage, storeRequest, emdashRequest: async () => Response.json(brief),
+    checkPublicPage, emdashRequest: async () => Response.json(brief),
     discover: async () => ['linkedin', 'bluesky'].map(network => ({ network, id: network, name: 'Tide Atlas' })),
     queueBuffer: queueBuffer ?? (() => assert.fail('Waiting posts must stay local.')),
   });
@@ -3154,10 +3157,23 @@ test('publication updates review, queue and federated composer without replacing
 });
 
 test('Publish when live composes, previews and approves only selected revisions, with page and element options', async t => {
-  const { page, capture, post } = await articleDesk(t, async () => 'draft', undefined, async url =>
-    url.startsWith('https://chromewebstore.google.com/') ? new Response('<div><span>Version</span>0.0.13</div>', { headers: { 'Content-Type': 'text/html' } }) :
-      Response.json({ current_version: { version: '0.0.12' } }));
-  await post('public-sites', { sites: ['https://tideatlas.example.org'] });
+  const { page, capture, post } = await articleDesk(t, async (url, { format } = {}) => {
+    if (url.hostname === 'chromewebstore.google.com') return { body: '<div><span>Version</span>0.0.13</div>' };
+    if (url.hostname === 'addons.mozilla.org') return { body: '{"current_version":{"version":"0.0.12"}}' };
+    if (format === 'json') return { body: '{"release":{"status":"pending"}}' };
+    return { body: '<p id="release">Available now</p>' };
+  });
+  await page.click('#settings');
+  await page.getByRole('button', { name: 'Supported sites' }).click();
+  await page.fill('#public-sites', 'https://tideatlas.example.org');
+  await page.click('.watch-presets summary');
+  assert.equal(await page.locator('.watch-presets input:checked').count(), 0);
+  await page.check('.watch-presets input[value=chrome]');
+  await page.check('.watch-presets input[value=firefox]');
+  await capture('watch-presets');
+  await page.getByRole('button', { name: 'Save sites' }).click();
+  await page.getByText('Supported sites saved.').waitFor();
+  await page.click('#close-drawer');
   const { idea } = await post('ideas', { title: 'Tide Atlas extension update', brandId: 'tide' });
   const headers = { 'X-Postbox-Session': await page.evaluate(() => sessionStorage.getItem('postbox-session')) };
   const snapshot = await (await page.request.get(new URL('/api/v1/state', page.url()).href, { headers })).json();
@@ -3176,13 +3192,32 @@ test('Publish when live composes, previews and approves only selected revisions,
   await page.fill('#watch-url', 'https://tideatlas.example.org/extension');
   await page.check('[name=watch-drafts] >> nth=0');
   await capture('watch-page');
+  await page.selectOption('#watch-mode', 'contains');
+  await page.fill('#watch-target', 'Available now');
+  await capture('watch-contains');
   await page.selectOption('#watch-mode', 'element');
-  await page.fill('#watch-element', '#release');
+  await page.fill('#watch-field', '#release');
   await page.fill('#watch-target', 'Available now');
   await capture('watch-element');
-  await page.fill('#watch-url', 'https://chromewebstore.google.com/detail/atlas/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?hl=en');
-  await page.fill('#watch-other', 'https://addons.mozilla.org/api/v5/addons/addon/atlas@example.test/');
+  await page.click('#watch-add');
+  await page.fill('#watch-url-2', 'https://tideatlas.example.org/launch.json');
+  assert.equal(await page.inputValue('#watch-mode-2'), 'json');
+  await page.fill('#watch-field-2', 'release.status');
+  await page.fill('#watch-target-2', 'published');
+  await capture('watch-json');
+  await page.click('#watch-preview');
+  await page.getByText('pending · Waiting').waitFor();
+  await page.getByText('Available now · Match').waitFor();
+  await capture('watch-mixed');
+  page.once('dialog', d => d.accept());
+  await page.click('#watch-cancel');
+  await page.locator('.watch-condition').last().getByText('Remove').click();
+  await page.fill('#watch-url', 'https://chromewebstore.google.com/detail/atlas/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/?hl=en');
   await page.fill('#watch-target', '0.0.13');
+  await page.click('#watch-add');
+  await page.fill('#watch-url-3', 'https://addons.mozilla.org/en-US/firefox/addon/atlas/');
+  assert.equal(await page.inputValue('#watch-target-3'), '0.0.13');
+  await page.check('[name=watch-drafts] >> nth=0');
   await page.check('[name=watch-drafts] >> nth=1');
   await capture('watch-editor');
   await page.click('#watch-preview');

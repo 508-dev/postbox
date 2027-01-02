@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { parse } from 'parse5';
+import { validPresets } from './public/watch-rules.js';
 import dns from 'node:dns/promises';
 import https from 'node:https';
 import { normalizeOrigin, publicAddress } from './workspace-http.mjs';
@@ -10,33 +10,20 @@ export function siteOrigin(input) {
   return origin;
 }
 
-async function elementText(response, id) {
+async function readPage(response) {
   let size = 0;
   const chunks = [];
   for await (const chunk of response) {
     size += chunk.length;
-    if (size > 1024 * 1024) throw new Error('Page too large');
+    if (size > 2 * 1024 * 1024) throw new Error('Page too large');
     chunks.push(chunk);
   }
-  const stack = [parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))];
-  const matches = [];
-  while (stack.length) {
-    const node = stack.pop();
-    if (node.attrs?.some(attr => attr.name === 'id' && attr.value === id)) matches.push(node);
-    for (const child of node.childNodes ?? []) stack.push(child);
-  }
-  function text(node) {
-    if (['script','style','template','noscript'].includes(node.tagName)) throw new Error('Unsupported element');
-    return node.value ?? (node.childNodes ?? []).map(text).join('');
-  }
-  if (matches.length !== 1) return null;
-  const value = text(matches[0]).trim();
-  return value && value.length <= 100 ? value : null;
+  return { body: new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)) };
 }
 
 // Check the exact public route. No credentials, redirects, proxy or pooled
 // connections. Pin all validated answers while retaining the TLS hostname.
-export async function pageStatus(url, { elementId, lookup = dns.lookup, request = https.request, timeout = 8000 } = {}) {
+export async function pageStatus(url, { format, lookup = dns.lookup, request = https.request, timeout = 8000 } = {}) {
   const signal = AbortSignal.timeout(timeout);
   const aborted = new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
   try {
@@ -44,8 +31,9 @@ export async function pageStatus(url, { elementId, lookup = dns.lookup, request 
     if (!addresses.length || !addresses.every(publicAddress)) return 'unavailable';
     const response = new Promise((resolve, reject) => {
       const req = request(url, {
-        method: elementId ? 'GET' : 'HEAD', agent: false, signal, maxHeaderSize: 16384,
-        headers: { Accept: 'text/html', 'Cache-Control': 'no-cache' },
+        method: format ? 'GET' : 'HEAD', agent: false, signal, maxHeaderSize: 16384,
+        headers: { Accept: format === 'json' ? 'application/json' : 'text/html', 'Cache-Control': 'no-cache',
+          ...(format && { 'User-Agent': 'Postbox release check', 'Accept-Language': 'en' }) },
         lookup(host, options, callback) {
           if (host !== url.hostname) return callback(new Error('Unexpected host'));
           if (options.all) return callback(null, addresses);
@@ -53,12 +41,13 @@ export async function pageStatus(url, { elementId, lookup = dns.lookup, request 
         },
       }, res => {
         const html = /^text\/html(?:\s*;|$)/i.test(res.headers['content-type'] ?? '');
-        if (res.statusCode === 200 && html && elementId) {
-          return elementText(res, elementId).then(value => resolve({ value }), reject);
+        const json = /^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(res.headers['content-type'] ?? '');
+        if (res.statusCode === 200 && format && (format === 'json' ? json : html)) {
+          return readPage(res).then(resolve, reject);
         }
         res.destroy();
         if (res.statusCode === 404) return resolve('draft');
-        resolve(res.statusCode === 200 && html ? 'live' : 'unavailable');
+        resolve(!format && res.statusCode === 200 && html ? 'live' : 'unavailable');
       });
       req.on('error', reject);
       req.end();
@@ -84,6 +73,8 @@ export function createPublicPages({ db, config, now, log, HttpError, check = pag
   }
 
   async function sites(user, body, admin) {
+    const presets = body.watchPresets === undefined ? config.watchPresets ?? [] : body.watchPresets;
+    if (!validPresets(presets)) throw new HttpError(400, 'invalid_input', 'Choose valid watch presets.');
     let origins;
     try {
       if (!Array.isArray(body.sites) || body.sites.length > 32) throw new Error();
@@ -97,13 +88,13 @@ export function createPublicPages({ db, config, now, log, HttpError, check = pag
       if (waiting.some(row => !origins.includes(new URL(row.articleUrl).origin))) {
         throw new HttpError(409, 'waiting_live', 'Cancel posts waiting on this site or change their link before removing it.');
       }
-      const watches = await sql('SELECT storeWatch FROM ideas WHERE storeDueAt IS NOT NULL').all();
+      const watches = await sql('SELECT releaseWatch FROM ideas WHERE releaseDueAt IS NOT NULL').all();
       if (watches.some(row => {
-        const watch = JSON.parse(row.storeWatch);
-        return watch.condition && !origins.includes(new URL(watch.urls[0]).origin);
-      })) throw new HttpError(409, 'waiting_live', 'Cancel the approved watch before removing its site.');
+        const watch = JSON.parse(row.releaseWatch);
+        return watch.checks.some(rule => rule.preset ? !presets.includes(rule.preset) : !origins.includes(new URL(rule.url).origin));
+      })) throw new HttpError(409, 'waiting_live', 'Cancel the approved watch before removing its site or preset.');
       user.assertActive?.();
-      admin.savePublicSites(origins);
+      admin.savePublicSites(origins, presets);
       return { sites: origins };
     });
   }
@@ -142,7 +133,7 @@ export function createPublicPages({ db, config, now, log, HttpError, check = pag
             for (const draft of affected) await log(draft.id, 'article_changed', actor.name, at);
           }
           if (changed || articleState !== row.articleState) {
-            if (changed) await sql('UPDATE ideas SET storeWatch=NULL, storeDueAt=NULL WHERE id=?').run(row.id);
+            if (changed) await sql('UPDATE ideas SET releaseWatch=NULL, releaseDueAt=NULL WHERE id=?').run(row.id);
             await sql('UPDATE ideas SET articleUrl=?, articleState=?, ideaRevision=? WHERE id=?')
               .run(articleUrl, articleState, revision, row.id);
           }

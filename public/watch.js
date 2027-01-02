@@ -1,3 +1,4 @@
+import { modes, presets, presetFor, endpointFor } from './watch-rules.js';
 import { queueBlock } from './buffer-queue.js';
 
 const labels = {
@@ -5,11 +6,6 @@ const labels = {
   processed: 'Watch complete', cancelled: 'Cancelled',
 };
 const active = watch => ['pending', 'approved'].includes(watch?.status);
-const storeName = value => {
-  const host = URL.parse(value)?.hostname;
-  if (host === 'chromewebstore.google.com') return 'Chrome';
-  if (host === 'addons.mozilla.org') return 'Firefox';
-};
 export const watchLabel = watch => labels[watch?.status];
 
 export function watchPanel({ idea, state, root, back, write, reopen, check, node, button, brandIdentity,
@@ -52,55 +48,98 @@ export function watchPanel({ idea, state, root, back, write, reopen, check, node
     const { form, save, finish } = makeForm('Save & preview', () => {
       const selected = choices.filter((_, i) => controls[i].checked);
       if (!selected.length) return error('Select at least one draft.');
-      const urls = [url.value.trim()];
-      if (!second.disabled && second.value.trim()) urls.push(second.value.trim());
-      const condition = mode.disabled ? undefined : mode.value;
-      write(endpoint + 'propose', { urls, condition, target: target.value.trim(), elementId: element.value.trim().replace(/^#/, ''),
+      write(endpoint + 'propose', { checks: rows.map(row => row.read()),
         drafts: selected.map(({ id, version }) => ({ id, version })) }, () => reopen(true));
     });
     form.classList.add('watch-form');
-    const url = textField(form, 'watch-url', 'What should we watch?', 1600);
-    url.type = 'url';
-    url.placeholder = 'Paste a store listing or public page URL';
-    const guide = node('p', '', 'subtle');
-    form.append(guide);
-    const second = textField(form, 'watch-other', 'Second store URL (optional)', 500, { required: false });
-    second.type = 'url';
-    const mode = field(form, 'watch-mode', 'Publish when', node('select'));
-    mode.append(new Option('The page responds with HTML (HTTP 200)', 'page'),
-      new Option('An element’s text matches exactly', 'element'));
-    const element = textField(form, 'watch-element', 'Element ID', 81);
-    element.placeholder = '#version';
-    const target = textField(form, 'watch-target', 'Target version', 100);
-    const toggle = (control, show) => {
-      control.disabled = control.hidden = !show;
-      control.labels[0].hidden = !show;
-    };
-    function sync() {
-      const store = storeName(url.value.trim());
-      const page = !store && !!url.value.trim();
-      const dom = page && mode.value === 'element';
-      toggle(second, !!store);
-      second.placeholder = store === 'Chrome' ? 'Firefox add-on URL' : 'Chrome Web Store URL';
-      toggle(mode, page);
-      toggle(element, dom);
-      toggle(target, !!store || dom);
-      target.labels[0].textContent = dom ? 'Exact text' : 'Target version';
-      target.placeholder = dom ? 'Available now' : '0.0.13';
-      guide.textContent = store ? (store === 'Chrome' ? 'Chrome · Version beside the label.' : 'Firefox · Current add-on version.') +
-        ' Every selected store must match exactly.' : page ?
-        'Use a site approved in Settings → Supported sites. ' + (dom ? 'One unique ID in the original HTML. JavaScript does not run.' : 'Use the final URL without a query or fragment.') :
-        'Chrome Web Store, Firefox Add-ons or a supported HTTPS site.';
+    const conditions = node('div', null, 'watch-conditions');
+    const rows = [];
+    let sequence = 0;
+    const add = button('+ Add condition', () => {
+      addRow().focus();
+      form.dispatchEvent(new Event('input'));
+    }, 'catalog-back');
+    add.id = 'watch-add';
+    function renumber() {
+      add.hidden = rows.length >= 5;
+      rows.forEach((row, i) => {
+        row.title.textContent = rows.length > 1 ? 'Condition ' + (i + 1) : 'What should we watch?';
+        row.remove.hidden = rows.length === 1;
+      });
     }
-    if (watch && ['invalidated', 'cancelled'].includes(watch.status)) {
-      url.value = watch.urls[0];
-      second.value = watch.urls[1] ?? '';
-      if (watch.condition) mode.value = watch.condition;
-      element.value = watch.elementId ?? '';
-      if (watch.condition !== 'page') target.value = watch.target;
+    function addRow(existing = {}) {
+      const suffix = ++sequence === 1 ? '' : '-' + sequence;
+      const box = node('div', null, 'watch-condition');
+      const heading = node('div', null, 'watch-listing');
+      const title = node('strong');
+      const remove = button('Remove', () => {
+        rows.splice(rows.indexOf(row), 1);
+        box.remove();
+        renumber();
+        form.dispatchEvent(new Event('input'));
+      }, 'catalog-back');
+      heading.append(title, remove);
+      box.append(heading);
+      const url = textField(box, 'watch-url' + suffix, 'Public URL', 1600, { value: existing.url });
+      url.type = 'url';
+      url.placeholder = 'https://example.com/launch';
+      const mode = field(box, 'watch-mode' + suffix, 'Publish when', node('select'));
+      for (const [key, name] of Object.entries(modes)) mode.append(new Option(name, key));
+      const guide = node('p', '', 'subtle');
+      box.append(guide);
+      const key = textField(box, 'watch-field' + suffix, 'Element ID', 160, { value: existing.field });
+      const target = textField(box, 'watch-target' + suffix, 'Exact text', 100, { value: existing.target });
+      const toggle = (control, show) => {
+        control.disabled = control.hidden = !show;
+        control.labels[0].hidden = !show;
+      };
+      const preset = () => {
+        const name = presetFor(url.value.trim());
+        return state.watchPresets?.includes(name) ? name : null;
+      };
+      const read = () => {
+        const kind = preset() ? 'preset' : mode.value;
+        return { kind, url: url.value.trim(), ...(!key.disabled && { field: key.value.trim() }),
+          ...(!target.disabled && { target: target.value }) };
+      };
+      function sync() {
+        const id = preset();
+        const kind = id ? 'preset' : mode.value;
+        toggle(mode, !id);
+        toggle(key, ['element', 'json'].includes(kind));
+        toggle(target, kind !== 'page');
+        key.labels[0].textContent = kind === 'json' ? 'JSON field' : 'Element ID';
+        key.placeholder = kind === 'json' ? 'release.version' : '#release';
+        target.labels[0].textContent = id ? presets[id].label : kind === 'contains' ? 'Text to find' : kind === 'json' ? 'Expected value' : 'Exact text';
+        target.placeholder = id ? '1.2.3' : kind === 'json' ? 'published' : 'Available now';
+        guide.textContent = id ? presets[id].name + ' · Must match exactly.' :
+          ['chrome', 'firefox'].includes(presetFor(url.value)) ? 'Enable this preset in Settings → Supported sites.' :
+          { page: 'Use a supported site. Even a placeholder may return 200. Choose a text check if the page already exists.',
+            contains: 'Looks for this phrase in the original HTML, matching capitalization.',
+            element: 'One unique ID in the original HTML. JavaScript does not run.',
+            json: 'Use dots for nested fields, for example release.version.' }[kind];
+      }
+      if (existing.kind && existing.kind !== 'preset') mode.value = existing.kind;
+      url.oninput = () => {
+        const parsed = URL.parse(url.value);
+        if (parsed?.pathname.endsWith('.json')) mode.value = 'json';
+        if (['chrome','firefox'].includes(preset()) && !target.value) {
+          target.value = rows.map(r => r.read()).find(r => r.kind === 'preset' &&
+            ['chrome','firefox'].includes(presetFor(r.url)) && r.target)?.target ?? '';
+        }
+        sync();
+      };
+      mode.onchange = sync;
+      const row = { read, title, remove };
+      rows.push(row);
+      conditions.append(box);
+      sync();
+      renumber();
+      return url;
     }
-    url.oninput = mode.onchange = sync;
-    sync();
+    form.append(conditions, add, node('p', 'All conditions must match in the same check.', 'subtle'));
+    const prior = ['invalidated','cancelled'].includes(watch?.status) ? watch.checks : [{}];
+    const [url] = prior.map(addRow);
     form.append(node('strong', 'Choose saved posts'));
     const controls = choices.map(d => postCard(form, d, true, 'Saved'));
     controls.forEach((input, i) => input.onchange = () => {
@@ -109,7 +148,7 @@ export function watchPanel({ idea, state, root, back, write, reopen, check, node
       });
     });
     form.append(node('p', 'Preview saves a proposal. You’ll approve each channel separately before hourly checks begin.', 'subtle'));
-    finish();
+    finish(true);
     save.id = 'watch-preview';
     if (!url.value) url.focus();
     return;
@@ -117,24 +156,27 @@ export function watchPanel({ idea, state, root, back, write, reopen, check, node
 
   const pending = watch.status === 'pending';
   const summary = node('section', null, 'watch-summary');
-  const heading = watch.condition === 'page' ? 'HTML page returns 200' :
-    watch.condition === 'element' ? '#' + watch.elementId + ' equals “' + watch.target + '”' :
-      'Version ' + watch.target + (watch.urls.length > 1 ? ' on both stores' : '');
-  summary.append(node('span', labels[watch.status], 'badge ' + (pending ? 'review' : 'approved')), node('h3', heading));
-  const outputs = watch.urls.map(url => {
+  summary.append(node('span', labels[watch.status], 'badge ' + (pending ? 'review' : 'approved')),
+    node('h3', watch.checks.length > 1 ? 'All conditions must match' : 'Release condition'));
+  const outputs = watch.checks.map(rule => {
     const row = node('div', null, 'watch-listing');
-    const link = externalLink(url, storeName(url) || new URL(url).hostname);
+    const preset = presets[rule.preset];
+    const link = externalLink(rule.url, preset?.name || new URL(rule.url).hostname);
     const value = node('strong');
     row.append(link, value);
-    summary.append(row, node('div', url, 'subtle'));
+    const condition = preset?.label || { page: 'Page returns HTTP 200 HTML', contains: 'Page contains',
+      element: '#' + rule.field + ' equals', json: rule.field + ' equals' }[rule.kind];
+    summary.append(row, node('div', condition + (rule.target ? ' “' + rule.target + '”' : '')),
+      node('div', endpointFor(rule), 'subtle'));
     return value;
   });
   const feedback = node('p', '', 'subtle');
   feedback.setAttribute('role', 'status');
   function render(result) {
     outputs.forEach((out, i) => {
-      const version = result?.results?.[i]?.version;
-      out.textContent = !result ? 'Not checked' : version === null ? 'Unavailable' : version === watch.target ? version + ' · Match' : version + ' · Waiting';
+      const item = result?.results?.[i];
+      out.textContent = !item ? 'Not checked' : item.value === null ? 'Unavailable' : item.value + (item.matches ? ' · Match' : ' · Waiting');
+      out.classList.toggle('matched', !!item?.matches);
     });
     feedback.textContent = !result ? (pending ? 'Check the condition before approval.' : 'First check pending.') :
       result.matches ? 'Matches now. This preview does not send posts.' : 'Waiting until every condition matches.';

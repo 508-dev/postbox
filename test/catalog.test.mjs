@@ -1111,17 +1111,14 @@ async function storeDesk(t, { onRead, queue, page } = {}) {
   const desk = await fixture(t, ({ config, dir }) => createAdmin({ config, dir }), undefined, undefined, async payload => {
     calls.push(payload);
     return queue?.() ?? { status: 'queued', id: 'post-' + calls.length, dueAt: '2032-01-01T20:00:00.000Z' };
-  }, undefined, page, {
-    clock: () => new Date(time),
-    storeRequest: async (url, init) => {
-      reads.push(url);
-      assert.equal(init.redirect, 'error');
-      const version = await onRead?.(url) ?? '0.0.13';
-      return url === storeUrls[0] ? new Response('<dt>Version</dt><dd>' + version + '</dd>', { headers: { 'Content-Type': 'text/html' } }) :
-        Response.json({ current_version: { version } });
-    },
-  });
+  }, undefined, page ?? (async url => {
+    reads.push(url.href);
+    const version = await onRead?.(url.href) ?? '0.0.13';
+    return { body: url.href === storeUrls[0] ? '<dt>Version</dt><dd>' + version + '</dd>' :
+      JSON.stringify({ current_version: { version } }) };
+  }), { clock: () => new Date(time) });
   const { account, api } = desk;
+  if (!page) await api('public-sites', { sites: [], watchPresets: ['chrome','firefox'] });
   await account('coast');
   const { idea } = await api('ideas', { brandId: 'tide', title: 'New atlas' }, 201);
   const drafts = [];
@@ -1131,7 +1128,7 @@ async function storeDesk(t, { onRead, queue, page } = {}) {
     drafts.push({ id: draft.id, version: draft.version });
   }
   const path = 'ideas/' + idea.id + '/watch/';
-  const body = { urls: storeUrls, target: '0.0.13', drafts };
+  const body = { checks: storeUrls.map(url => ({ url, kind: 'preset', target: '0.0.13' })), drafts };
   const approve = id => api(path + 'approve', { id, confirm: true, drafts });
   const propose = async () => (await api(path + 'propose', body)).watch.id;
   const read = async () => (await api('state')).ideas.find(i => i.id === idea.id).watch;
@@ -1145,7 +1142,7 @@ test('store watch requires scoped proposal, separate human approval, exact versi
   const issue = async (name, permissions, brand = 'tide') =>
     (await api('ai-access', { action: 'issue', name, brandIds: [brand], permissions, days: 30 })).token;
   const args = { ...body, ideaId: idea.id, requestId: 'release-atlas' };
-  const proposal = 'ai/local/propose_store_watch';
+  const proposal = 'ai/local/propose_release_watch';
   await api(proposal, args, 403, await issue('Missing read', ['create']));
   await api(proposal, args, 403, await issue('Missing create', ['read']));
   await api(proposal, args, 404, await issue('Other brand', ['read', 'create'], 'fern'));
@@ -1161,6 +1158,7 @@ test('store watch requires scoped proposal, separate human approval, exact versi
   assert.equal(reads.length, 0);
   assert.equal((await api(path + 'check', { id })).matches, false);
   await approve(id);
+  await api('public-sites', { sites: [], watchPresets: ['chrome'] }, 409);
   const { channel } = (await read()).drafts[0];
   await api('drafts/' + drafts[0].id + '/queue_buffer',
     { ideaId: idea.id, channel, confirm: true, version: drafts[0].version, mentions: [] }, 409);
@@ -1175,7 +1173,7 @@ test('store watch requires scoped proposal, separate human approval, exact versi
   assert.equal(calls.length, 0);
   advance(1);
   await Promise.all([pollWatches(), pollWatches()]);
-  const saved = (await api('ai/local/get_store_watch', { ideaId: idea.id }, 200, key)).watch;
+  const saved = (await api('ai/local/get_release_watch', { ideaId: idea.id }, 200, key)).watch;
   assert.equal(saved.status, 'processed');
   assert.equal(saved.approver, undefined);
   assert.equal(saved.claimed.length, 2);
@@ -1229,21 +1227,31 @@ test('page and element watch checks require a supported site and check again aft
   const origin = 'https://atlas.example.org';
   let value = 'Available now';
   const { api, path, drafts, calls, approve, pollWatches, advance, read } = await storeDesk(t, {
-    page: async (url, { elementId }) => {
+    page: async (url, { format }) => {
       assert.equal(url.origin, origin);
-      return elementId ? { value } : 'live';
+      if (format === 'json') return { body: '{"release":{"ready":true}}' };
+      return format ? { body: '<div id="release">' + value + '</div>' } : 'live';
     },
   });
-  const input = { condition: 'element', urls: [origin + '/release'], elementId: 'release', target: value, drafts };
+  const url = origin + '/release';
+  const element = { kind: 'element', url, field: 'release', target: '  Available    now  ' };
+  const input = { checks: [element, { kind: 'json', url: url + '.json', field: 'release.ready', target: 'true' }], drafts };
   await api(path + 'propose', input, 400);
+  await api('public-sites', { sites: [origin], watchPresets: ['unknown'] }, 400);
   await api('public-sites', { sites: [origin] });
-  for (const bad of [{ elementId: 'script()' }, { condition: 'script' }, { urls: [origin + '?u=secret'] }, { urls: [storeUrls[0]] }]) {
-    await api(path + 'propose', { ...input, ...bad }, 400);
+  await api(path + 'propose', { checks: [{ url: storeUrls[0], kind: 'preset', target: '0.0.13' }], drafts }, 400);
+  for (const bad of [{ field: 'script()' }, { kind: 'script' }, { url: origin + '?u=secret' }, { url: storeUrls[0] }]) {
+    await api(path + 'propose', { checks: [{ ...element, ...bad }], drafts }, 400);
   }
-  const first = (await api(path + 'propose', { ...input, condition: 'page' })).watch;
+  const first = (await api(path + 'propose', { drafts, checks: [{ kind: 'page', url }] })).watch;
   assert.equal((await api(path + 'check', { id: first.id })).matches, true);
   await api(path + 'cancel', { id: first.id });
-  const { watch: { id } } = await api(path + 'propose', input);
+  const { token } = await api('ai-access', {
+    action: 'issue', name: 'Release writer', brandIds: ['tide'], permissions: ['read', 'create'], days: 30,
+  });
+  const ideaId = path.split('/')[1];
+  const { watch: { id } } = await api('ai/local/propose_release_watch',
+    { ...input, ideaId, requestId: 'release-preview' }, 200, token);
   assert.equal((await api(path + 'check', { id })).matches, true);
   assert.equal(calls.length, 0);
   await approve(id);
@@ -1253,7 +1261,9 @@ test('page and element watch checks require a supported site and check again aft
   assert.equal(calls.length, 0);
   assert.equal((await read()).matches, false);
   advance(3600000);
-  value = input.target;
+  const result = await api('ai/local/get_release_watch', { ideaId }, 200, token);
+  assert.deepEqual(result.watch.results, [{ matches: false }, { matches: true }]);
+  value = 'Available\n now';
   await pollWatches();
   assert.equal(calls.length, 2);
 });

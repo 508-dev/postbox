@@ -7,10 +7,10 @@ export const permissions = {
   list_brands: ['catalog'], list_channels: ['catalog'],
   search_ideas: ['read'], get_idea: ['read'], list_drafts: ['read'], get_draft: ['read'],
   create_idea: ['create'], save_drafts: ['create'], update_idea: ['edit_ideas'],
-  propose_store_watch: ['create'], get_store_watch: ['read'],
+  propose_release_watch: ['create'], get_release_watch: ['read'],
   update_draft: ['edit_drafts', 'edit_review'],
 };
-export const writes = new Set(['propose_store_watch', 'create_idea', 'update_idea', 'save_drafts', 'update_draft']);
+export const writes = new Set(['propose_release_watch', 'create_idea', 'update_idea', 'save_drafts', 'update_draft']);
 
 function usage(text, channel) {
   const { count, bytes } = measureText(text, channel);
@@ -29,11 +29,11 @@ export async function edit({ db, watches, catalog, now, HttpError, createIdea, e
   const inScope = value => user.brands.some(brand => brand.id === value);
   const brands = user.brands.map(({ id, name }) => ({ id, name }));
   if (!brands.length) missing();
-  if (action === 'propose_store_watch') {
+  if (action === 'propose_release_watch') {
     if (!user.aiPermissions.includes('read')) throw new HttpError(403, 'ai_forbidden', 'Read and create permissions required.');
     return watches.propose(user, args);
   }
-  if (action === 'get_store_watch') return watches.read(user, id(args.ideaId));
+  if (action === 'get_release_watch') return watches.read(user, id(args.ideaId));
   if (action === 'list_brands') return { brands };
   if (args.brandId !== undefined && !inScope(args.brandId)) missing();
   const cache = new Map();

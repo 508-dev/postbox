@@ -1,6 +1,7 @@
 import { brandChoices, showTeam } from './team.js';
 import { mountKeys } from './ai-settings.js';
 import { markdownExample } from './social-copy.js';
+import { presets } from './watch-rules.js';
 import { watchLabel, watchPanel } from './watch.js';
 import { mountPages, pagePicker, markedCopy, matchPages, insertHandles, handleSuggestions } from './page-mentions.js';
 import { reviewQueue } from './buffer-queue.js';
@@ -1009,10 +1010,11 @@ function makeForm(label, submit) {
     submit();
   });
   get('drawer-form').replaceChildren(form);
-  const finish = () => {
+  const finish = (dynamic = false) => {
     form.append(save);
-    const fields = [...form.elements].filter((control) => control.matches('input:not(#auto-pages), select, textarea'));
-    const values = () => JSON.stringify(fields.map((control) => control.type === 'checkbox' ? control.checked : control.value));
+    const capture = () => [...form.elements].filter((control) => control.matches('input:not(#auto-pages), select, textarea'));
+    const initialFields = capture();
+    const values = () => JSON.stringify((dynamic ? capture() : initialFields).map((control) => control.type === 'checkbox' ? control.checked : control.value));
     const initial = values();
     formIsDirty = () => values() !== initial;
     form.addEventListener('input', updateGuard);
@@ -1319,16 +1321,31 @@ function openPublicSites(idea) {
   if (!showPanel('settings', null, 'Supported sites')) return;
   const back = () => idea ? openPageLink(idea) : openSettings();
   get('drawer-object').append(button(idea ? '← Page link' : '← Settings', back, 'catalog-back'),
-    node('p', 'Choose which sites can trigger Queue when live across your brands. Include each subdomain separately.'),
-    node('p', liveRule, 'subtle'));
+    node('p', 'Allow public HTTPS sites for your brands. Include each subdomain separately.'),
+    node('p', 'Linked pages check every minute. Publish when live watches check hourly after approval.', 'subtle'));
   const { form, finish } = makeForm('Save sites', () => {
     const sites = input.value.split('\n').map(site => site.trim()).filter(Boolean);
-    write('/public-sites', { sites }, () => idea ? openPageLink(idea) : openSettings('Supported sites saved.'));
+    write('/public-sites', { sites, watchPresets: options.filter(o => o.checked).map(o => o.value) }, () => idea ? openPageLink(idea) : openSettings('Supported sites saved.'));
   });
   const input = textField(form, 'public-sites', 'HTTPS sites · one per line', 12000,
     { multiline: true, required: false, value: state.publicSites.join('\n') });
   input.placeholder = 'https://example.com\nhttps://blog.example.com';
   input.spellcheck = false;
+  const extras = node('details', null, 'watch-presets');
+  extras.open = !!state.watchPresets?.length;
+  extras.append(node('summary', 'Optional watch presets'),
+    node('p', 'Recognize these public links in Publish when live. Each preset allows only its built-in release check.', 'subtle'));
+  const options = Object.entries(presets).map(([id, preset]) => {
+    const label = node('label');
+    const box = node('input');
+    box.type = 'checkbox';
+    box.value = id;
+    box.checked = state.watchPresets?.includes(id) ?? false;
+    label.append(box, node('strong', preset.name), node('span', preset.label, 'subtle'));
+    extras.append(label);
+    return box;
+  });
+  form.append(extras);
   finish();
   input.focus();
 }

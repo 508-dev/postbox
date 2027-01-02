@@ -20,7 +20,7 @@ import { createWorkspaces } from './workspaces.mjs';
 import { createTeams, canManage, canReview, canDeliver } from './teams.mjs';
 import { createPublicPages } from './public-pages.mjs';
 import { createPublications, publicationView } from './publications.mjs';
-import { createStoreWatches, watchView } from './store-watches.mjs';
+import { createReleaseWatches, watchView } from './release-watches.mjs';
 import { createEmDash } from './emdash.mjs';
 
 const active = new Set(['draft', 'review', 'approved', 'scheduled']);
@@ -33,6 +33,7 @@ const staticFiles = new Map([
   ['/team.js', ['team.js', 'text/javascript; charset=utf-8']],
   ['/social-copy.js', ['social-copy.js', 'text/javascript; charset=utf-8']],
   ['/page-mentions.js', ['page-mentions.js', 'text/javascript; charset=utf-8']],
+  ['/watch-rules.js', ['watch-rules.js', 'text/javascript; charset=utf-8']],
   ['/watch.js', ['watch.js', 'text/javascript; charset=utf-8']],
   ['/buffer-queue.js', ['buffer-queue.js', 'text/javascript; charset=utf-8']],
   ['/adapt.js', ['adapt.js', 'text/javascript; charset=utf-8']],
@@ -194,11 +195,11 @@ function localDate(brand, instant) {
 }
 
 function viewIdea(row, now) {
-  const { articleUrl, articleState, createdBy, storeWatch, storeDueAt, ...idea } = row;
+  const { articleUrl, articleState, createdBy, releaseWatch, releaseDueAt, ...idea } = row;
   return { ...idea, ...(articleUrl && { articleUrl, articleState }), expired: expired(row, now) };
 }
 
-export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest, publicationRequest, storeRequest, checkPublicPage,
+export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest, publicationRequest, checkPublicPage,
   monitoring, reporter, oidcFetch, inferenceFetch, workspaceRequest, mailer, authClock, clock = () => new Date(), sendBuffer = sendBufferDraft, lookupPages = readBufferPages, getBufferStatus = readBufferStatus, publish = publishNative, discover }) {
   const inference = admin && dataDir && createInference({ dir: dataDir, HttpError, fetchImpl: inferenceFetch, observe: data => operations?.generation(data) });
   const logins = admin?.saveUsers && createLogins({ config, admin, HttpError, mailer, oidcFetch, now: authClock ?? (() => clock().getTime()) });
@@ -242,9 +243,9 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   }
 
   const publications = createPublications({ db, catalog, now, log, emdash, getBufferStatus, request: publicationRequest });
-  const watches = createStoreWatches({
+  const watches = createReleaseWatches({
     db, now, config, HttpError, catalog, log, changeDraft, enforceTextLimit, checkPreviousHandoff,
-    request: storeRequest, checkPublicPage,
+    checkPublicPage,
   });
   const joinedDrafts = 'SELECT d.*, i.brandId, i.expiresAt FROM drafts d JOIN ideas i ON i.id = d.ideaId';
   const getDraft = id => sql(`${joinedDrafts} WHERE d.id = ?`).get(id);
@@ -361,7 +362,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         row.articleState = 'unavailable';
       }
       const idea = viewIdea(row, at);
-      if (canDeliver(user) && row.storeWatch) idea.watch = watchView(row);
+      if (canDeliver(user) && row.releaseWatch) idea.watch = watchView(row);
       return idea;
     });
     const activity = await sql(`
@@ -381,6 +382,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       };
     });
     const accounts = canDeliver(user) ? {
+      watchPresets: config.watchPresets ?? [],
       bufferQueueEnabled: process.env.POSTBOX_ENABLE_BUFFER_QUEUE === '1',
       ...(canManage(user) && { accounts: await catalog.accounts(), settingsEnabled: !!admin,
         mentionHandles: config.mentionHandles ?? [] }),
