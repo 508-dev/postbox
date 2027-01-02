@@ -4,6 +4,7 @@ const delivered = new Set(['waiting_live', 'sending', 'uncertain', 'buffer_draft
   'buffer_queued', 'handed_off', 'published']);
 
 export function queueBlock(draft, channel, drafts, statusLabel, over) {
+  if (draft.brandDisabled) return 'Brand disabled for this idea';
   if (draft.watching) return 'Publish when live is watching this channel';
   if (!['draft', 'review', 'approved'].includes(draft.status)) return statusLabel(draft);
   if (channel.archived) return 'Archived channel';

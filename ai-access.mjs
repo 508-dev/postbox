@@ -164,6 +164,8 @@ export function createWritingAccess(options) {
         const reason = {
           revision_conflict: 'Refresh before editing this draft or idea.',
           mention_conflict: 'Review the Page tags in Postbox before editing.',
+          schedule_conflict: 'Resolve scheduled posts, outstanding deliveries or approved release watches in the source workspace. Schedules are unchanged.',
+          idea_brand_disabled: 'Re-enable this brand in the source workspace.',
           duplicate_request: 'Use a new requestId for a different change.',
         };
         throw new HttpError(reply.status, Object.hasOwn(reason, code) ? code : 'ai_remote_error',

@@ -125,7 +125,23 @@ const delegatedActionPermissions = new Map([
   ['handoff', 'deliver'], ['buffer', 'deliver'], ['publish', 'publish'],
 ]);
 
+function brandDisableConflict(row) {
+  if (['scheduled', 'waiting_live'].includes(row.status)) return 'scheduled';
+  if (['sending', 'publishing', 'queueing', 'uncertain', 'publish_uncertain', 'queue_uncertain'].includes(row.status)) return 'delivery';
+  if (row.status === 'buffer_queued' && !['sent', 'error', 'draft', 'needs_approval'].includes(publicationView(row.publication)?.status)) return 'buffer';
+  return null;
+}
+
+function disabledBrand() {
+  throw new HttpError(409, 'idea_brand_disabled', 'This brand is disabled for the idea. Re-enable it before drafting or publishing.');
+}
+
 function actions(row, user, channel, now) {
+  const allowed = draftActions(row, user, channel, now);
+  return row.brandDisabledAt ? allowed.filter(action => ['archive', 'resolve'].includes(action)) : allowed;
+}
+
+function draftActions(row, user, channel, now) {
   if (row.status === 'waiting_live') return canDeliver(user) ? ['cancel_release', 'edit', 'archive'] : [];
   if (row.status === 'queue_uncertain') return canDeliver(user) ? ['resolve'] : [];
   if (user.teamRole) {
@@ -195,8 +211,8 @@ function localDate(brand, instant) {
 }
 
 function viewIdea(row, now) {
-  const { articleUrl, articleState, createdBy, releaseWatch, releaseDueAt, ...idea } = row;
-  return { ...idea, ...(articleUrl && { articleUrl, articleState }), expired: expired(row, now) };
+  const { articleUrl, articleState, createdBy, releaseWatch, releaseDueAt, brandDisabledAt, ...idea } = row;
+  return { ...idea, brandDisabled: Boolean(brandDisabledAt), ...(articleUrl && { articleUrl, articleState }), expired: expired(row, now) };
 }
 
 export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExisting, config, admin, dataDir, queueBuffer = queueBufferPost, emdashRequest, publicationRequest, checkPublicPage,
@@ -247,7 +263,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     db, now, config, HttpError, catalog, log, changeDraft, enforceTextLimit, checkPreviousHandoff,
     checkPublicPage,
   });
-  const joinedDrafts = 'SELECT d.*, i.brandId, i.expiresAt FROM drafts d JOIN ideas i ON i.id = d.ideaId';
+  const joinedDrafts = 'SELECT d.*, i.brandId, i.expiresAt, i.brandDisabledAt FROM drafts d JOIN ideas i ON i.id = d.ideaId';
   const getDraft = id => sql(`${joinedDrafts} WHERE d.id = ?`).get(id);
 
   const operations = admin && dataDir && createOperations({
@@ -297,7 +313,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
   async function viewDraft(row, user, at, channels) {
     channels ??= await catalog.channels(row.brandId);
     const channel = channels.find(channel => channel.id === row.channel);
-    const { expiresAt, pageTags, createdBy, publication, publicationCheckAt, publicationNotifyAt, ...draft } = row;
+    const { expiresAt, brandDisabledAt, pageTags, createdBy, publication, publicationCheckAt, publicationNotifyAt, ...draft } = row;
     if (publication) draft.publication = publicationView(publication);
     if (pageTags && canDeliver(user) && library) {
       const pages = library.pages(channel?.network);
@@ -312,6 +328,8 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return {
       ...draft,
       expired: isExpired,
+      brandDisabled: Boolean(brandDisabledAt),
+      disableConflict: brandDisableConflict(row),
       due: !isExpired && draft.status === 'scheduled' && draft.scheduledAt <= at,
       allowedActions: actions(row, user, channel, at),
       scheduledDate: draft.scheduledAt ? localDate(brand, draft.scheduledAt) : null,
@@ -348,7 +366,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       return {
         id: brand.id, name: brand.name, gaps: gapCount,
         due: rows.filter(row => row.due).length,
-        review: rows.filter(row => !row.expired && row.status === 'review').length,
+        review: rows.filter(row => !row.expired && !row.brandDisabled && row.status === 'review').length,
         uncertain: rows.filter(row => ['uncertain', 'publish_uncertain', 'queue_uncertain'].includes(row.status)).length,
       };
     });
@@ -461,6 +479,109 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     return { idea: ideas[0], duplicate: false, ...(shared && { ideas }) };
   }
 
+  async function ideaBrandGroup(user, id, revision) {
+    const original = await sql('SELECT * FROM ideas WHERE id=?').get(id);
+    if (!original) missing();
+    brandFor(user, original.brandId);
+    const rows = original.groupId
+      ? await sql('SELECT * FROM ideas WHERE groupId=? ORDER BY rowid').all(original.groupId)
+      : [original];
+    for (const row of rows) brandFor(user, row.brandId);
+    if (rows.some(row => row.ideaRevision !== revision)) {
+      throw new HttpError(409, 'revision_conflict', 'The idea changed. Reopen it and try again.');
+    }
+    return { original, rows };
+  }
+
+  async function reviseIdeaBrands(rows, groupId, revision) {
+    const update = sql('UPDATE ideas SET groupId=?, ideaRevision=?, releaseWatch=? WHERE id=?');
+    for (const row of rows) {
+      const watch = JSON.parse(row.releaseWatch);
+      // Membership changes leave watch content, selections and approval intact.
+      const releaseWatch = watch && ['pending', 'approved'].includes(watch.status) && watch.ideaRevision === row.ideaRevision
+        ? JSON.stringify({ ...watch, ideaRevision: revision }) : row.releaseWatch;
+      await update.run(groupId, revision, releaseWatch, row.id);
+    }
+  }
+
+  async function setIdeaBrandEnabled(user, id, { ideaRevision, enabled }) {
+    if (user.delegated || (user.role !== 'owner' && !user.aiPermissions?.includes('edit_ideas'))) {
+      throw new HttpError(403, 'forbidden', 'Changing an idea brand requires idea editing access.');
+    }
+    if (typeof enabled !== 'boolean') invalid('Specify whether the brand is enabled.');
+    const { original, rows } = await ideaBrandGroup(user, id, ideaRevision);
+    const at = now();
+    if (original.source !== null || expired(original, at)) {
+      throw new HttpError(409, 'immutable_idea', 'Choose a current, manual idea.');
+    }
+    if (enabled === !original.brandDisabledAt) return { ideas: rows.map(row => viewIdea(row, at)) };
+    if (!enabled) {
+      const drafts = await sql('SELECT status, publication FROM drafts WHERE ideaId=?').all(id);
+      if (drafts.some(brandDisableConflict) || watchView(original)?.status === 'approved') {
+        throw new HttpError(409, 'schedule_conflict',
+          'Resolve scheduled posts, ongoing or unconfirmed deliveries, or approved release watches before disabling this brand. Existing schedules are unchanged.');
+      }
+    }
+    await sql('UPDATE ideas SET brandDisabledAt=? WHERE id=?').run(enabled ? null : at, id);
+    await reviseIdeaBrands(rows, original.groupId, randomUUID());
+    const updated = original.groupId ? await sql('SELECT * FROM ideas WHERE groupId=? ORDER BY rowid').all(original.groupId)
+      : [await sql('SELECT * FROM ideas WHERE id=?').get(id)];
+    user.assertActive?.();
+    return { ideas: updated.map(row => viewIdea(row, at)) };
+  }
+
+  async function addIdeaBrand(user, id, { ideaRevision, brandId, existing }) {
+    const editingKey = user.aiPermissions?.includes('edit_ideas');
+    if (user.delegated || (user.role !== 'owner' && !editingKey) ||
+        (editingKey && existing === undefined && !user.aiPermissions.includes('create'))) {
+      throw new HttpError(403, 'forbidden', 'Adding a brand requires idea editing access and creation access for a new version.');
+    }
+    const conflict = (code, message) => { throw new HttpError(409, code, message); };
+    const stale = () => conflict('revision_conflict', 'The idea changed. Reopen it and try again.');
+    const lookup = sql('SELECT * FROM ideas WHERE id=?');
+    const { original, rows } = await ideaBrandGroup(user, id, ideaRevision);
+    const brand = brandFor(user, brandId);
+
+    const at = now();
+    const currentManual = row => row.source === null && !expired(row, at);
+    if (!rows.every(currentManual)) conflict('immutable_idea', 'Choose a current, manual idea.');
+    if (rows.some(row => row.brandId === brand.id)) conflict('brand_exists', 'This idea already has that brand.');
+
+    const shared = ['title', 'body', 'mainPost', 'expiresAt', 'articleUrl'];
+    const matches = (a, b) => shared.every(key => (a[key] ?? '') === (b[key] ?? ''));
+    if (!rows.every(row => matches(original, row))) {
+      conflict('shared_fields_conflict', 'The group has different shared fields. Review its versions before adding a brand.');
+    }
+
+    let attached;
+    if (existing !== undefined) {
+      if (typeof existing?.id !== 'string' || !/^[a-f0-9-]{36}$/.test(existing.id)) invalid('Choose an existing idea.');
+      attached = await lookup.get(existing.id);
+      if (!attached || attached.brandId !== brand.id) missing();
+      if (attached.ideaRevision !== existing.ideaRevision) stale();
+      if (attached.groupId || !currentManual(attached)) {
+        conflict('idea_not_standalone', 'Choose a current, standalone manual idea.');
+      }
+      if (!matches(original, attached)) {
+        conflict('shared_fields_conflict', 'The title, brief, main post, expiry and page URL must match before linking.');
+      }
+    }
+
+    const groupId = original.groupId ?? randomUUID();
+    const revision = randomUUID();
+    await reviseIdeaBrands(attached ? [...rows, attached] : rows, groupId, revision);
+
+    const addedId = attached?.id ?? randomUUID();
+    if (!attached) {
+      await sql(`INSERT INTO ideas (id, brandId, title, body, mainPost, expiresAt, articleUrl, articleState, createdAt, groupId, ideaRevision, createdBy)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(addedId, brand.id, original.title, original.body,
+        original.mainPost, original.expiresAt, original.articleUrl, original.articleState, at, groupId, revision, creator(user));
+    }
+    const ideas = await sql('SELECT * FROM ideas WHERE groupId=? ORDER BY rowid').all(groupId);
+    user.assertActive?.();
+    return { addedId, ideas: ideas.map(row => viewIdea(row, at)) };
+  }
+
   // Called inside the same transaction as any accompanying channel drafts.
   async function editIdea(user, id, edit) {
     if ((user.role !== 'owner' && !user.aiPermissions?.includes('edit_ideas')) || user.delegated) {
@@ -476,20 +597,23 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const title = string(edit?.title, 'title', 160).trim();
     const body = string(edit.body, 'body', 8000, false);
     const mainPost = string(edit.mainPost, 'mainPost', 8000, false);
-    if (!Array.isArray(edit.versions) || edit.versions.length !== rows.length) invalid('Include every brand version.');
+    if (!Array.isArray(edit.versions)) invalid('Include every enabled brand version.');
     const versions = new Map(edit.versions.map(version => [version?.id, version]));
+    if (versions.size !== edit.versions.length || [...versions.keys()].some(id => !rows.some(row => row.id === id))) {
+      invalid('Choose distinct versions of this idea.');
+    }
     const ideaRevision = randomUUID();
     const update = sql('UPDATE ideas SET title = ?, body = ?, mainPost = ?, angle = ?, brandPost = ?, ideaRevision = ? WHERE id = ?');
     const ideas = [];
     for (const row of rows) {
       brandFor(user, row.brandId);
       const version = versions.get(row.id);
-      if (!version) invalid('Unknown or missing idea version.');
+      if (!version && !row.brandDisabledAt) invalid('Include every enabled brand version.');
       if (edit.ideaRevision !== row.ideaRevision) {
         throw new HttpError(409, 'revision_conflict', 'This idea changed. Copy your edits before reopening it.');
       }
-      const angle = string(version.angle, 'angle', 1000, false).trim() || null;
-      const brandPost = string(version.brandPost, 'brandPost', 8000, false);
+      const angle = version ? string(version.angle, 'angle', 1000, false).trim() || null : row.angle;
+      const brandPost = version ? string(version.brandPost, 'brandPost', 8000, false) : row.brandPost;
       await watches.invalidate(row.id);
       await update.run(title, body, mainPost, angle, brandPost, ideaRevision, row.id);
       ideas.push(viewIdea({ ...row, title, body, mainPost, angle, brandPost, ideaRevision }, at));
@@ -534,6 +658,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         if (!idea || (versionId !== rootId && (!root.groupId || idea.groupId !== root.groupId))) missing();
         if (user.teamRole === 'writer' && idea.createdBy !== user.name) missing();
         brandFor(user, idea.brandId);
+        if (idea.brandDisabledAt) disabledBrand();
         if (expired(idea, at)) throw new HttpError(409, 'expired', 'This idea has expired.');
         versions.set(versionId, { channels: await catalog.channels(idea.brandId), used: new Set() });
       }
@@ -598,7 +723,10 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
         throw new HttpError(403, 'action_forbidden', 'Public queueing is unavailable for this draft.');
       }
       const idea = await sql('SELECT i.* FROM ideas i JOIN drafts d ON d.ideaId=i.id WHERE d.id=?').get(id);
-      if (idea) brandFor(user, idea.brandId);
+      if (idea) {
+        brandFor(user, idea.brandId);
+        if (idea.brandDisabledAt) disabledBrand();
+      }
       if (idea?.articleUrl) {
         if (idea.source === null) {
           article = await pages.sync(idea, user);
@@ -626,6 +754,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const at = now();
       if (!Number.isSafeInteger(body.version) || body.version < 1) invalid('Invalid version.');
       if (row.version !== body.version) throw new HttpError(409, 'revision_conflict', 'The draft changed. Refresh and try again.');
+      if (row.brandDisabledAt && !['archive', 'resolve'].includes(action)) disabledBrand();
       if (queue || defer) {
         if (watchId) await watches.reserve(row, watchId);
         else if (queue && !automatic) await watches.guardManualQueue(row);
@@ -842,7 +971,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
 
   const writing = admin && dataDir && createWritingAccess({
     dir: dataDir, config, workspaces, request: workspaceRequest, db, catalog, now, HttpError,
-    watches, createIdea: createIdeaInTransaction, createDraft: createDraftInTransaction, editIdea, getDraft, save,
+    watches, createIdea: createIdeaInTransaction, createDraft: createDraftInTransaction, editIdea, addIdeaBrand, setIdeaBrandEnabled, getDraft, save,
   });
 
   function reportsBrowserErrors(user) {
@@ -1116,6 +1245,13 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
       const { id } = await readAuthorized(1024);
       return emdash.sync(id, true, user);
     }
+    const ideaBrand = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/(brands|brand-state)$/.exec(path);
+    if (ideaBrand) {
+      if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can manage an idea’s brands.');
+      const body = await readAuthorized(4096);
+      const change = ideaBrand[2] === 'brands' ? addIdeaBrand : setIdeaBrandEnabled;
+      return db.transaction(() => change(user, ideaBrand[1], body));
+    }
     const ideaEdit = /^\/api\/v1\/ideas\/([a-f0-9-]{36})\/edit$/.exec(path);
     if (ideaEdit) {
       if (user.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only owners can edit an idea.');
@@ -1196,7 +1332,7 @@ export async function createApp({ dbPath, databaseUrl, onDisconnect, requireExis
     const scope = entryId ? 'i.brandId=? AND i.source=? AND i.externalId=?'
       : '(i.source IS NULL OR (i.brandId=? AND i.source=?))';
     const waiting = await sql(`SELECT d.*, i.articleUrl FROM drafts d JOIN ideas i ON i.id=d.ideaId
-      WHERE d.status='waiting_live' AND i.articleUrl IS NOT NULL AND ${scope}`)
+      WHERE d.status='waiting_live' AND i.brandDisabledAt IS NULL AND i.articleUrl IS NOT NULL AND ${scope}`)
       .all(emdash?.brandId ?? null, emdash?.source ?? null, ...(entryId ? [entryId] : []));
     // A negative check can skip sibling channels until the next pass.
     // Always check a live URL again before each reservation.
